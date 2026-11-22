@@ -98,10 +98,6 @@
 
 已经收盘的历史价格修订会重建K线、MACD、包含、笔及下游依赖。这是新的行情修订状态，不属于普通追加中撤销完成笔。缺失旧行不视为删除；需要替换观察窗口时使用批量入口。旧版本对象由规则版本和 `chanlun-analysis-cl-v14` 序列化版本拒绝复用。
 
-## 当前验证范围
+## 历史验证范围
 
-生产回归覆盖用户两组端点选择及上下镜像、三种C价格关系、临界间距、两次连续短冲突、未收盘右肩改变、只更新收盘状态、历史纠错、缓存恢复，以及3个保存的真实完成前缀反例。测试输入的选择来自用户图例，未从生产输出自动生成预期。
-
-可复现结果与覆盖边界见[本轮修复与全量验证](<D:/project/chanlun-pro/output/old_stroke_fix_20260915/修复与验证报告.md>)、[生产回归测试](<D:/project/chanlun-pro/tests/core/test_stroke_user_v14.py>)、[全量验证脚本](<D:/project/chanlun-pro/output/old_stroke_fix_20260915/verify_all.py>)。
-
-此前[独立验证脚本](<D:/project/chanlun-pro/output/old_stroke_visual_review_20260915/verify_user_decisions.py>)与[全量审计报告](<D:/project/chanlun-pro/output/old_stroke_full_validation_20260915/全量验证报告.md>)保持原样，记录的是修复前状态，不能作为当前生产运行入口。
+2026 年 9 月的验证使用用户图例及三个真实完成前缀，覆盖端点选择与上下镜像、三种 C 价格关系、临界间距、连续短冲突、未收盘右肩变化、收盘事件、历史纠错和缓存恢复。现行端点选择和完成判断见 [stroke_resolver.py](../src/chanlun/core/stroke_resolver.py)。

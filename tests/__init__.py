@@ -1,1 +1,1 @@
-"""Project test package; prevents collision with third-party ``tests`` modules."""
+"""项目测试包；防止与第三方 ``tests`` 模块冲突。"""
