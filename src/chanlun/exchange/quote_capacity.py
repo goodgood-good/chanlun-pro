@@ -1,8 +1,7 @@
-"""Bound worker quote connections without reducing the CPU calculation pool.
+"""单独限制工作进程占用的行情连接数，保留 CPU 计算池的并发能力。
 
-Only spawned screening workers participate. The web process keeps its shared
-provider connection. A worker owns at most one of four process-safe slots until
-its provider context is closed; idle reusable workers retain no quote socket.
+仅 spawned 的筛查工作者参与。网页进程保持其共享提供者连接。一个工作者最多拥有四个进程安全槽位之一，直到其提供者上下文关闭；
+空闲的可重用工作者不持有行情套接字。
 """
 from contextlib import ExitStack, contextmanager
 import multiprocessing
@@ -24,11 +23,11 @@ _request = threading.local()
 
 
 class QuoteConnectionCancelled(RuntimeError):
-    """The owning calculation stopped; another attempt cannot revive it."""
+    """所属计算已停止；另一次尝试无法重启它。"""
 
 
 class QuoteConnectionBusy(TimeoutError):
-    """Local quote admission is pending; no provider request has failed."""
+    """本地行情准入待处理；无提供者请求失败。"""
     retryable = False
     code = 'quote_connection_capacity_busy'
     retry_after = 2
@@ -45,7 +44,7 @@ def worker_quote_cancelled():
 
 
 def current_quote_cancel_event():
-    """Carry a request's cancellation through provider executor boundaries."""
+    """携带请求的取消通过提供者执行器边界。"""
     return getattr(_request,'cancel',None)
 
 
@@ -65,7 +64,7 @@ def _budget_root():
 
 
 def acquire_worker_quote_slot():
-    """Called at context creation, including provider executor threads."""
+    """在上下文创建时调用，包括提供者执行线程。"""
     global _slot_stack
     if not is_worker_quote_process():
         return
@@ -100,7 +99,7 @@ def acquire_worker_quote_slot():
 
 
 def release_worker_quote_slot():
-    """Provider calls this only after closing its connection; idempotent."""
+    """提供商在关闭连接后调用此方法；幂等。"""
     global _slot_stack
     if not is_worker_quote_process():
         return
@@ -111,7 +110,7 @@ def release_worker_quote_slot():
 
 
 def release_worker_quote_resources():
-    """Do not import or initialize a provider solely to clean up a worker."""
+    """不要仅为了清理一个 worker 而导入或初始化一个 provider。"""
     if not is_worker_quote_process():
         return
     provider = sys.modules.get("chanlun.exchange.exchange_cq")
@@ -124,7 +123,7 @@ def release_worker_quote_resources():
 
 @contextmanager
 def worker_quote_scope(run_dir):
-    """Identify the dedicated worker process and clean up every task outcome."""
+    """识别专用工作进程并清理所有任务结果。"""
     global _worker_pid, _run_dir
     if multiprocessing.current_process().name == "MainProcess":
         yield
@@ -137,5 +136,5 @@ def worker_quote_scope(run_dir):
         try:
             release_worker_quote_resources()
         finally:
-            # Keep the worker identity while idle: heartbeat must not reconnect.
+            # 保持空闲时的工作者身份：心跳必须不能重新连接。
             _run_dir = None

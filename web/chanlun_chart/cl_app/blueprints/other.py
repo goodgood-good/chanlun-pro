@@ -30,7 +30,7 @@ _EXTERNAL_TICK_COALESCE_WAIT_SECONDS = 1.0
 
 
 def _provider_transport_error(exc):
-    """Provider outages are reported to callers and logged without a stack flood."""
+    """提供商故障会通知调用者并记录，不触发堆栈洪水。"""
     return (isinstance(exc, (TimeoutError, ConnectionError))
             or type(exc).__module__.split(".", 1)[0] in {"requests", "urllib3", "ccxt", "pytdx"})
 
@@ -88,9 +88,7 @@ def _shared_success_response(shared, requested_codes, market):
             normalized_tick = dict(tick)
             normalized_tick["code"] = requested_code
             filtered_ticks.append(normalized_tick)
-        # A larger cached batch may have omitted one requested symbol while
-        # still succeeding for its other symbols. Do not turn that omission
-        # into a false successful response for a narrower request.
+        # 较大的缓存批次可能会遗漏某个被请求的符号，但其他符号仍然能够成功获取。请不要因为这一遗漏而让该请求得到错误的成功响应。
         if requested and not filtered_ticks and payload.get("market_state") != "closed":
             return None
         payload["ticks"] = filtered_ticks
@@ -190,9 +188,7 @@ def ticks():
                     shared_response = _shared_success_response(shared, codes, market)
                     if shared_response is not None:
                         return shared_response
-                # The first request may have completed with another code set or
-                # failed while this request waited. Re-check once so this call
-                # either fetches its missing codes or inherits the real backoff.
+                # 第一个请求可能以其他代码集完成，或者在该请求等待期间失败了。请再次尝试，这样该调用要么能够获取缺失的代码，要么就能继承正确的退避策略。
                 permit = external_backoff.acquire(market)
                 if (
                     not permit.allowed
@@ -254,8 +250,7 @@ def ticks():
                 )
         if codes and not res_ticks and not market_closed:
             if external_backoff is not None:
-                # The provider answered, so failure backoff can close, but an
-                # unusable open-market batch must not enter the shared cache.
+                # 提供商已回应，因此失败回退可以关闭，但不可用的开放式市场批次不得进入共享缓存。
                 accepted = external_backoff.record_success(
                     market,
                     probe_id=external_probe_id,
@@ -289,8 +284,8 @@ def ticks():
             publish_success()
         return response_payload
     except Exception as exc:
-        # Provider failures retain a bounded retry and a concise warning.
-        # Unexpected bugs keep a full stack in the server log.
+        # 提供者出现故障时，会有一个有限的重试次数限制，同时还会收到一份简洁的警告信息。
+        # 服务器日志中出现了一些意外的错误，导致整个堆栈都受到影响。
         readiness = current_app.extensions.get("readiness")
         accepted = False
         def publish_failure():

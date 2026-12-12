@@ -38,7 +38,7 @@ var TvIdxHeima = (function () {
                 trackPrice: false,
                 transparency: 0,
                 visible: true,
-                color: "#FFBB00", // COLORFFBB00
+                color: "#FFBB00", // 金黄色。
               },
               plot_d: {
                 linestyle: 0,
@@ -47,18 +47,18 @@ var TvIdxHeima = (function () {
                 trackPrice: false,
                 transparency: 0,
                 visible: true,
-                color: "#FF77FF", // COLORFF77FF
+                color: "#FF77FF", // 浅紫色。
               },
               plot_buy_signal: {
                 plottype: "shape_flag",
                 location: "Bottom",
-                color: "#FFFF00", // COLORYELLOW
+                color: "#FFFF00", // 黄色。
                 size: "large",
               },
               plot_heima_signal: {
                 plottype: "shape_flag",
                 location: "Bottom",
-                color: "#FF0000", // COLORRED
+                color: "#FF0000", // 红色。
                 size: "normal",
               },
             },

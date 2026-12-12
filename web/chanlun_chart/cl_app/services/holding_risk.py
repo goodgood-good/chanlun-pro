@@ -1,4 +1,4 @@
-"""User-bound structural price references, tracked beyond selection lifetime."""
+"""跟踪用户绑定的结构参考价，候选资格结束后仍可继续监控。"""
 
 from copy import deepcopy
 from decimal import Decimal
@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from chanlun.core.strict_structure.unit_adapter import _tick
+from chanlun.core.segment_evidence import _tick
 from chanlun.screening.evidence import (
     load_evidence,
     evidence_native_signal_catalog,
@@ -112,8 +112,7 @@ def bind(directory, record, identity, now):
         raise ValueError("该参考买点已不可用，请刷新后重新选择")
     frame, snapshot, points, centers, _, plans = source(directory, record)
     point = points[choice["point_id"]]
-    # Binding is rare and explicit: independently replay the chosen historical
-    # point even when it has already left the current screening window.
+    # 绑定是罕见且明确的：即使所选历史点已离开当前筛选窗口，仍独立重放该点。
     from chanlun.screening.runner import _review_native_center_signals
 
     selected, rejected = _review_native_center_signals(
@@ -209,8 +208,7 @@ def advance(plan, frame, snapshot, points, valid, active_ids, now):
             **detail,
         }
 
-    # Identical candles can reuse a price check, but replay evidence can recover
-    # or change after a deployment without a new candle. Always check reversals.
+    # 相同的蜡烛可以重复使用价格检查功能，但“回放”证据在部署后可能会发生变化，无需使用新的蜡烛。务必随时关注价格的反转情况。
     if not price_checked and plan.get("stop_triggered_at") is None:
         for candle in frame.itertuples(index=False):
             at = int(candle.date.timestamp())
@@ -265,7 +263,7 @@ def advance(plan, frame, snapshot, points, valid, active_ids, now):
 
 
 def check(plan, directory, record, active_ids, now):
-    """Compute outside the monitor lock; an optional reversal cannot block a stop."""
+    """在监控锁之外计算；可选的反转不会阻塞止损。"""
     try:
         frame, snapshot, points, centers, valid, _ = source(directory, record)
         try:

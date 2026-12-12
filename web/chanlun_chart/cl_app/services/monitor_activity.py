@@ -1,4 +1,4 @@
-"""Explain notification silence without manufacturing a new trading event."""
+"""说明没有发出通知的原因，仅记录实际发生的交易事件。"""
 
 
 def describe(state, delivery, scheduler):

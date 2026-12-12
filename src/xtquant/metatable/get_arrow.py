@@ -83,9 +83,8 @@ def _get_tabular_feather_single_ori(
         import pyarrow as pa
         from distutils import version
         nonlocal count
-        # python3.6 pyarrow-6.0.1
-        # python3.7 pyarrow-12.0.1
-        # python3.8~12 pyarrow-17.0.0
+        # Python 3.6版本下，pyarrow为6.0.1版本；Python 3.7版本下，pyarrow为12.0.1版本；
+        # 而Python 3.8至3.12版本下，pyarrow的版本为17.0.0版本。
         paver = version.LooseVersion(pa.__version__)
         if paver <= version.LooseVersion('9.0.0'):
             _table = _old_arrow_filter()
@@ -105,7 +104,7 @@ def _parse_fields(fields):
     if not __META_FIELDS__:
         _init_metainfos()
 
-    tmp = OrderedDict() # { table: { show_fields: list(), fe_fields: list() } }
+    tmp = OrderedDict() # { 表格: { show_fields: list(), fe_fields: list() } }
     for field in fields:
         if field.find('.') == -1:
             table = field
@@ -154,7 +153,7 @@ def _parse_keys(fields):
     if not __META_FIELDS__:
         _init_metainfos()
 
-    tmp = OrderedDict() # { table: { show_keys: list(), fe_fields: list() } }
+    tmp = OrderedDict() # { 表格: { show_keys: list(), fe_fields: list() } }
     for field in fields:
         if field.find('.') == -1:
             table = field
@@ -201,9 +200,9 @@ def _parse_keys(fields):
 
 def _datetime_to_timetag(timelabel, format=''):
     '''
-    timelabel: str '20221231' '20221231235959'
-    format: str '%Y%m%d' '%Y%m%d%H%M%S'
-    return: int 1672502399000
+    时间标签：字符串 '20221231' '20221231235959'
+    格式：字符串形式 '%Y%m%d' '%Y%m%d%H%M%S'
+    返回值：int 1672502399000
     '''
     import datetime as dt
     if not format:
@@ -215,9 +214,9 @@ def _datetime_to_timetag(timelabel, format=''):
 
 def _datetime_to_timetag_end(timelabel, format=''):
     '''
-    timelabel: str '20221231' '20221231235959'
-    format: str '%Y%m%d' '%Y%m%d%H%M%S'
-    return: int 1672502399000
+    时间标签：字符串 '20221231' '20221231235959'
+    格式：字符串形式 '%Y%m%d' '%Y%m%d%H%M%S'
+    返回值：int 1672502399000
     '''
     import datetime as dt
     if not format:
@@ -333,9 +332,8 @@ def get_tabular_fe_bson(
     def _get_convert():
         import pyarrow as pa
         from distutils import version
-        # python3.6 pyarrow-6.0.1
-        # python3.7 pyarrow-12.0.1
-        # python3.8~12 pyarrow-17.0.0
+        # Python 3.6版本下，pyarrow为6.0.1版本；Python 3.7版本下，pyarrow为12.0.1版本；
+        # 而Python 3.8至3.12版本下，pyarrow的版本为17.0.0版本。
         def _old_arrow_convert(table):
             return table.to_pandas().to_dict(orient='records')
 
@@ -367,7 +365,7 @@ def get_tabular_fe_bson(
             continue
 
         fe_table = fe_table.select(ifields)
-        fe_table = fe_table.rename_columns(new_columns) # key_column
+        fe_table = fe_table.rename_columns(new_columns) # 使用显示字段名重命名键列。
 
         fe_datas = convert(fe_table)
         for data in fe_datas:

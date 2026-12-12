@@ -39,8 +39,7 @@ warnings.filterwarnings("ignore")
 from chanlun.db_models.base import Base
 from chanlun.db_models.cache import TableByCache
 from chanlun.db_models.tv_charts import TableByTVCharts, TV_CHART_NAME_MAX_LENGTH
-from chanlun.db_models.zixuan import TableByZixuan
-from chanlun.db_models.zixuan_group import TableByZxGroup
+from chanlun.db_models.zixuan import TableByZixuan, TableByZxGroup
 
 _SQLITE_BUSY_TIMEOUT_MS = 5_000
 
@@ -64,7 +63,7 @@ def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
 
 
 def _build_mysql_database_url(user, password, host, port, database) -> URL:
-    """Build a MySQL URL without reparsing reserved credential characters."""
+    """构建一个 MySQL URL，无需重新解析保留的凭证字符。"""
     return URL.create(
         "mysql+pymysql",
         username=user,
@@ -98,16 +97,14 @@ def _assert_safe_test_database_config() -> None:
 
 
 def _ensure_tv_chart_name_capacity(engine) -> bool:
-    """Expand the legacy MySQL drawing/layout name column when required.
+    """扩展legacy MySQL绘图/布局名称列在需要时。
 
-    ``Base.metadata.create_all`` creates missing tables but deliberately does not
-    alter existing columns.  Older installations therefore keep ``VARCHAR(50)``,
-    which is one character too short for the standard currency-spot drawing key
-    ``drawings_default_default_CURRENCY_SPOT:BTC/USDT_all``.
+    ``Base.metadata.create_all`` 只创建缺失的表，不会修改现有列。
+    旧表中的 ``VARCHAR(50)`` 容不下标准现货绘图键 ``drawings_default_default_CURRENCY_SPOT:BTC/USDT_all``，
+    长度少一个字符。
 
-    SQLite does not enforce the declared VARCHAR length, so only MySQL requires
-    an in-place schema upgrade.  Returning whether DDL ran keeps this migration
-    straightforward to verify and makes repeated startups idempotent.
+    SQLite 不强制执行声明的 VARCHAR 长度，因此只有 MySQL 需要原地升级模式。返回 DDL 是否运行有助于验证迁移，
+    并使重复启动变得幂等。
     """
     if engine.dialect.name not in {"mysql", "mariadb"}:
         return False
@@ -139,12 +136,10 @@ def _ensure_tv_chart_name_capacity(engine) -> bool:
 
 
 def _ensure_tv_chart_content_capacity(engine) -> bool:
-    """Expand legacy MySQL ``content`` columns to LONGTEXT when required.
+    """扩展legacy MySQL ``content`` 列为 LONGTEXT 当需要时。
 
-    A fresh SQLAlchemy ``Text`` column is only 64 KiB on MySQL, while saved
-    TradingView layouts and manual drawing collections can be substantially
-    larger.  Existing installations are upgraded in place; SQLite has no
-    equivalent enforced text-size ceiling and needs no DDL.
+    一个全新的 SQLAlchemy ``Text`` 列仅限于 64 KiB 在 MySQL 中，
+    而保存的 TradingView 布局和手动绘制集合可能大得多。现有安装在原地升级；SQLite 没有强制的文本大小上限，无需 DDL。
     """
     if engine.dialect.name not in {"mysql", "mariadb"}:
         return False
@@ -365,13 +360,10 @@ class DB(object):
                 # 期货市场，添加持仓列
                 table_attributes["p"] = Column(Double, comment="持仓量")
 
-            # A fixed inner-class name makes SQLAlchemy replace the previous
-            # class-registry entry every time a different market table is
-            # declared.  Give each table model a stable, distinct diagnostic
-            # identity while retaining the same metadata and cache contract.
+            # 一个固定的内部类名使 SQLAlchemy 每次声明不同的市场表时都会替换之前的类注册条目。为每个表模型提供稳定的、唯一的诊断身份，
+            # 同时保留相同的元数据和缓存契约。
             if table_name in Base.metadata.tables:
-                # A failed CREATE or another DB instance may already have
-                # registered the model. Do not register duplicate indexes.
+                # 一个失败的CREATE或另一个DB实例可能已经注册了模型。不要注册重复的索引。
                 existing = Base.metadata.tables[table_name]
                 TableByKlines = next((mapper.class_ for mapper in Base.registry.mappers
                                      if mapper.local_table is existing), None)
@@ -387,8 +379,7 @@ class DB(object):
                 from chanlun.persistence.file_lock import interprocess_file_lock
                 identity = self.engine.url.render_as_string(hide_password=True) + '|' + table_name
                 lock = get_data_path()/'db'/'schema_locks'/(hashlib.sha256(identity.encode()).hexdigest()+'.lock')
-                # Only this new namespace is created; old data is never ALTERed
-                # or copied. Serialize cold starts across process workers.
+                # 仅在新的命名空间建表，旧数据不作修改或复制。多个工作进程的首次建表操作需要串行执行。
                 with interprocess_file_lock(lock, timeout_seconds=15):
                     TableByKlines.__table__.create(self.engine, checkfirst=True)
                     if self.engine.dialect.name in {'mysql','mariadb'}:
@@ -454,8 +445,8 @@ class DB(object):
     def klines_last_datetime(self, market, code, frequency, *, precision_revision=None):
         """查询指定标的 K 线表中最新一条记录的日期字符串，无数据时返回 None。"""
         if precision_revision is not None:
-            # Legacy last-datetime entries cannot certify a new source cache.
-            # Precision readers use its own indexed table directly.
+            # “遗产”最后时刻的条目无法作为新的源缓存进行验证。
+            # 精度读取器直接使用其自身的索引表。
             table = self.klines_tables(market, code, precision_revision=precision_revision)
             with self.Session() as session:
                 value = session.query(func.max(table.dt)).filter(table.code == code, table.f == frequency).scalar()
@@ -638,7 +629,7 @@ class DB(object):
         return True
 
     def zx_get_global_groups(self) -> List[TableByZxGroup]:
-        """Return the canonical market-independent watchlist definitions."""
+        """返回独立于市场的标准看板定义。"""
 
         with self.Session() as session:
             return (
@@ -649,11 +640,9 @@ class DB(object):
             )
 
     def zx_add_global_group(self, zx_group: str) -> bool:
-        """Create a market-independent group definition.
+        """创建一个与市场无关的组定义。
 
-        New definitions use a reserved storage namespace.  Member rows keep
-        their real market because that fact is required to route charts and
-        quotes; it is not part of the group's identity.
+        新的定义使用了专用的存储命名空间。成员行保持其真实的市场特性，因为这一特性对于处理图表和报价非常重要；它并不属于该组的身份特征之一。
         """
 
         with self.Session() as session:
@@ -682,7 +671,7 @@ class DB(object):
         return True
 
     def zx_del_global_group(self, zx_group: str) -> bool:
-        """Delete one global group and all of its cross-market members."""
+        """删除一个全局组及其所有跨市场成员。"""
 
         with self.Session() as session:
             try:
@@ -712,13 +701,10 @@ class DB(object):
         limit: int | None = None,
         markets: tuple[str, ...] | None = None,
     ) -> List[TableByZixuan]:
-        """Return ordered group members, optionally bounded in SQL.
+        """返回有序的分组成员，可选地在SQL中限定。
 
-        UI callers omit ``limit`` and retain the complete group.  Runtime
-        monitors must pass an exact positive integer so a large local group is
-        never materialized merely to truncate it in Python.  ``markets`` is
-        applied before the limit, preventing A-share rows from consuming a
-        bounded non-A monitor query.
+        页面省略 ``limit`` 时读取完整分组。监听进程须指定严格的正整数上限，以免先把整个大分组载入 Python 再截断。
+        ``markets`` 先于数量上限生效，确保 A 股记录不会占满其他市场的查询名额。
         """
 
         if limit is not None:
@@ -918,7 +904,7 @@ class DB(object):
         return True
 
     def zx_merge_group_stocks(self, zx_group: str, stocks: List[dict]) -> dict:
-        """Merge explicit cross-market identities atomically, retaining metadata."""
+        """合并跨市场的显式身份，原子化操作，保留元数据。"""
         from sqlalchemy import text
         with self.Session() as session:
             try:
@@ -1160,7 +1146,7 @@ class DB(object):
         return None
 
     def cache_set_many(self, values: dict, expire: int = 0):
-        """Atomically upsert multiple cache keys in a single transaction."""
+        """原子性地在单个事务中更新或插入多个缓存键。"""
         if not values:
             return True
 
@@ -1210,7 +1196,7 @@ class DB(object):
 
 
 class _LazyDB:
-    """Thread-safe proxy that defers database creation until first real use."""
+    """线程安全的代理，延迟数据库创建直到首次实际使用。"""
 
     def __init__(self) -> None:
         object.__setattr__(self, "_instance", None)

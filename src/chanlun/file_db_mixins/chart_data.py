@@ -1,4 +1,4 @@
-"""TV chart-data disk cache and its restricted unpickler."""
+"""保存 TradingView 图表数据的磁盘缓存，并限制可反序列化的类型。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class _ChartCacheSafeUnpickler(pickle.Unpickler):
     bool / None`` 这类原生类型（参见 _build_chart_cache_entry：值都来自
     list[int|float|None] + 几个标量字段）。原生类型走专用 opcode，不经过
     ``find_class``；任何 ``find_class`` 调用都意味着 pickle 流里塞了 class /
-    function 引用，这是 RCE 的入口——直接 raise 拒绝，外层 except 把文件
+    function 引用，这是 RCE 的入口——直接 raise 拒绝，外层 except 抓取文件
     当作不可用缓存处理，由正常写入流程替换。
     """
 
@@ -87,8 +87,7 @@ class _ChartDataCacheMixin:
                 publication_lock=path.with_suffix(path.suffix + ".lock"),
             )
             if invalidation is None:
-                # A marker created later belongs to a newer invalidation; this
-                # already-started write must never clear it.
+                # 后来创建的标记属于一个较新的无效状态；这个已经开始的写入操作永远无法清除它。
                 return written
             completion = Future()
 
@@ -100,8 +99,8 @@ class _ChartDataCacheMixin:
                     return
                 try:
                     pending.result()
-                    # Coordinate marker replacement/removal across processes.
-                    # Regular unmarked writes do not acquire this lock.
+                    # 坐标标记在进程间的替换/移除。
+                    # 常规未标记的写入操作不会获取此锁。
                     with interprocess_file_lock(marker.with_suffix(".invalid.lock")):
                         try:
                             current = marker.read_bytes()
@@ -124,9 +123,8 @@ class _ChartDataCacheMixin:
         path = self._chart_cache_path_for(cache_key)
         marker = path.with_suffix(path.suffix + ".invalid")
         with interprocess_file_lock(marker.with_suffix(".invalid.lock")):
-            # This rejection must survive occupied files and process restarts.
-            # Failure to persist the marker is deliberately reported to the
-            # caller, which keeps the current runtime's disk reader blocked.
+            # 此拒绝必须存活于占用文件和进程重启之后。
+            # 失败时故意将标记持久化问题报告给调用者，以保持当前运行时的磁盘读取器阻塞。
             self._atomic_write_pickle_blocking(marker, uuid.uuid4().hex, durable=True)
             try:
                 path.unlink(missing_ok=True)
@@ -143,9 +141,8 @@ class _ChartDataCacheMixin:
             try:
                 if fn.stat().st_mtime >= cutoff:
                     continue
-                # The first age check only selects candidates. A writer may
-                # publish a fresh file before cleanup acquires this same lock.
-                # Cleanup is opportunistic: skip a busy key after 10 ms.
+                # 第一次锁检查只会筛选出符合条件的候选者。在清理操作获得相同锁之前，编写者可以发布一个新的文件。
+                # 清理是 opportunistic：在 10 ms 后跳过一个繁忙的键。
                 with interprocess_file_lock(
                     fn.with_suffix(fn.suffix + ".lock"),
                     timeout_seconds=0.01, poll_seconds=0.01,

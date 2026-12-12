@@ -1,4 +1,4 @@
-"""Keep per-event rejection evidence when a receipt is split or retried."""
+"""回执拆分或重试时，保留每个事件被排除的证据。"""
 import json
 import math
 
@@ -29,7 +29,7 @@ def clock_rejections(events, stamp):
 
 
 def record(db, identity, stamp, reason, rejections):
-    """Caller owns the same transaction as the receipt/payload update."""
+    """调用方拥有与回执/数据更新相同的事务。"""
     saved = db.execute('SELECT details FROM delivery_decisions WHERE outbox_id=?', (identity,)).fetchone()
     merged = {}
     for item in [*decode(saved[0] if saved else None), *rejections]:

@@ -4,8 +4,7 @@
 （ROUND_HALF_UP），消除不同数据源间的精度差异与浮点噪声。
 
 接入点：各 exchange_*.py 适配器的 klines() 在 return 前调用
-normalize_kline_precision()。设计文档见
-docs/superpowers/specs/2026-05-18-kline-precision-normalization-design.md
+normalize_kline_precision()。
 """
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -84,11 +83,10 @@ _OHLC_COLUMNS = ("open", "high", "low", "close")
 
 
 def _round_float_columns(frame, columns, decimals):
-    """Round each distinct binary64 value once, using the scalar decimal rule.
+    """对每个不同的二进制64位值进行一次四舍五入，使用标量小数规则。
 
-    Factorize bits, not numeric equality: -0.0 and +0.0 must stay distinct.
-    This also retains nonfinite values without approximate float rounding at
-    half-tick boundaries. Other dtypes keep the original scalar conversion.
+    因子化位，而非数值相等：-0.0 和 +0.0 必须保持 distinct。
+    此功能也保留了非有限值，且在半点边界处不进行近似浮点数四舍五入。其他数据类型保持原始标量转换。
     """
     values = frame[columns].to_numpy(dtype=np.float64).copy(order="C")
     codes, unique = pd.factorize(values.ravel().view(np.uint64), sort=False)

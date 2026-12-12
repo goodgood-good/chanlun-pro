@@ -1,7 +1,6 @@
-"""Actual dispatch receipts; no estimates for missing historical timestamps.
+"""统计实际投递回执，缺失的历史时间戳保留为空。
 
-Receipt-local counters belong to one outbox id. A deferred subset gets a new
-receipt and does not inherit the parent batch's earlier verification timings.
+本地接收的计数器属于同一个输出邮箱ID。而延迟处理的子集则会得到一个新的接收记录，并且不会继承父批次之前的验证时间安排。
 """
 
 from collections import defaultdict
@@ -36,8 +35,8 @@ def summarize(rows):
                 timeline = {}
             cutoff = event.get("source_closed_at", timeline.get("source_closed_at"))
             task_cutoff = timeline.get("source_closed_at", cutoff)
-            # recorded_at is rounded to seconds for lifecycle persistence.
-            # The timeline keeps the actual detection instant when available.
+            # recorded_at 是为生命周期持久化而四舍五入到秒。
+            # 时间轴在有实际检测时刻时保留该时刻。
             detected = timeline.get("detected_at")
             if detected is None:
                 detected = event.get("recorded_at")

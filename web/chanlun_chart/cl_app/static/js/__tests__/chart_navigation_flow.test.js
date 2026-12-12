@@ -68,7 +68,7 @@ test('a list link can become four charts and open settings for the subsequently 
   assert.equal(target.searchParams.get('intervals'),'5,1D,30,1');
   ui.followNavigation();assert.equal(ui.sb.__chanlunUrlBootstrap.layout,'four');
   ui.installCharts(['a:SH.600088','a:SZ.000001','a:SH.600519','a:BJ.920030']);
-  ui.values.a_code='SZ.000001'; // A different chart was most recently switched.
+  ui.values.a_code='SZ.000001'; // 最近有一个不同的图表被替换了。
   ui.chooseTarget('3');ui.sb.menu.click({id:1});
   assert.equal(ui.get('ca-current-symbol').textContent,'a:SH.600519 · 30m');
   assert.equal(ui.opened[0].content,'/get_cl_config/a/SH.600519');

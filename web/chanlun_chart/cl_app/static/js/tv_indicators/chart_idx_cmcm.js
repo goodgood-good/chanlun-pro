@@ -70,7 +70,7 @@ var TvIdxCMCM = (function () {
                 trackPrice: false,
                 transparency: 0,
                 visible: true,
-                color: "#CC33FF", // COLORLIMAGENTA
+                color: "#CC33FF", // 浅品红色。
               },
               plot_ref10: {
                 linestyle: 1, // 虚线
@@ -79,7 +79,7 @@ var TvIdxCMCM = (function () {
                 trackPrice: false,
                 transparency: 0,
                 visible: true,
-                color: "#808080", // COLORGRAY
+                color: "#808080", // 灰色。
               },
               plot_ref50: {
                 linestyle: 1, // 虚线
@@ -88,7 +88,7 @@ var TvIdxCMCM = (function () {
                 trackPrice: false,
                 transparency: 0,
                 visible: true,
-                color: "#FF3333", // COLORRED
+                color: "#FF3333", // 红色。
               },
               plot_ref20: {
                 linestyle: 1, // 虚线
@@ -97,7 +97,7 @@ var TvIdxCMCM = (function () {
                 trackPrice: false,
                 transparency: 0,
                 visible: true,
-                color: "#808080", // COLORGRAY
+                color: "#808080", // 灰色。
               },
               plot_ref60: {
                 linestyle: 1, // 虚线
@@ -106,7 +106,7 @@ var TvIdxCMCM = (function () {
                 trackPrice: false,
                 transparency: 0,
                 visible: true,
-                color: "#A52A2A", // COLORBROWN
+                color: "#A52A2A", // 棕色。
               },
               plot_buy: {
                 plottype: "shape_flag",
@@ -117,7 +117,7 @@ var TvIdxCMCM = (function () {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#FFFF00", // COLORYELLOW
+                color: "#FFFF00", // 黄色。
                 linewidth: 4,
                 histogramBase: 50,
               },
@@ -125,7 +125,7 @@ var TvIdxCMCM = (function () {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#27b94d", // COLORGREEN
+                color: "#27b94d", // 绿色。
                 linewidth: 4,
                 histogramBase: 50,
               },
@@ -133,7 +133,7 @@ var TvIdxCMCM = (function () {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#FF0000", // COLORRED
+                color: "#FF0000", // 红色。
                 linewidth: 4,
                 histogramBase: 60,
               },
@@ -141,7 +141,7 @@ var TvIdxCMCM = (function () {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#C0C0C0", // COLORLIGRAY
+                color: "#C0C0C0", // 浅灰色。
                 linewidth: 4,
                 histogramBase: 20,
               },
@@ -149,7 +149,7 @@ var TvIdxCMCM = (function () {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#FF3366", // COLORLIRED
+                color: "#FF3366", // 浅红色。
                 linewidth: 4,
                 histogramBase: 20,
               },
@@ -157,7 +157,7 @@ var TvIdxCMCM = (function () {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#FFFFFF", // COLORWHITE
+                color: "#FFFFFF", // 白色。
                 linewidth: 4,
                 histogramBase: 10,
               },
@@ -228,51 +228,51 @@ var TvIdxCMCM = (function () {
             const l = this._context.new_var(PineJS.Std.low(this._context));
             const c = this._context.new_var(PineJS.Std.close(this._context));
 
-            // WL:=(HHV(H,8)-C)/(HHV(H,8)-LLV(L,8))*100-70;
+            // 原公式 WL:=(HHV(H,8)-C)/(HHV(H,8)-LLV(L,8))*100-70;
             const hhv_h_8 = PineJS.Std.highest(h, 8, this._context);
             const llv_l_8 = PineJS.Std.lowest(l, 8, this._context);
             const wl = this._context.new_var(
               ((hhv_h_8 - c.get(0)) / (hhv_h_8 - llv_l_8)) * 100 - 70
             );
 
-            // MWL:=SMA(WL,8,1);
+            // 原公式 MWL:=SMA(WL,8,1);
             // SMA(X,N,M) 相当于 EMA中权重为 M/N 的EMA，使用公式 EMA(X, 2*N/M-1)
             const mwl = this._context.new_var(
               PineJS.Std.ema(wl, (2 * 8) / 1 - 1, this._context)
             );
 
-            // RSV:=(C-LLV(L,8))/(HHV(H,8)-LLV(L,8))*100;
+            // 原公式 RSV:=(C-LLV(L,8))/(HHV(H,8)-LLV(L,8))*100;
             const rsv = this._context.new_var(
               ((c.get(0) - llv_l_8) / (hhv_h_8 - llv_l_8)) * 100
             );
 
-            // K:=SMA(RSV,3,1);
+            // 原公式 K:=SMA(RSV,3,1);
             const k = this._context.new_var(
               PineJS.Std.ema(rsv, (2 * 3) / 1 - 1, this._context)
             );
 
-            // D:=SMA(K,3,1);
+            // 原公式 D:=SMA(K,3,1);
             const d = this._context.new_var(
               PineJS.Std.ema(k, (2 * 3) / 1 - 1, this._context)
             );
 
-            // DKC:=(D+100)-(MWL+100);
+            // 原公式 DKC:=(D+100)-(MWL+100);
             const dkc = this._context.new_var(
               d.get(0) + 100 - (mwl.get(0) + 100)
             );
 
-            // GL:=((C-MA(C,6))/MA(C,6)*200)+20;
+            // 原公式 GL:=((C-MA(C,6))/MA(C,6)*200)+20;
             const ma_c_6 = PineJS.Std.sma(c, 6, this._context);
             const gl = this._context.new_var(
               ((c.get(0) - ma_c_6) / ma_c_6) * 200 + 20
             );
 
-            // A:DKC/2,COLORLIMAGENTA,LINETHICK2;
+            // 原公式 A:DKC/2,COLORLIMAGENTA,LINETHICK2;
             const a = dkc.get(0) / 2;
             const a_1 = this._context.new_var(a).get(1); // REF(A,1) - 前一个周期的A值
 
             // 买点:REF(A<20,1)AND A>REF(A,1)AND CROSS(GL,19.5),COLORYELLOW,NODRAW;
-            const a_less_20_1 = this._context.new_var(a < 20 ? 1 : 0).get(1); // REF(A<20,1)
+            const a_less_20_1 = this._context.new_var(a < 20 ? 1 : 0).get(1); // 原公式 REF(A<20,1)
 
             // 检测GL穿过19.5的情况
             const gl_1 = gl.get(1);

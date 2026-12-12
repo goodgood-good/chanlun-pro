@@ -1,9 +1,7 @@
-"""Shared completed US inputs with bounded intraday prefix reuse.
+"""共享已收盘的美股行情，仅在限定范围内复用日内前缀。
 
-Only the explicit screening path opts in. Each newer cutoff refreshes an
-overlap and the tail. A session change, any correction, a changed source
-contract, or five minutes since the last full read requires a full history
-verification. A failed refresh never returns the old frame as current.
+仅显式筛选路径生效。每个较新的截止时间会刷新重叠部分和尾部。会话变化、任何修正、源合同变更或自上次完整读取已过去五分钟，需进行完整历史验证。刷新失败时，
+从未返回旧帧作为当前帧。
 """
 from functools import lru_cache
 import hashlib
@@ -30,8 +28,7 @@ _locks = weakref.WeakValueDictionary()
 def _transport_failure(error):
     if isinstance(error, (TimeoutError, ConnectionError)):
         return True
-    # Do not import the optional SDK merely to inspect its public error. The
-    # observed socket-token Connect failure has no API/business error code.
+    # 不要导入可选的SDK仅仅为了检查其公共错误。观察到的套接字令牌连接失败没有API/业务错误代码。
     message = str(getattr(error, 'message', None) or error)
     return (type(error).__name__ == 'OpenApiException' and getattr(error, 'code', None) is None
             and 'error sending request for url' in message and 'client error (Connect)' in message)
@@ -51,7 +48,8 @@ def source_revision():
     digest=hashlib.sha256()
     for name in ('screening_history_cache.py','exchange_cq.py','_lookback.py','kline_completion.py',
                  'price_basis.py','kline_precision.py'):
-        digest.update(name.encode());digest.update((root/name).read_bytes())
+        digest.update(name.encode())
+        digest.update((root/name).read_bytes())
     return digest.hexdigest()
 
 
@@ -76,11 +74,9 @@ def _completed(frame,frequency,end):
             or frame.attrs.get('price_basis_provider')!='longbridge'
             or frame.attrs.get('price_basis_adjustment')!='forward'):
         return None
-    # Longbridge emits opening labels. The screening adapter normalizes them
-    # exactly once after this source cache returns its completed raw candles.
+    # Longbridge 发出开盘标签。行情适配器在该源缓存返回完整原始K线后，精确一次对其进行标准化。
     value=_clean(frame.loc[frame.date+pd.Timedelta(minutes=int(frequency[:-1]))<=end])
-    # Match the provider's existing timestamp contract across Parquet readers
-    # (fixed-offset tz implementations otherwise compare as different dtypes).
+    # 请匹配提供商的现有时间戳合同，使其能够在Parquet读取器中使用（对于固定偏移量的tz实现方式，应将其视为不同的数据类型）。
     value['date']=value.date.dt.tz_convert('Asia/Shanghai')
     return (None if value.empty or value.date.iloc[-1]+pd.Timedelta(minutes=int(frequency[:-1]))!=end
             else value)
@@ -103,8 +99,7 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
         try:
             result = loader(overlap)
         except Exception as exc:
-            # Capacity waits and cancellation already have a precise contract;
-            # retain those exception types instead of reclassifying them.
+            # 容量等待和取消已有一份明确的合同；保留这些异常类型，而不是重新分类它们。
             from chanlun.exchange.quote_capacity import QuoteConnectionBusy, QuoteConnectionCancelled
             from chanlun.exchange.longbridge_history_limit import LongbridgeHistoryBusy
             if isinstance(exc, (QuoteConnectionBusy, QuoteConnectionCancelled, LongbridgeHistoryBusy,
@@ -114,9 +109,7 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
                 raise _refresh_pending(code, frequency, end, 'transport_unavailable') from exc
             raise
         if (getattr(result, 'attrs', {}) or {}).get('fetch_incomplete'):
-            # Incomplete transport is not evidence that a verified old prefix
-            # changed. Never escalate a failed tail into a same-call full read,
-            # and never publish the old prefix as the requested current window.
+            # 不完整的传输数据并不能证明已验证的旧前缀已经发生了变化。切勿将失败的尾部数据升级为完整的读取操作，也切勿将旧前缀作为当前请求的窗口来发布。
             raise _refresh_pending(code, frequency, end, 'incomplete_response')
         return result
     if storage is None:
@@ -127,14 +120,16 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
     with _guard:
         lock=_locks.get(path)
         if lock is None:
-            lock=threading.RLock();_locks[path]=lock
+            lock=threading.RLock()
+            _locks[path]=lock
     with lock,interprocess_file_lock(path):
         cached=storage.load_klines_parquet(NAMESPACE,*key)
         meta={}
         valid=False
         if cached is not None and not cached.empty:
             meta=cached.attrs.get(META) or {}
-            if not isinstance(meta,dict):meta={}
+            if not isinstance(meta,dict):
+                meta={}
             try:
                 valid=(meta['schema']==1 and meta['code']==code and meta['frequency']==frequency
                     and meta['revision']==source_revision() and meta['fingerprint']==_fingerprint(cached)
@@ -155,7 +150,9 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
         if valid and not force and meta['through']==end.timestamp():
             LogUtil.info(f'[screening_history] {code} {frequency} mode=shared cutoff={int(end.timestamp())}')
             return _window(cached,start,end,frequency,meta)
-        value=None;mode='full';full_checked=observed.timestamp()
+        value=None
+        mode='full'
+        full_checked=observed.timestamp()
         if valid and not force and meta['through']<end.timestamp():
             overlap=cached.date.iloc[max(0,len(cached)-64)]
             tail=_completed(read(overlap),frequency,end)
@@ -167,15 +164,15 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
                     appended=tail.loc[tail.date>cached.date.iloc[-1]]
                     value=pd.concat([_clean(cached),appended],ignore_index=True)
                     value.attrs=_clean(cached).attrs
-                    mode='tail';full_checked=meta['full_checked_at']
+                    mode='tail'
+                    full_checked=meta['full_checked_at']
                 else:
                     invalidate()
         if value is None:
             raw=read(None)
             value=_completed(raw,frequency,end)
             if value is None:
-                # Invalidate a rejected refresh so later callers cannot revive
-                # the prefix that just failed its source verification.
+                # 使被拒绝的刷新操作无效，这样后续的调用者就无法恢复刚刚未能通过源验证的前缀了。
                 if cached is not None and previous_through<=end.timestamp():
                     storage.save_klines_parquet(NAMESPACE,*key,pd.DataFrame())
                 return raw
@@ -187,7 +184,7 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
                  'checked_at':observed.timestamp(),'through':end.timestamp(),'mode':mode,
                  'fingerprint':_fingerprint(value)}
         value.attrs[META]=current
-        # A historical caller must never replace a newer committed cutoff.
+        # A历史调用者绝不可替换一个更新的已提交截止时刻。
         if end.timestamp()>=previous_through:
             storage.save_klines_parquet(NAMESPACE,*key,value)
         LogUtil.info(f'[screening_history] {code} {frequency} mode={mode} rows={len(value)}')

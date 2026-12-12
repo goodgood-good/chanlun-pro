@@ -1,57 +1,38 @@
-# Copyright 2009-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2009 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""BSON (Binary JSON) encoding and decoding.
-
-The mapping from Python types to BSON types is as follows:
+"""支持 Python 与 BSON 之间的编码和解码。各类型支持的转换方向见下表。
 
 =======================================  =============  ===================
-Python Type                              BSON Type      Supported Direction
+Python 类型                              BSON 类型      支持的转换方向
 =======================================  =============  ===================
-None                                     null           both
-bool                                     boolean        both
-int [#int]_                              int32 / int64  py -> bson
-`bson.int64.Int64`                       int64          both
-float                                    number (real)  both
-str                                      string         both
-list                                     array          both
-dict / `SON`                             object         both
-datetime.datetime [#dt]_ [#dt2]_         date           both
-`bson.regex.Regex`                       regex          both
-compiled re [#re]_                       regex          py -> bson
-`bson.binary.Binary`                     binary         both
-`bson.objectid.ObjectId`                 oid            both
-`bson.dbref.DBRef`                       dbref          both
-None                                     undefined      bson -> py
-`bson.code.Code`                         code           both
-str                                      symbol         bson -> py
-bytes [#bytes]_                          binary         both
+None                                     null           双向
+bool                                     boolean        双向
+int [#int]_                              int32 / int64  Python 转 BSON
+`bson.int64.Int64`                       int64          双向
+float                                    number (real)  双向
+str                                      string         双向
+list                                     array          双向
+dict / `SON`                             object         双向
+datetime.datetime [#dt]_ [#dt2]_         date           双向
+`bson.regex.Regex`                       regex          双向
+compiled re [#re]_                       regex          Python 转 BSON
+`bson.binary.Binary`                     binary         双向
+`bson.objectid.ObjectId`                 oid            双向
+`bson.dbref.DBRef`                       dbref          双向
+None                                     undefined      BSON 转 Python
+`bson.code.Code`                         code           双向
+str                                      symbol         BSON 转 Python
+bytes [#bytes]_                          binary         双向
 =======================================  =============  ===================
 
-.. [#int] A Python int will be saved as a BSON int32 or BSON int64 depending
-   on its size. A BSON int32 will always decode to a Python int. A BSON
-   int64 will always decode to a :class:`~bson.int64.Int64`.
-.. [#dt] datetime.datetime instances will be rounded to the nearest
-   millisecond when saved
-.. [#dt2] all datetime.datetime instances are treated as *naive*. clients
-   should always use UTC.
-.. [#re] :class:`~bson.regex.Regex` instances and regular expression
-   objects from ``re.compile()`` are both saved as BSON regular expressions.
-   BSON regular expressions are decoded as :class:`~bson.regex.Regex`
-   instances.
-.. [#bytes] The bytes type is encoded as BSON binary with
-   subtype 0. It will be decoded back to bytes.
+.. [#int] Python int 根据大小编码为 BSON int32 或 BSON int64。int32 解码为 Python int，int64 解码为 :class:`~bson.int64.Int64`。
+.. [#dt] 存储 datetime.datetime 时，时间保留至毫秒。
+.. [#dt2] 这里将 datetime.datetime 视为不带时区的值，调用方应统一传入 UTC 时间。
+.. [#re] :class:`~bson.regex.Regex` 和 ``re.compile()`` 的结果均可编码为 BSON 正则表达式，解码结果为 :class:`~bson.regex.Regex`。
+.. [#bytes] bytes 编码为子类型 0 的 BSON 二进制值，解码时恢复为 bytes。
 """
 
 import datetime
@@ -123,7 +104,7 @@ from .regex import Regex
 from .son import RE_TYPE, SON
 from .timestamp import Timestamp
 
-# Import some modules for type-checking only.
+# 导入一些模块用于类型检查仅此。
 if TYPE_CHECKING:
     from array import array
     from mmap import mmap
@@ -198,27 +179,27 @@ __all__ = [
     "DatetimeMS",
 ]
 
-BSONNUM = b"\x01"  # Floating point
-BSONSTR = b"\x02"  # UTF-8 string
-BSONOBJ = b"\x03"  # Embedded document
-BSONARR = b"\x04"  # Array
-BSONBIN = b"\x05"  # Binary
-BSONUND = b"\x06"  # Undefined
-BSONOID = b"\x07"  # ObjectId
-BSONBOO = b"\x08"  # Boolean
-BSONDAT = b"\x09"  # UTC Datetime
-BSONNUL = b"\x0A"  # Null
-BSONRGX = b"\x0B"  # Regex
-BSONREF = b"\x0C"  # DBRef
-BSONCOD = b"\x0D"  # Javascript code
-BSONSYM = b"\x0E"  # Symbol
-BSONCWS = b"\x0F"  # Javascript code with scope
-BSONINT = b"\x10"  # 32bit int
-BSONTIM = b"\x11"  # Timestamp
-BSONLON = b"\x12"  # 64bit int
-BSONDEC = b"\x13"  # Decimal128
-BSONMIN = b"\xFF"  # Min key
-BSONMAX = b"\x7F"  # Max key
+BSONNUM = b"\x01"  # 浮点数
+BSONSTR = b"\x02"  # UTF-8 字符串
+BSONOBJ = b"\x03"  # 嵌入式文档
+BSONARR = b"\x04"  # 数组
+BSONBIN = b"\x05"  # 二进制
+BSONUND = b"\x06"  # 未定义
+BSONOID = b"\x07"  # 对象标识符 ObjectId
+BSONBOO = b"\x08"  # 布尔逻辑
+BSONDAT = b"\x09"  # UTC 日期时间
+BSONNUL = b"\x0A"  # 空值
+BSONRGX = b"\x0B"  # 正则表达式
+BSONREF = b"\x0C"  # 数据库引用 DBRef
+BSONCOD = b"\x0D"  # JavaScript代码
+BSONSYM = b"\x0E"  # 符号
+BSONCWS = b"\x0F"  # JavaScript 代码作用域
+BSONINT = b"\x10"  # 32位整数
+BSONTIM = b"\x11"  # 时间戳
+BSONLON = b"\x12"  # 64位整数
+BSONDEC = b"\x13"  # 128 位十进制数 Decimal128
+BSONMIN = b"\xFF"  # 最小键位
+BSONMAX = b"\x7F"  # 马克斯键
 
 
 _UNPACK_FLOAT_FROM = struct.Struct("<d").unpack_from
@@ -237,7 +218,7 @@ def get_data_and_view(data: Any) -> Tuple[Any, memoryview]:
 
 
 def _raise_unknown_type(element_type: int, element_name: str) -> NoReturn:
-    """Unknown type helper."""
+    """未知的类型辅助工具。"""
     raise InvalidBSON(
         "Detected unknown BSON type %r for fieldname '%s'. Are "
         "you using the latest driver version?" % (chr(element_type).encode(), element_name)
@@ -247,12 +228,12 @@ def _raise_unknown_type(element_type: int, element_name: str) -> NoReturn:
 def _get_int(
     data: Any, view: Any, position: int, dummy0: Any, dummy1: Any, dummy2: Any
 ) -> Tuple[int, int]:
-    """Decode a BSON int32 to python int."""
+    """解码一个 BSON int32 为 Python 整数。"""
     return _UNPACK_INT_FROM(data, position)[0], position + 4
 
 
 def _get_c_string(data: Any, view: Any, position: int, opts: CodecOptions) -> Tuple[str, int]:
-    """Decode a BSON 'C' string to python str."""
+    """解码 BSON 'C' 字符串为 Python 字符串。"""
     end = data.index(b"\x00", position)
     return _utf_8_decode(view[position:end], opts.unicode_decode_error_handler, True)[0], end + 1
 
@@ -260,14 +241,14 @@ def _get_c_string(data: Any, view: Any, position: int, opts: CodecOptions) -> Tu
 def _get_float(
     data: Any, view: Any, position: int, dummy0: Any, dummy1: Any, dummy2: Any
 ) -> Tuple[float, int]:
-    """Decode a BSON double to python float."""
+    """解码一个 BSON double 为 Python 浮点数。"""
     return _UNPACK_FLOAT_FROM(data, position)[0], position + 8
 
 
 def _get_string(
     data: Any, view: Any, position: int, obj_end: int, opts: CodecOptions, dummy: Any
 ) -> Tuple[str, int]:
-    """Decode a BSON string to python str."""
+    """解码 BSON 字符串为 Python 字符串。"""
     length = _UNPACK_INT_FROM(data, position)[0]
     position += 4
     if length < 1 or obj_end - position < length:
@@ -279,7 +260,7 @@ def _get_string(
 
 
 def _get_object_size(data: Any, position: int, obj_end: int) -> Tuple[int, int]:
-    """Validate and return a BSON document's size."""
+    """验证并返回 BSON 文档的大小。"""
     try:
         obj_size = _UNPACK_INT_FROM(data, position)[0]
     except struct.error as exc:
@@ -289,7 +270,7 @@ def _get_object_size(data: Any, position: int, obj_end: int) -> Tuple[int, int]:
         raise InvalidBSON("bad eoo")
     if end >= obj_end:
         raise InvalidBSON("invalid object length")
-    # If this is the top-level document, validate the total size too.
+    # 如果是顶级文档，也需验证总大小。
     if position == 0 and obj_size != obj_end:
         raise InvalidBSON("invalid object length")
     return obj_size, end
@@ -298,7 +279,7 @@ def _get_object_size(data: Any, position: int, obj_end: int) -> Tuple[int, int]:
 def _get_object(
     data: Any, view: Any, position: int, obj_end: int, opts: CodecOptions, dummy: Any
 ) -> Tuple[Any, int]:
-    """Decode a BSON subdocument to opts.document_class or bson.dbref.DBRef."""
+    """解码一个 BSON 子文档到 opts.document_class 或 bson.dbref.DBRef。"""
     obj_size, end = _get_object_size(data, position, obj_end)
     if _raw_document_class(opts.document_class):
         return (opts.document_class(data[position : end + 1], opts), position + obj_size)
@@ -306,7 +287,7 @@ def _get_object(
     obj = _elements_to_dict(data, view, position + 4, end, opts)
 
     position += obj_size
-    # If DBRef validation fails, return a normal doc.
+    # 若 DBRef 验证失败，返回正常文档。
     if (
         isinstance(obj.get("$ref"), str)
         and "$id" in obj
@@ -319,7 +300,7 @@ def _get_object(
 def _get_array(
     data: Any, view: Any, position: int, obj_end: int, opts: CodecOptions, element_name: str
 ) -> Tuple[Any, int]:
-    """Decode a BSON array to python list."""
+    """解码 BSON 数组为 Python 列表。"""
     size = _UNPACK_INT_FROM(data, position)[0]
     end = position + size - 1
     if data[end] != 0:
@@ -329,7 +310,7 @@ def _get_array(
     end -= 1
     result: List[Any] = []
 
-    # Avoid doing global and attribute lookups in the loop.
+    # 避免在循环中进行全局和属性查找。
     append = result.append
     index = data.index
     getter = _ELEMENT_GETTER
@@ -337,7 +318,7 @@ def _get_array(
 
     while position < end:
         element_type = data[position]
-        # Just skip the keys.
+        # 只需跳过键。
         position = index(b"\x00", position) + 1
         try:
             value, position = getter[element_type](
@@ -361,7 +342,7 @@ def _get_array(
 def _get_binary(
     data: Any, view: Any, position: int, obj_end: int, opts: CodecOptions, dummy1: Any
 ) -> Tuple[Union[Binary, uuid.UUID], int]:
-    """Decode a BSON binary to bson.binary.Binary or python UUID."""
+    """解码 BSON 二进制数据为 bson.binary.Binary 或 Python 的 UUID。"""
     length, subtype = _UNPACK_LENGTH_SUBTYPE_FROM(data, position)
     position += 5
     if subtype == 2:
@@ -374,7 +355,7 @@ def _get_binary(
     if length < 0 or end > obj_end:
         raise InvalidBSON("bad binary object length")
 
-    # Convert UUID subtypes to native UUIDs.
+    # 将 UUID 子类型转换为原生 UUIDs。
     if subtype in ALL_UUID_SUBTYPES:
         uuid_rep = opts.uuid_representation
         binary_value = Binary(data[position:end], subtype)
@@ -386,7 +367,7 @@ def _get_binary(
             return binary_value, end
         return binary_value.as_uuid(uuid_rep), end
 
-    # Decode subtype 0 to 'bytes'.
+    # 解码子类型 0 为 'bytes'。
     if subtype == 0:
         value = data[position:end]
     else:
@@ -398,7 +379,7 @@ def _get_binary(
 def _get_oid(
     data: Any, view: Any, position: int, dummy0: Any, dummy1: Any, dummy2: Any
 ) -> Tuple[ObjectId, int]:
-    """Decode a BSON ObjectId to bson.objectid.ObjectId."""
+    """解码一个 BSON ObjectId 为 bson.objectid.ObjectId。"""
     end = position + 12
     return ObjectId(data[position:end]), end
 
@@ -406,7 +387,7 @@ def _get_oid(
 def _get_boolean(
     data: Any, view: Any, position: int, dummy0: Any, dummy1: Any, dummy2: Any
 ) -> Tuple[bool, int]:
-    """Decode a BSON true/false to python True/False."""
+    """解码 BSON 的 true/false 为 Python 的 True/False。"""
     end = position + 1
     boolean_byte = data[position:end]
     if boolean_byte == b"\x00":
@@ -419,14 +400,14 @@ def _get_boolean(
 def _get_date(
     data: Any, view: Any, position: int, dummy0: int, opts: CodecOptions, dummy1: Any
 ) -> Tuple[Union[datetime.datetime, DatetimeMS], int]:
-    """Decode a BSON datetime to python datetime.datetime."""
+    """解码一个 BSON 日期时间到 Python 的 datetime.datetime。"""
     return _millis_to_datetime(_UNPACK_LONG_FROM(data, position)[0], opts), position + 8
 
 
 def _get_code(
     data: Any, view: Any, position: int, obj_end: int, opts: CodecOptions, element_name: str
 ) -> Tuple[Code, int]:
-    """Decode a BSON code to bson.code.Code."""
+    """解码 BSON 为 bson.code.Code。"""
     code, position = _get_string(data, view, position, obj_end, opts, element_name)
     return Code(code), position
 
@@ -434,7 +415,7 @@ def _get_code(
 def _get_code_w_scope(
     data: Any, view: Any, position: int, obj_end: int, opts: CodecOptions, element_name: str
 ) -> Tuple[Code, int]:
-    """Decode a BSON code_w_scope to bson.code.Code."""
+    """解码 BSON code_w_scope 为 bson.code.Code。"""
     code_end = position + _UNPACK_INT_FROM(data, position)[0]
     code, position = _get_string(data, view, position + 4, code_end, opts, element_name)
     scope, position = _get_object(data, view, position, code_end, opts, element_name)
@@ -446,7 +427,7 @@ def _get_code_w_scope(
 def _get_regex(
     data: Any, view: Any, position: int, dummy0: Any, opts: CodecOptions, dummy1: Any
 ) -> Tuple[Regex, int]:
-    """Decode a BSON regex to bson.regex.Regex or a python pattern object."""
+    """将 BSON 正则解码为 bson.regex.Regex 或 Python 模式对象。"""
     pattern, position = _get_c_string(data, view, position, opts)
     bson_flags, position = _get_c_string(data, view, position, opts)
     bson_re = Regex(pattern, bson_flags)
@@ -456,7 +437,7 @@ def _get_regex(
 def _get_ref(
     data: Any, view: Any, position: int, obj_end: int, opts: CodecOptions, element_name: str
 ) -> Tuple[DBRef, int]:
-    """Decode (deprecated) BSON DBPointer to bson.dbref.DBRef."""
+    """解码（已弃用）BSON DBPointer 为 bson.dbref.DBRef。"""
     collection, position = _get_string(data, view, position, obj_end, opts, element_name)
     oid, position = _get_oid(data, view, position, obj_end, opts, element_name)
     return DBRef(collection, oid), position
@@ -465,7 +446,7 @@ def _get_ref(
 def _get_timestamp(
     data: Any, view: Any, position: int, dummy0: Any, dummy1: Any, dummy2: Any
 ) -> Tuple[Timestamp, int]:
-    """Decode a BSON timestamp to bson.timestamp.Timestamp."""
+    """将 BSON 类型的 BSON 时间戳解码为 bson.timestamp.Timestamp 类型。"""
     inc, timestamp = _UNPACK_TIMESTAMP_FROM(data, position)
     return Timestamp(timestamp, inc), position + 8
 
@@ -473,39 +454,39 @@ def _get_timestamp(
 def _get_int64(
     data: Any, view: Any, position: int, dummy0: Any, dummy1: Any, dummy2: Any
 ) -> Tuple[Int64, int]:
-    """Decode a BSON int64 to bson.int64.Int64."""
+    """解码一个 BSON 的 int64 为 bson.int64.Int64。"""
     return Int64(_UNPACK_LONG_FROM(data, position)[0]), position + 8
 
 
 def _get_decimal128(
     data: Any, view: Any, position: int, dummy0: Any, dummy1: Any, dummy2: Any
 ) -> Tuple[Decimal128, int]:
-    """Decode a BSON decimal128 to bson.decimal128.Decimal128."""
+    """解码一个 BSON decimal128 为 bson.decimal128.Decimal128。"""
     end = position + 16
     return Decimal128.from_bid(data[position:end]), end
 
 
-# Each decoder function's signature is:
-#   - data: bytes
-#   - view: memoryview that references `data`
-#   - position: int, beginning of object in 'data' to decode
-#   - obj_end: int, end of object to decode in 'data' if variable-length type
-#   - opts: a CodecOptions
+# 每个解码器函数的签名是：
+#   - 数据：字节数
+#   - view: 内存视图，引用 `data`
+#   - position: int, 开始位置，用于在 'data' 中解码对象
+#   - obj_end: int, 解码 'data' 中对象结束位置，若类型为可变长度类型。
+#   - opts: 一个 CodecOptions
 _ELEMENT_GETTER: Dict[int, Callable[..., Tuple[Any, int]]] = {
     ord(BSONNUM): _get_float,
     ord(BSONSTR): _get_string,
     ord(BSONOBJ): _get_object,
     ord(BSONARR): _get_array,
     ord(BSONBIN): _get_binary,
-    ord(BSONUND): lambda u, v, w, x, y, z: (None, w),  # Deprecated undefined
+    ord(BSONUND): lambda u, v, w, x, y, z: (None, w),  # 废弃 undefined
     ord(BSONOID): _get_oid,
     ord(BSONBOO): _get_boolean,
     ord(BSONDAT): _get_date,
     ord(BSONNUL): lambda u, v, w, x, y, z: (None, w),
     ord(BSONRGX): _get_regex,
-    ord(BSONREF): _get_ref,  # Deprecated DBPointer
+    ord(BSONREF): _get_ref,  # 已不再推荐使用 DBPointer 这个语法。
     ord(BSONCOD): _get_code,
-    ord(BSONSYM): _get_string,  # Deprecated symbol
+    ord(BSONSYM): _get_string,  # 已不再使用的符号
     ord(BSONCWS): _get_code_w_scope,
     ord(BSONINT): _get_int,
     ord(BSONTIM): _get_timestamp,
@@ -538,7 +519,7 @@ else:
         opts: CodecOptions,
         raw_array: bool = False,
     ) -> Any:
-        """Decode a single key, value pair."""
+        """解码一个键值对。"""
         element_type = data[position]
         position += 1
         element_name, position = _get_c_string(data, view, position, opts)
@@ -579,7 +560,7 @@ def _elements_to_dict(
     result: Any = None,
     raw_array: bool = False,
 ) -> Any:
-    """Decode a BSON document into result."""
+    """将 BSON 文档解码为 result。"""
     if result is None:
         result = opts.document_class()
     end = obj_end - 1
@@ -594,7 +575,7 @@ def _elements_to_dict(
 
 
 def _bson_to_dict(data: Any, opts: CodecOptions) -> Any:
-    """Decode a BSON string to document_class."""
+    """将 BSON 字符串解码为 document_class。"""
     data, view = get_data_and_view(data)
     try:
         if _raw_document_class(opts.document_class):
@@ -604,7 +585,7 @@ def _bson_to_dict(data: Any, opts: CodecOptions) -> Any:
     except InvalidBSON:
         raise
     except Exception:
-        # Change exception type to InvalidBSON but preserve traceback.
+        # 更改异常类型为 InvalidBSON 但保留调用栈跟踪。
         _, exc_value, exc_tb = sys.exc_info()
         raise InvalidBSON(str(exc_value)).with_traceback(exc_tb)
 
@@ -622,11 +603,9 @@ _LIST_NAMES = tuple((str(i) + "\x00").encode("utf8") for i in range(1000))
 
 
 def gen_list_name() -> Generator[bytes, None, None]:
-    """Generate "keys" for encoded lists in the sequence
-    b"0\x00", b"1\x00", b"2\x00", ...
+    """生成 "keys" 用于序列 b"0\x00", b"1\x00", b"2\x00", ...
 
-    The first 1000 keys are returned from a pre-built cache. All
-    subsequent keys are generated on the fly.
+    前 1000 个键来自预构建的缓存。其余键则实时生成。
     """
     for name in _LIST_NAMES:
         yield name
@@ -637,7 +616,7 @@ def gen_list_name() -> Generator[bytes, None, None]:
 
 
 def _make_c_string_check(string: Union[str, bytes]) -> bytes:
-    """Make a 'C' string, checking for embedded NUL characters."""
+    """生成一个 'C' 字符串，检查嵌入的 NUL 字符。"""
     if isinstance(string, bytes):
         if b"\x00" in string:
             raise InvalidDocument("BSON keys / regex patterns must not contain a NUL character")
@@ -653,7 +632,7 @@ def _make_c_string_check(string: Union[str, bytes]) -> bytes:
 
 
 def _make_c_string(string: Union[str, bytes]) -> bytes:
-    """Make a 'C' string."""
+    """生成一个 'C' 字符串。"""
     if isinstance(string, bytes):
         try:
             _utf_8_decode(string, None, True)
@@ -665,26 +644,26 @@ def _make_c_string(string: Union[str, bytes]) -> bytes:
 
 
 def _make_name(string: str) -> bytes:
-    """Make a 'C' string suitable for a BSON key."""
-    # Keys can only be text in python 3.
+    """将 'C' 字符串转换为适合 BSON 键的格式。"""
+    # 键只能是文本 3。
     if "\x00" in string:
         raise InvalidDocument("BSON keys / regex patterns must not contain a NUL character")
     return _utf_8_encode(string)[0] + b"\x00"
 
 
 def _encode_float(name: bytes, value: float, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode a float."""
+    """编码一个浮点数。"""
     return b"\x01" + name + _PACK_FLOAT(value)
 
 
 def _encode_bytes(name: bytes, value: bytes, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode a python bytes."""
-    # Python3 special case. Store 'bytes' as BSON binary subtype 0.
+    """对 Python 的 bytes 值进行 BSON 编码。"""
+    # Python3 特殊情况。将 'bytes' 存储为 BSON 二进制子类型 0。
     return b"\x05" + name + _PACK_INT(len(value)) + b"\x00" + value
 
 
 def _encode_mapping(name: bytes, value: Any, check_keys: bool, opts: CodecOptions) -> bytes:
-    """Encode a mapping type."""
+    """编码一个映射类型。"""
     if _raw_document_class(value):
         return b"\x03" + name + value.raw
     data = b"".join([_element_to_bson(key, val, check_keys, opts) for key, val in value.items()])
@@ -692,7 +671,7 @@ def _encode_mapping(name: bytes, value: Any, check_keys: bool, opts: CodecOption
 
 
 def _encode_dbref(name: bytes, value: DBRef, check_keys: bool, opts: CodecOptions) -> bytes:
-    """Encode bson.dbref.DBRef."""
+    """编码 bson.dbref.DBRef。"""
     buf = bytearray(b"\x03" + name + b"\x00\x00\x00\x00")
     begin = len(buf) - 4
 
@@ -709,20 +688,20 @@ def _encode_dbref(name: bytes, value: DBRef, check_keys: bool, opts: CodecOption
 
 
 def _encode_list(name: bytes, value: Sequence[Any], check_keys: bool, opts: CodecOptions) -> bytes:
-    """Encode a list/tuple."""
+    """对 list/tuple. 进行编码"""
     lname = gen_list_name()
     data = b"".join([_name_value_to_bson(next(lname), item, check_keys, opts) for item in value])
     return b"\x04" + name + _PACK_INT(len(data) + 5) + data + b"\x00"
 
 
 def _encode_text(name: bytes, value: str, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode a python str."""
+    """将 Python 字符串进行编码。"""
     bvalue = _utf_8_encode(value)[0]
     return b"\x02" + name + _PACK_INT(len(bvalue) + 1) + bvalue + b"\x00"
 
 
 def _encode_binary(name: bytes, value: Binary, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode bson.binary.Binary."""
+    """编码 bson.binary.Binary。"""
     subtype = value.subtype
     if subtype == 2:
         value = _PACK_INT(len(value)) + value  # type: ignore
@@ -730,43 +709,43 @@ def _encode_binary(name: bytes, value: Binary, dummy0: Any, dummy1: Any) -> byte
 
 
 def _encode_uuid(name: bytes, value: uuid.UUID, dummy: Any, opts: CodecOptions) -> bytes:
-    """Encode uuid.UUID."""
+    """编码 uuid.UUID。"""
     uuid_representation = opts.uuid_representation
     binval = Binary.from_uuid(value, uuid_representation=uuid_representation)
     return _encode_binary(name, binval, dummy, opts)
 
 
 def _encode_objectid(name: bytes, value: ObjectId, dummy: Any, dummy1: Any) -> bytes:
-    """Encode bson.objectid.ObjectId."""
+    """编码 bson.objectid.ObjectId。"""
     return b"\x07" + name + value.binary
 
 
 def _encode_bool(name: bytes, value: bool, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode a python boolean (True/False)."""
+    """对Python布尔值进行编码（True/False）。"""
     return b"\x08" + name + (value and b"\x01" or b"\x00")
 
 
 def _encode_datetime(name: bytes, value: datetime.datetime, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode datetime.datetime."""
+    """编码 datetime.datetime。"""
     millis = _datetime_to_millis(value)
     return b"\x09" + name + _PACK_LONG(millis)
 
 
 def _encode_datetime_ms(name: bytes, value: DatetimeMS, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode datetime.datetime."""
+    """编码 datetime.datetime。"""
     millis = int(value)
     return b"\x09" + name + _PACK_LONG(millis)
 
 
 def _encode_none(name: bytes, dummy0: Any, dummy1: Any, dummy2: Any) -> bytes:
-    """Encode python None."""
+    """编码 Python None。"""
     return b"\x0A" + name
 
 
 def _encode_regex(name: bytes, value: Regex, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode a python regex or bson.regex.Regex."""
+    """将 Python 正则表达式或 bson.regex.Regex 进行编码。"""
     flags = value.flags
-    # Python 3 common case
+    # Python 3 常见情况
     if flags == re.UNICODE:
         return b"\x0B" + name + _make_c_string_check(value.pattern) + b"u\x00"
     elif flags == 0:
@@ -790,7 +769,7 @@ def _encode_regex(name: bytes, value: Regex, dummy0: Any, dummy1: Any) -> bytes:
 
 
 def _encode_code(name: bytes, value: Code, dummy: Any, opts: CodecOptions) -> bytes:
-    """Encode bson.code.Code."""
+    """编码 bson.code.Code。"""
     cstring = _make_c_string(value)
     cstrlen = len(cstring)
     if value.scope is None:
@@ -801,7 +780,7 @@ def _encode_code(name: bytes, value: Code, dummy: Any, opts: CodecOptions) -> by
 
 
 def _encode_int(name: bytes, value: int, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode a python int."""
+    """将 Python 整数编码为 BSON。"""
     if -2147483648 <= value <= 2147483647:
         return b"\x10" + name + _PACK_INT(value)
     else:
@@ -812,12 +791,12 @@ def _encode_int(name: bytes, value: int, dummy0: Any, dummy1: Any) -> bytes:
 
 
 def _encode_timestamp(name: bytes, value: Any, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode bson.timestamp.Timestamp."""
+    """编码 bson.timestamp.Timestamp。"""
     return b"\x11" + name + _PACK_TIMESTAMP(value.inc, value.time)
 
 
 def _encode_long(name: bytes, value: Any, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode a python long (python 2.x)"""
+    """将 Python 的 long 类型编码（Python 2.x）"""
     try:
         return b"\x12" + name + _PACK_LONG(value)
     except struct.error:
@@ -825,25 +804,25 @@ def _encode_long(name: bytes, value: Any, dummy0: Any, dummy1: Any) -> bytes:
 
 
 def _encode_decimal128(name: bytes, value: Decimal128, dummy0: Any, dummy1: Any) -> bytes:
-    """Encode bson.decimal128.Decimal128."""
+    """编码 bson.decimal128.Decimal128。"""
     return b"\x13" + name + value.bid
 
 
 def _encode_minkey(name: bytes, dummy0: Any, dummy1: Any, dummy2: Any) -> bytes:
-    """Encode bson.min_key.MinKey."""
+    """编码 bson.min_key.MinKey。"""
     return b"\xFF" + name
 
 
 def _encode_maxkey(name: bytes, dummy0: Any, dummy1: Any, dummy2: Any) -> bytes:
-    """Encode bson.max_key.MaxKey."""
+    """编码 bson.max_key.MaxKey。"""
     return b"\x7F" + name
 
 
-# Each encoder function's signature is:
-#   - name: utf-8 bytes
-#   - value: a Python data type, e.g. a Python int for _encode_int
-#   - check_keys: bool, whether to check for invalid names
-#   - opts: a CodecOptions
+# 每个编码器函数的签名是：
+#   - name: utf-8 字节
+#   - value: 一个 Python 数据类型，e.g。一个 Python 整数用于 _encode_int。
+#   - check_keys: bool, 是否检查无效名称
+#   - opts: 一个 CodecOptions
 _ENCODERS = {
     bool: _encode_bool,
     bytes: _encode_bytes,
@@ -869,7 +848,7 @@ _ENCODERS = {
     SON: _encode_mapping,
     Timestamp: _encode_timestamp,
     Decimal128: _encode_decimal128,
-    # Special case. This will never be looked up directly.
+    # 特殊情况。此条目将 never 被直接查找。
     _abc.Mapping: _encode_mapping,
 }
 
@@ -898,26 +877,24 @@ def _name_value_to_bson(
     in_custom_call: bool = False,
     in_fallback_call: bool = False,
 ) -> bytes:
-    """Encode a single name, value pair."""
-    # First see if the type is already cached. KeyError will only ever
-    # happen once per subtype.
+    """对单个名称/值对进行编码。"""
+    # 首先检查类型是否已缓存。KeyError只会发生在每个子类型一次。
     try:
         return _ENCODERS[type(value)](name, value, check_keys, opts)  # type: ignore
     except KeyError:
         pass
 
-    # Second, fall back to trying _type_marker. This has to be done
-    # before the loop below since users could subclass one of our
-    # custom types that subclasses a python built-in (e.g. Binary)
+    # 其次，尝试 _type_marker。这必须在下面的循环之前完成，因为用户可能子类化了我们自定义的类型，
+    # 而该类型又继承了 Python 内置类型（e.g. 二进制）。
     marker = getattr(value, "_type_marker", None)
     if isinstance(marker, int) and marker in _MARKERS:
         func = _MARKERS[marker]
-        # Cache this type for faster subsequent lookup.
+        # 缓存此类型以加快后续查找速度。
         _ENCODERS[type(value)] = func
         return func(name, value, check_keys, opts)  # type: ignore
 
-    # Third, check if a type encoder is registered for this type.
-    # Note that subtypes of registered custom types are not auto-encoded.
+    # 第三，检查是否为该类型注册了类型编码器。
+    # 注意，已注册自定义类型的子类型不会自动编码。
     if not in_custom_call and opts.type_registry._encoder_map:
         custom_encoder = opts.type_registry._encoder_map.get(type(value))
         if custom_encoder is not None:
@@ -925,19 +902,15 @@ def _name_value_to_bson(
                 name, custom_encoder(value), check_keys, opts, in_custom_call=True
             )
 
-    # Fourth, test each base type. This will only happen once for
-    # a subtype of a supported base type. Unlike in the C-extensions, this
-    # is done after trying the custom type encoder because checking for each
-    # subtype is expensive.
+    # 第四，测试每个基础类型。这只会发生一次，对于一个支持基础类型的子类型。与C扩展不同，这是在尝试自定义类型编码器之后进行的，因为检查每个子类型会很耗时。
     for base in _BUILT_IN_TYPES:
         if isinstance(value, base):
             func = _ENCODERS[base]
-            # Cache this type for faster subsequent lookup.
+            # 缓存此类型以加快后续查找速度。
             _ENCODERS[type(value)] = func
             return func(name, value, check_keys, opts)  # type: ignore
 
-    # As a last resort, try using the fallback encoder, if the user has
-    # provided one.
+    # 作为最后的尝试，使用回退编码器，如果用户已提供的话。
     fallback_encoder = opts.type_registry._fallback_encoder
     if not in_fallback_call and fallback_encoder is not None:
         return _name_value_to_bson(
@@ -948,7 +921,7 @@ def _name_value_to_bson(
 
 
 def _element_to_bson(key: Any, value: Any, check_keys: bool, opts: CodecOptions) -> bytes:
-    """Encode a single key, value pair."""
+    """编码一个单一的键值对。"""
     if not isinstance(key, str):
         raise InvalidDocument("documents must have only string keys, key was %r" % (key,))
     if check_keys:
@@ -962,7 +935,7 @@ def _element_to_bson(key: Any, value: Any, check_keys: bool, opts: CodecOptions)
 
 
 def _dict_to_bson(doc: Any, check_keys: bool, opts: CodecOptions, top_level: bool = True) -> bytes:
-    """Encode a document to BSON."""
+    """将文档编码为 BSON。"""
     if _raw_document_class(doc):
         return cast(bytes, doc.raw)
     try:
@@ -995,23 +968,18 @@ def encode(
     check_keys: bool = False,
     codec_options: CodecOptions = DEFAULT_CODEC_OPTIONS,
 ) -> bytes:
-    """Encode a document to BSON.
+    """将文档编码为 BSON。
 
-    A document can be any mapping type (like :class:`dict`).
+    文档可以是任何映射类型（如 :class:`dict`）。
 
-    Raises :class:`TypeError` if `document` is not a mapping type,
-    or contains keys that are not instances of
-    :class:`basestring` (:class:`str` in python 3). Raises
-    :class:`~bson.errors.InvalidDocument` if `document` cannot be
-    converted to :class:`BSON`.
+    `document` 须为映射，其键须为字符串（Python 3 中为 :class:`str`）；否则抛出 :class:`TypeError`。
+    内容无法转换为 :class:`BSON` 时抛出 :class:`~bson.errors.InvalidDocument`。
 
     :Parameters:
-      - `document`: mapping type representing a document
-      - `check_keys` (optional): check if keys start with '$' or
-        contain '.', raising :class:`~bson.errors.InvalidDocument` in
-        either case
-      - `codec_options` (optional): An instance of
-        :class:`~bson.codec_options.CodecOptions`.
+      - `document`: 文档的映射类型
+      - `check_keys` (optional): 检查键是否以 '$' 开头或
+        包含 '.' 时，无论哪种情况都会引发 :class:`~bson.errors.InvalidDocument`。
+      - `codec_options`（可选）：:class:`~bson.codec_options.CodecOptions`的一个实例。
 
     .. versionadded:: 3.9
     """
@@ -1024,13 +992,13 @@ def encode(
 def decode(
     data: _ReadableBuffer, codec_options: "Optional[CodecOptions[_DocumentType]]" = None
 ) -> _DocumentType:
-    """Decode BSON to a document.
+    """解码 BSON 为文档。
 
-    By default, returns a BSON document represented as a Python
-    :class:`dict`. To use a different :class:`MutableMapping` class,
-    configure a :class:`~bson.codec_options.CodecOptions`::
+    默认情况下，返回的是以“Python”格式表示的“BSON”文档，即“:class:`dict`”类型。
+    如果需要使用其他“:class:`MutableMapping`”类型的编码器，
+    可以配置“:class:`~bson.codec_options.CodecOptions`”类来实现。
 
-        >>> import collections  # From Python standard library.
+        >>> import collections  # 来自 Python 标准库。
         >>> import bson
         >>> from .codec_options import CodecOptions
         >>> data = bson.encode({'a': 1})
@@ -1042,10 +1010,9 @@ def decode(
         <class 'collections.OrderedDict'>
 
     :Parameters:
-      - `data`: the BSON to decode. Any bytes-like object that implements
-        the buffer protocol.
-      - `codec_options` (optional): An instance of
-        :class:`~bson.codec_options.CodecOptions`.
+      - `data`: 数据的 BSON 解码。任何实现 bytes-like 接口的对象均可。
+        缓冲协议。
+      - `codec_options`（可选）：:class:`~bson.codec_options.CodecOptions`的一个实例。
 
     .. versionadded:: 3.9
     """
@@ -1057,7 +1024,7 @@ def decode(
 
 
 def _decode_all(data: _ReadableBuffer, opts: "CodecOptions[_DocumentType]") -> List[_DocumentType]:
-    """Decode a BSON data to multiple documents."""
+    """解码 BSON 数据为多个文档。"""
     data, view = get_data_and_view(data)
     data_len = len(data)
     docs: List[_DocumentType] = []
@@ -1081,7 +1048,7 @@ def _decode_all(data: _ReadableBuffer, opts: "CodecOptions[_DocumentType]") -> L
     except InvalidBSON:
         raise
     except Exception:
-        # Change exception type to InvalidBSON but preserve traceback.
+        # 更改异常类型为 InvalidBSON 但保留调用栈跟踪。
         _, exc_value, exc_tb = sys.exc_info()
         raise InvalidBSON(str(exc_value)).with_traceback(exc_tb)
 
@@ -1093,27 +1060,22 @@ if _USE_C:
 def decode_all(
     data: _ReadableBuffer, codec_options: "Optional[CodecOptions[_DocumentType]]" = None
 ) -> List[_DocumentType]:
-    """Decode BSON data to multiple documents.
+    """解码 BSON 数据为多个文档。
 
-    `data` must be a bytes-like object implementing the buffer protocol that
-    provides concatenated, valid, BSON-encoded documents.
+    `data` 必须是实现缓冲协议的字节-like 对象，提供拼接有效的 BSON 编码文档。
 
     :Parameters:
-      - `data`: BSON data
-      - `codec_options` (optional): An instance of
-        :class:`~bson.codec_options.CodecOptions`.
+      - `data`: BSON 数据
+      - `codec_options`（可选）：:class:`~bson.codec_options.CodecOptions`的一个实例。
 
     .. versionchanged:: 3.9
-       Supports bytes-like objects that implement the buffer protocol.
+       支持实现缓冲协议的字节-like 对象。
 
     .. versionchanged:: 3.0
-       Removed `compile_re` option: PyMongo now always represents BSON regular
-       expressions as :class:`~bson.regex.Regex` objects. Use
-       :meth:`~bson.regex.Regex.try_compile` to attempt to convert from a
-       BSON regular expression to a Python regular expression object.
+       已移除`compile_re`选项：现在PyMongo总是作为:class:`~bson.regex.Regex`对象来表示BSON正则表达式。
+       可以使用:meth:`~bson.regex.Regex.try_compile`将BSON正则表达式转换为Python正则表达式对象。
 
-       Replaced `as_class`, `tz_aware`, and `uuid_subtype` options with
-       `codec_options`.
+       用 `codec_options` 替代 `as_class`、`tz_aware` 和 `uuid_subtype` 选项。
     """
     opts = codec_options or DEFAULT_CODEC_OPTIONS
     if not isinstance(opts, CodecOptions):
@@ -1124,11 +1086,10 @@ def decode_all(
 
 def _decode_selective(rawdoc: Any, fields: Any, codec_options: Any) -> Mapping[Any, Any]:
     if _raw_document_class(codec_options.document_class):
-        # If document_class is RawBSONDocument, use vanilla dictionary for
-        # decoding command response.
+        # 若 document_class 为 RawBSONDocument，则使用普通字典解码命令响应。
         doc = {}
     else:
-        # Else, use the specified document_class.
+        # 否则使用指定的 document_class。
         doc = codec_options.document_class()
     for key, value in rawdoc.items():
         if key in fields:
@@ -1142,14 +1103,14 @@ def _decode_selective(rawdoc: Any, fields: Any, codec_options: Any) -> Mapping[A
 
 
 def _array_of_documents_to_buffer(view: memoryview) -> bytes:
-    # Extract the raw bytes of each document.
+    # 提取每个文档的原始字节数据。
     position = 0
     _, end = _get_object_size(view, position, len(view))
     position += 4
     buffers: List[memoryview] = []
     append = buffers.append
     while position < end - 1:
-        # Just skip the keys.
+        # 只需跳过键。
         while view[position] != 0:
             position += 1
         position += 1
@@ -1166,7 +1127,7 @@ if _USE_C:
 
 
 def _convert_raw_document_lists_to_streams(document: Any) -> None:
-    """Convert raw array of documents to a stream of BSON documents."""
+    """将原始文档数组转换为 BSON 文档的流。"""
     cursor = document.get("cursor")
     if not cursor:
         return
@@ -1182,25 +1143,16 @@ def _convert_raw_document_lists_to_streams(document: Any) -> None:
 
 
 def _decode_all_selective(data: Any, codec_options: CodecOptions, fields: Any) -> List[Any]:
-    """Decode BSON data to a single document while using user-provided
-    custom decoding logic.
+    """按调用方提供的类型解码器，将 BSON 数据解码为一份文档。
 
-    `data` must be a string representing a valid, BSON-encoded document.
+    参数：
+      - `data`：一份完整、有效的 BSON 编码文档。
+      - `codec_options`：带有自定义类型解码器的 :class:`~bson.codec_options.CodecOptions`。
+      若没有解码器，效果与 ``decode_all`` 相同。
+      - `fields`：指定需要自定义解码的字段路径。例如解码 'field1.subfield1' 中的对象列表时，
+      传入 ``{'field1': {'subfield1': 1}}``。此参数为空映射或 None 时，效果与 ``decode_all`` 相同。
 
-    :Parameters:
-      - `data`: BSON data
-      - `codec_options`: An instance of
-        :class:`~bson.codec_options.CodecOptions` with user-specified type
-        decoders. If no decoders are found, this method is the same as
-        ``decode_all``.
-      - `fields`: Map of document namespaces where data that needs
-        to be custom decoded lives or None. For example, to custom decode a
-        list of objects in 'field1.subfield1', the specified value should be
-        ``{'field1': {'subfield1': 1}}``. If ``fields``  is an empty map or
-        None, this method is the same as ``decode_all``.
-
-    :Returns:
-      - `document_list`: Single-member list containing the decoded document.
+    返回仅含解码后文档的列表 ``document_list``。
 
     .. versionadded:: 3.8
     """
@@ -1210,7 +1162,7 @@ def _decode_all_selective(data: Any, codec_options: CodecOptions, fields: Any) -
     if not fields:
         return decode_all(data, codec_options.with_options(type_registry=None))
 
-    # Decode documents for internal use.
+    # 解码文档用于内部使用。
     from .raw_bson import RawBSONDocument
 
     internal_codec_options = codec_options.with_options(
@@ -1229,22 +1181,18 @@ def _decode_all_selective(data: Any, codec_options: CodecOptions, fields: Any) -
 def decode_iter(
     data: bytes, codec_options: "Optional[CodecOptions[_DocumentType]]" = None
 ) -> Iterator[_DocumentType]:
-    """Decode BSON data to multiple documents as a generator.
+    """解码 BSON 数据为多个文档并作为生成器返回。
 
-    Works similarly to the decode_all function, but yields one document at a
-    time.
+    与 decode_all 函数类似，但逐个返回文档。
 
-    `data` must be a string of concatenated, valid, BSON-encoded
-    documents.
+    `data` 必须是拼接后的有效 BSON 编码文档字符串。
 
     :Parameters:
-      - `data`: BSON data
-      - `codec_options` (optional): An instance of
-        :class:`~bson.codec_options.CodecOptions`.
+      - `data`: BSON 数据
+      - `codec_options`（可选）：:class:`~bson.codec_options.CodecOptions`的一个实例。
 
     .. versionchanged:: 3.0
-       Replaced `as_class`, `tz_aware`, and `uuid_subtype` options with
-       `codec_options`.
+       用 `codec_options` 替代 `as_class`、`tz_aware` 和 `uuid_subtype` 选项。
 
     .. versionadded:: 2.8
     """
@@ -1265,28 +1213,25 @@ def decode_iter(
 def decode_file_iter(
     file_obj: Union[BinaryIO, IO], codec_options: "Optional[CodecOptions[_DocumentType]]" = None
 ) -> Iterator[_DocumentType]:
-    """Decode bson data from a file to multiple documents as a generator.
+    """解码文件中的 bson 数据为多个文档，并作为生成器返回。
 
-    Works similarly to the decode_all function, but reads from the file object
-    in chunks and parses bson in chunks, yielding one document at a time.
+    与 decode_all 函数功能类似，但从文件对象中分块读取并分块解析 BSON，逐个生成文档。
 
     :Parameters:
-      - `file_obj`: A file object containing BSON data.
-      - `codec_options` (optional): An instance of
-        :class:`~bson.codec_options.CodecOptions`.
+      - `file_obj`: 包含 BSON 数据的文件对象。
+      - `codec_options`（可选）：:class:`~bson.codec_options.CodecOptions`的一个实例。
 
     .. versionchanged:: 3.0
-       Replaced `as_class`, `tz_aware`, and `uuid_subtype` options with
-       `codec_options`.
+       用 `codec_options` 替代 `as_class`、`tz_aware` 和 `uuid_subtype` 选项。
 
     .. versionadded:: 2.8
     """
     opts = codec_options or DEFAULT_CODEC_OPTIONS
     while True:
-        # Read size of next object.
+        # 读取下一个对象的大小。
         size_data = file_obj.read(4)
         if not size_data:
-            break  # Finished with file normaly.
+            break  # 文件处理已完成。
         elif len(size_data) != 4:
             raise InvalidBSON("cut off in middle of objsize")
         obj_size = _UNPACK_INT_FROM(size_data, 0)[0] - 4
@@ -1295,14 +1240,13 @@ def decode_file_iter(
 
 
 def is_valid(bson: bytes) -> bool:
-    """Check that the given string represents valid :class:`BSON` data.
+    """检查给定的字符串是否表示有效的 :class:`BSON` 数据。
 
-    Raises :class:`TypeError` if `bson` is not an instance of
-    :class:`str` (:class:`bytes` in python 3). Returns ``True``
-    if `bson` is valid :class:`BSON`, ``False`` otherwise.
+    如果`bson`不是:class:`str`的实例（在Python中即为:class:`bytes`不等于3），
+    则返回:class:`TypeError`。如果`bson`是有效的:class:`BSON`，则返回``True``；否则返回``False``。
 
     :Parameters:
-      - `bson`: the data to be validated
+      - `bson`: 需要验证的数据
     """
     if not isinstance(bson, bytes):
         raise TypeError("BSON data must be an instance of a subclass of bytes")
@@ -1315,10 +1259,10 @@ def is_valid(bson: bytes) -> bool:
 
 
 class BSON(bytes):
-    """BSON (Binary JSON) data.
+    """BSON (二进制 JSON) 数据。
 
-    .. warning:: Using this class to encode and decode BSON adds a performance
-       cost. For better performance use the module level functions
+    .. warning:: 使用此类进行 BSON 编码和解码会增加性能
+       # 为提高性能，请使用模块级别的函数
        :func:`encode` and :func:`decode` instead.
     """
 
@@ -1329,37 +1273,32 @@ class BSON(bytes):
         check_keys: bool = False,
         codec_options: CodecOptions = DEFAULT_CODEC_OPTIONS,
     ) -> "BSON":
-        """Encode a document to a new :class:`BSON` instance.
+        """将文档编码为一个新的 :class:`BSON` 实例。
 
-        A document can be any mapping type (like :class:`dict`).
+        文档可以是任何映射类型（如 :class:`dict`）。
 
-        Raises :class:`TypeError` if `document` is not a mapping type,
-        or contains keys that are not instances of
-        :class:`basestring` (:class:`str` in python 3). Raises
-        :class:`~bson.errors.InvalidDocument` if `document` cannot be
-        converted to :class:`BSON`.
+        `document` 须为映射，其键须为字符串（Python 3 中为 :class:`str`）；否则抛出 :class:`TypeError`。
+        内容无法转换为 :class:`BSON` 时抛出 :class:`~bson.errors.InvalidDocument`。
 
         :Parameters:
-          - `document`: mapping type representing a document
-          - `check_keys` (optional): check if keys start with '$' or
-            contain '.', raising :class:`~bson.errors.InvalidDocument` in
-            either case
-          - `codec_options` (optional): An instance of
-            :class:`~bson.codec_options.CodecOptions`.
+          - `document`: 文档的映射类型
+          - `check_keys` (optional): 检查键是否以 '$' 开头或
+            包含 '.' 时，无论哪种情况都会引发 :class:`~bson.errors.InvalidDocument`。
+          - `codec_options`（可选）：:class:`~bson.codec_options.CodecOptions`的一个实例。
 
         .. versionchanged:: 3.0
-           Replaced `uuid_subtype` option with `codec_options`.
+           用 `codec_options` 替代 `uuid_subtype` 选项。
         """
         return cls(encode(document, check_keys, codec_options))
 
     def decode(self, codec_options: "CodecOptions[_DocumentType]" = DEFAULT_CODEC_OPTIONS) -> _DocumentType:  # type: ignore[override,assignment]
-        """Decode this BSON data.
+        """解码此 BSON 数据。
 
-        By default, returns a BSON document represented as a Python
-        :class:`dict`. To use a different :class:`MutableMapping` class,
-        configure a :class:`~bson.codec_options.CodecOptions`::
+        默认情况下，返回的是以“Python”格式表示的“BSON”文档，即“:class:`dict`”类型。
+        如果需要使用其他“:class:`MutableMapping`”类型的编码器，
+        可以配置“:class:`~bson.codec_options.CodecOptions`”类来实现。
 
-            >>> import collections  # From Python standard library.
+            >>> import collections  # 来自 Python 标准库。
             >>> import bson
             >>> from .codec_options import CodecOptions
             >>> data = bson.BSON.encode({'a': 1})
@@ -1371,34 +1310,30 @@ class BSON(bytes):
             <class 'collections.OrderedDict'>
 
         :Parameters:
-          - `codec_options` (optional): An instance of
-            :class:`~bson.codec_options.CodecOptions`.
+          - `codec_options`（可选）：:class:`~bson.codec_options.CodecOptions`的一个实例。
 
         .. versionchanged:: 3.0
-           Removed `compile_re` option: PyMongo now always represents BSON
-           regular expressions as :class:`~bson.regex.Regex` objects. Use
-           :meth:`~bson.regex.Regex.try_compile` to attempt to convert from a
-           BSON regular expression to a Python regular expression object.
+           已移除`compile_re`选项：现在PyMongo总是作为:class:`~bson.regex.Regex`对象来表示BSON正则表达式。
+           可以使用:meth:`~bson.regex.Regex.try_compile`将BSON正则表达式转换为Python正则表达式对象。
 
-           Replaced `as_class`, `tz_aware`, and `uuid_subtype` options with
-           `codec_options`.
+           用 `codec_options` 替代 `as_class`、`tz_aware` 和 `uuid_subtype` 选项。
         """
         return decode(self, codec_options)
 
 
 def has_c() -> bool:
-    """Is the C extension installed?"""
+    """C扩展已安装吗？"""
     return _USE_C
 
 
 def _after_fork():
-    """Releases the ObjectID lock child."""
+    """释放 ObjectID 锁定子点。"""
     if ObjectId._inc_lock.locked():
         ObjectId._inc_lock.release()
 
 
 if hasattr(os, "register_at_fork"):
-    # This will run in the same thread as the fork was called.
-    # If we fork in a critical region on the same thread, it should break.
-    # This is fine since we would never call fork directly from a critical region.
+    # 此操作将在调用 fork 时所在的线程中运行。
+    # 如果在同一线程的临界区域进行 fork，应该会失败。
+    # 这是可以接受的，因为我们从不会直接在关键区域调用 fork。
     os.register_at_fork(after_in_child=_after_fork)

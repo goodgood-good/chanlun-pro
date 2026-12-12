@@ -14,7 +14,7 @@ class Element {
   setAttribute(name,value) { this[name]=value; }
 }
 
-async function render(direction, stage='confirmed') {
+async function render(direction, stage='confirmed', eventFields={}) {
   const elements=new Map();
   const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   const pan={id:'pan',market:'a',code:'SH.600088',name:'held',frequency:'30m',
@@ -25,13 +25,18 @@ async function render(direction, stage='confirmed') {
   const data={enabled:true,runtime_running:true,today:'2026-09-30',
     settings:{morning_after_close:'11:35',after_close:'15:10',interval_seconds:60,daily_scope:'all_a_watchlist'},
     seed:{codes:['a:SH.600088'],symbols:[pan],screening_symbols:[],watchlist_count:1,holding_count:1},
-    signals:[pan,point],events:[pan],errors:[],pool_markets:{a:1}};
+    signals:[pan,point],events:[{...pan,...eventFields}],errors:[],pool_markets:{a:1}};
   const context={document:{getElementById:get,createElement:tag=>new Element(tag),querySelector:()=>({content:'csrf'})},
     fetch:async()=>({ok:true,json:async()=>data}),URLSearchParams,Date,setTimeout:()=>0};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../signal_monitor.js'),'utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
   return elements;
 }
+
+test('an expired real-time window is visible beside the recorded discovery',async()=>{
+  const elements=await render('up','confirmed',{notification_suppressed_reason:'MARKET_EVENT_EXPIRED',notification_expires_at:1800});
+  assert.ok(elements.get('events').children[0].children.some(e=>e.textContent.includes('实时提醒窗口已于')));
+});
 
 for(const [stage,label] of [['warning','提前预警（未确认）'],['invalidated','预警已失效']]){
   test(`consolidation ${stage} is never labeled as a confirmed buy or sell`,async()=>{

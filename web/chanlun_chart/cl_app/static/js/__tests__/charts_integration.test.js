@@ -23,7 +23,7 @@ function loadChartManager() {
   const sb = {
     console, Math, JSON, Intl, Array, Object, String, Number, Boolean, RegExp,
     parseInt, parseFloat, isFinite, isNaN, Set, Map, WeakMap, WeakSet, Symbol, Promise, Error,
-    URLSearchParams,
+    URL, URLSearchParams,
     Date: MockDate,
     setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
     performance: { now: () => 0 },
@@ -46,6 +46,7 @@ function loadChartManager() {
   sb.window = sb; sb.self = sb; sb.globalThis = sb;
   sb.window.SseGap = sseGap;
   sb.document = {
+    currentScript: {src: 'https://chart.test/app/static/js/charts.js?asset=test'},
     addEventListener() {}, removeEventListener() {},
     createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {}, addEventListener() {} }),
     getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
@@ -74,6 +75,45 @@ function loadChartManager() {
     sb,
   };
 }
+
+test('all chart markets display Beijing time independently of the browser timezone', () => {
+  const {sb, disabledFeatures} = loadChartManager();
+  sb.Intl = {DateTimeFormat: () => { throw Error('browser timezone must not select display time'); }};
+  for (const market of ['a','hk','us','fx','futures','ny_futures','currency','currency_spot']) {
+    assert.equal(sb.getMarketTimezone(market), 'Asia/Shanghai');
+  }
+  assert.ok(disabledFeatures.includes('timezone_menu'));
+});
+
+test('native and enveloped saved layouts use Beijing time without shifting bars or exchange sessions', () => {
+  const {sb} = loadChartManager();
+  const source = {type:'MainSeries', state:{symbol:'us:AAPL.US', interval:'5',
+    symbolInfo:{timezone:'America/New_York',session:'0930-1600'},
+    bars:[{time:1794427200,close:10}]}};
+  const native = {charts:[{timezone:'America/New_York',
+    chartProperties:{timezone:'Etc/UTC'},panes:[{sources:[source]}]}]};
+  for (const wrapped of [false,true]) {
+    const content = JSON.stringify(wrapped ? {content:JSON.stringify(native)} : native);
+    let result = JSON.parse(sb.prepareSavedChartLayout(content).content);
+    if (wrapped) result = JSON.parse(result.content);
+    assert.equal(result.charts[0].timezone,'Asia/Shanghai');
+    assert.equal(result.charts[0].chartProperties.timezone,'Asia/Shanghai');
+    assert.deepEqual(result.charts[0].panes[0].sources[0],source);
+  }
+});
+
+test('ready and restored chart timezone corrections do not create undo actions', () => {
+  const {sb} = loadChartManager();
+  let zone='America/New_York';const changes=[];
+  const chart={getTimezoneApi:()=>({getTimezone:()=>({id:zone}),
+    setTimezone:(value,options)=>{zone=value;changes.push({value,disableUndo:options.disableUndo});}})};
+  sb.applyChartDisplayTimezone(chart);
+  sb.applyChartDisplayTimezone(chart);
+  assert.deepEqual(changes,[{value:'Asia/Shanghai',disableUndo:true}]);
+  zone='Etc/UTC';sb.applyChartDisplayTimezone(chart);
+  assert.equal(zone,'Asia/Shanghai');
+  assert.equal(changes.length,2);
+});
 
 // 裸实例(绕过依赖重的构造函数/init)，手动注入治本相关字段。
 test('base paths clip a crossing leg on trading-bar positions without changing its source', () => {
@@ -1387,8 +1427,7 @@ test(`same-input redraw repairs an unfinished segment ${damage} and retains comp
   assert.equal(tail.options.overrides.lineStyle, 2);
   if (damage === 'missing') shapes.delete(tail.id);
   else {
-    // The production saved layout kept the entity ID but moved September's
-    // tail to October of the previous year while restoring its time scale.
+    // 生产环境保存的布局保留了实体ID，但将九月的尾部移动到上一年的十月，同时恢复了其时间尺度。
     const actual = shapes.get(tail.id).points;
     actual[0].time = 1759986300;
     actual[1].time = 1760322600;
@@ -1675,6 +1714,7 @@ test('lowest-center 1m keeps the complete default range across responsive resize
   sb.document.body = {dataset: {}};
   const standaloneOneMinute = chartWidgetViewportOptions('1');
   assert.equal(standaloneOneMinute.minBarSpacing, 0.05);
+  assert.equal(chartWidgetViewportOptions('5', 'us').minBarSpacing, 0.01);
   assert.ok(
     !standaloneOneMinute.enabledFeatures.includes('lock_visible_time_range_on_resize'),
   );
@@ -1751,7 +1791,7 @@ test('US layout save returns the persisted id and rejects a false success respon
   };
   cm.init();
   assert.equal(widgetOptions.client_id, 'chanlun_pro_us_1');
-  assert.equal(widgetOptions.load_last_chart, true);
+  assert.equal(widgetOptions.load_last_chart, false);
   assert.equal(widgetOptions.saved_data_meta_info, undefined);
   const layout = {id:1,name:'US layout',symbol:'us:AAPL.US',resolution:'30',
     content:'{"studies":["MACD"]}'};
@@ -1761,11 +1801,118 @@ test('US layout save returns the persisted id and rejects a false success respon
   await assert.rejects(cm.save_load_adapter.saveChart(layout),/returned no id/);
 });
 
+function savedLayoutManager(settings = {}, options = {}) {
+  const {ChartManager, sb} = loadChartManager();
+  const cm=Object.create(ChartManager.prototype), loaded=[];
+  cm.id='1';cm.instanceId='saved-layout-1';cm.setupEventListeners=()=>{};
+  sb.Utils.get_market=()=> 'a';sb.Utils.get_code=()=> 'SZ.301004';
+  sb.Utils.get_local_data=key=>settings[key];sb.Utils.set_local_data=(key,value)=>{settings[key]=value;};
+  sb.location.search=options.search||'';sb.__chanlunUrlBootstrap=options.urlBootstrap||null;
+  sb.addEventListener=()=>{};
+  const records=options.records||[{id:2,name:'Newer saved',symbol:'SH.600000',resolution:'30',timestamp:20},
+    {id:1,name:'Selected older',symbol:'SH.600000',resolution:'30',timestamp:10}];
+  const content=JSON.stringify({charts:[{panes:[{sources:[{type:'MainSeries',
+    state:{symbol:'a:SH.600000',interval:'30'}}]}]}]});
+  let adapter;
+  const chart={};const widget={activeChart:()=>chart,symbolInterval:()=>({symbol:'a:SZ.301004',interval:'5'}),
+    loadChartFromServer:async record=>{const value=await adapter.getChartContent(record.id);loaded.push({record,content:JSON.parse(JSON.parse(value).content)});}};
+  sb.TradingView.widget=function(value){adapter=value.save_load_adapter;widget.options=value;return widget;};
+  sb.fetch=options.fetch|| (async(url,request={})=>({ok:true,json:async()=>{
+    if(String(url).startsWith('/tv/1.1/drawings?')) return {status:'ok',data:{entries:[],complete:true}};
+    if(request.method==='POST')return {status:'ok',id:3};
+    if(request.method==='DELETE')return {status:'ok'};
+    return {status:'ok',data:new URL(url,'http://local').searchParams.has('chart')?{content}:records};
+  }}));
+  cm.init();cm.chart=chart;
+  return {cm,sb,loaded,settings};
+}
+
+test('refresh restores the selected named layout rather than the most recently saved one',async()=>{
+  const settings={a_saved_chart_1:'1'};
+  const first=savedLayoutManager(settings);
+  assert.equal(await first.cm.restoreLastChartLayout(),true);
+  assert.equal(first.loaded[0].record.id,1);
+  assert.equal(first.loaded[0].record.name,'Selected older');
+  assert.equal(first.loaded[0].record.interval,'30');
+  const main=first.loaded[0].content.charts[0].panes[0].sources[0].state;
+  assert.equal(main.symbol,'a:SZ.301004');assert.equal(main.interval,'5');
+  const refreshed=savedLayoutManager(settings);
+  await refreshed.cm.restoreLastChartLayout();
+  assert.equal(refreshed.loaded[0].record.id,1);
+});
+
+test('select save and delete keep the named-layout preference in sync',async()=>{
+  const f=savedLayoutManager({});
+  await f.cm.save_load_adapter.getChartContent(1);
+  assert.equal(f.settings.a_saved_chart_1,'1');
+  await f.cm.save_load_adapter.saveChart({name:'Save as',symbol:'a:SZ.301004',resolution:'5',content:'{}'});
+  assert.equal(f.settings.a_saved_chart_1,'3');
+  await f.cm.save_load_adapter.removeChart(3);
+  assert.equal(f.settings.a_saved_chart_1,null);
+});
+
+test('deleted layout selection falls back to an owned saved layout and refresh keeps that identity',async()=>{
+  const f=savedLayoutManager({a_saved_chart_1:'999'});
+  await f.cm.restoreLastChartLayout();
+  assert.equal(f.loaded[0].record.id,2);assert.equal(f.settings.a_saved_chart_1,'2');
+});
+
+test('URL workspace refresh restores an explicitly chosen named layout while evidence stays isolated',async()=>{
+  const normal=savedLayoutManager({a_saved_chart_1:'1'}, {search:'?layout=single&intervals=5',urlBootstrap:{intervals:['5']}});
+  await normal.cm.restoreLastChartLayout();assert.equal(normal.loaded.length,1);
+  const evidence=savedLayoutManager({a_saved_chart_1:'1'}, {search:'?screening_source=saved'});
+  assert.equal(await evidence.cm.restoreLastChartLayout(),false);assert.equal(evidence.loaded.length,0);
+});
+
+test('a transient layout-list failure preserves the selected identity for the next refresh',async()=>{
+  const f=savedLayoutManager({a_saved_chart_1:'1'});
+  f.cm.save_load_adapter.getAllCharts=async()=>{throw Error('offline');};
+  assert.equal(await f.cm.restoreLastChartLayout(),false);
+  assert.equal(f.settings.a_saved_chart_1,'1');
+});
+
+test('a user layout choice takes precedence over a slower startup restoration',async()=>{
+  const f=savedLayoutManager({a_saved_chart_1:'1'});
+  let finishList;
+  f.cm.save_load_adapter.getAllCharts=()=>new Promise(resolve=>{finishList=resolve;});
+  const pending=f.cm.restoreLastChartLayout();
+  await f.cm.save_load_adapter.getChartContent(2);
+  finishList([{id:1,name:'Stale startup',symbol:'SH.600000',resolution:'30'}]);
+  assert.equal(await pending,false);
+  assert.equal(f.settings.a_saved_chart_1,'2');assert.equal(f.loaded.length,0);
+});
+
+test('an empty owned layout list clears a deleted selection without fabricating an active layout',async()=>{
+  const f=savedLayoutManager({a_saved_chart_1:'999'}, {records:[]});
+  assert.equal(await f.cm.restoreLastChartLayout(),false);
+  assert.equal(f.settings.a_saved_chart_1,null);assert.equal(f.loaded.length,0);
+});
+
+test('saved layouts retain their exact Volume studies while blank charts get one default',async()=>{
+  const {ChartManager}=loadChartManager();
+  const cm=Object.create(ChartManager.prototype),studies=[],created=[];
+  cm.chart={getAllStudies:()=>studies,createStudy:async(name,overlay,locked)=>{
+    created.push([name,overlay,locked]);studies.push({id:'volume',name});}};
+  cm.ensureRequestedDefaultStudies=async()=>[];
+  await cm.ensureInitialChartStudies(true);
+  assert.deepEqual(created,[],'a saved layout may intentionally omit Volume');
+  await cm.ensureInitialChartStudies(false);
+  await cm.ensureInitialChartStudies(false);
+  assert.deepEqual(created,[['Volume',true,false]]);
+  studies.length=0;cm._startupLayoutSelectionChanged=true;
+  await cm.ensureInitialChartStudies(false);
+  assert.equal(created.length,1,'a concurrent manual layout load keeps control of its studies');
+  cm._startupLayoutSelectionChanged=false;cm.chart.symbolExt=()=>({has_no_volume:true});
+  await cm.ensureInitialChartStudies(false);
+  assert.equal(created.length,1,'instruments without volume have no default Volume');
+});
+
 test('MACD_HTF 默认启用且通知 URL 可同时请求标准 MACD', () => {
   const { requestedDefaultStudies } = loadChartManager();
   assert.equal(typeof requestedDefaultStudies, 'function');
   assert.deepEqual(Array.from(requestedDefaultStudies('')), ['MACD_HTF']);
   assert.deepEqual(Array.from(requestedDefaultStudies('?default_study=unknown')), ['MACD_HTF']);
+  assert.deepEqual(Array.from(requestedDefaultStudies('?default_study=kdj&default_study=KDJ')), ['MACD_HTF','KDJ']);
   assert.deepEqual(
     Array.from(requestedDefaultStudies('?default_study=MACD&default_study=MACD_HTF')),
     ['MACD_HTF', 'MACD'],
@@ -1955,11 +2102,13 @@ test('screening URL keeps its layout in memory without overwriting account defau
 
 test('real save/load adapter writes current zoom and restores workspace studies on the requested symbol',async()=>{
   const {ChartManager,sb}=loadChartManager();
+  sb.ChartColors=require('../chart_colors.js');
   const cm=Object.create(ChartManager.prototype);
   cm.id='1';cm.instanceId='chart-manager-1';cm.setupEventListeners=()=>{};
   sb.Utils.get_market=()=> 'a';sb.Utils.get_code=()=> 'SZ.000001';
   sb.location.search='?workspace_layout=1';sb.__chanlunUrlBootstrap={intervals:['5']};
-  sb.addEventListener=()=>{};sb.TradingView.widget=function(){return {};};
+  let access;
+  sb.addEventListener=()=>{};sb.TradingView.widget=function(options){access=options.studies_access;return {};};
   let saved;
   sb.fetch=async(url,options={})=>{
     if(String(url).startsWith('/tv/1.1/drawings?'))return {ok:true,json:async()=>({status:'ok',data:{entries:[],complete:true}})};
@@ -1970,16 +2119,29 @@ test('real save/load adapter writes current zoom and restores workspace studies 
     return {ok:true,json:async()=>({status:'ok',data:{content:saved}})};
   };
   cm.init();cm.chart={getTimeScale:()=>({barSpacing:()=>17,rightOffset:()=>-60})};
+  assert.equal(access,undefined,'指标菜单沿用图表库完整目录');
   const content=JSON.stringify({charts:[{timeScale:{m_barSpacing:6,m_rightOffset:10},panes:[{sources:[
     {type:'MainSeries',state:{symbol:'a:SH.600000',interval:'30'}},{type:'Study',state:{inputs:{id:'MACD_HTF'}}}
   ]}]}]});
   assert.equal(await cm.save_load_adapter.saveChart({name:'saved',symbol:'SH.600000',resolution:'30',content}),12);
   assert.equal(JSON.parse(saved).charts[0].timeScale.m_rightOffset,-60);
   assert.equal(JSON.parse(saved).charts[0].timeScale.m_barSpacing,17);
-  const restored=JSON.parse(await cm.save_load_adapter.getChartContent(12));
+  const legacy=JSON.parse(saved);
+  legacy.charts[0].panes.push({mainSourceId:'old',sources:[{id:'old',type:'Study',metaInfo:{id:'CustomIndicatorsKDJ@tv-basicstudies-1'}}]});
+  saved=JSON.stringify(legacy);
+  const restored=JSON.parse(JSON.parse(await cm.save_load_adapter.getChartContent(12)).content);
+  assert.equal(restored.charts[0].panes.length,2);
+  assert.equal(restored.charts[0].panes[1].sources[0].metaInfo.id,'CustomIndicatorsKDJ@tv-basicstudies-1');
+  assert.equal(JSON.parse(saved).charts[0].panes.length,2);
   assert.equal(restored.charts[0].panes[0].sources[0].state.symbol,'a:SZ.000001');
   assert.equal(restored.charts[0].panes[0].sources[0].state.interval,'5');
   assert.equal(restored.charts[0].panes[0].sources[1].state.inputs.id,'MACD_HTF');
+  for(const content of [legacy,JSON.stringify(legacy)]){
+    saved=JSON.stringify({name:'自选布局',content});
+    const record=JSON.parse(await cm.save_load_adapter.getChartContent(12));
+    assert.equal(record.name,'自选布局');
+    assert.equal(JSON.parse(record.content).charts[0].panes[1].sources[0].metaInfo.id,'CustomIndicatorsKDJ@tv-basicstudies-1');
+  }
   assert.equal(cm._hasSavedViewport,true);
   assert.equal(cm._loadingSavedLayout,false);
 });
@@ -2006,6 +2168,22 @@ test('phone chart layout clients are independent while drawing clients remain sh
   assert.equal(new URL(manifest.url,'http://local').searchParams.get('client'),'chanlun_pro_a_1');
 });
 
+test('MA 图例样式随图表版本加载，每个周期名都对应自身的数值', () => {
+  const {cm, sb} = savedLayoutManager();
+  const {library_path, custom_css_url} = cm.widget.options;
+  const url = new URL(custom_css_url, new URL(library_path, 'https://chart.test/app/'));
+  assert.equal(url.pathname + url.search, '/app/static/css/chart_legend.css?asset=test');
+  const rules = fs.readFileSync(path.join(__dirname, '../../css/chart_legend.css'), 'utf8').split('}');
+  sb.ChartColors = require('../chart_colors.js');
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../tv_indicators/chart_idx_ma.js'), 'utf8'), sb);
+  const {plots, styles} = sb.TvIdxMA.idx({}).metainfo;
+  for (const {id} of plots) {
+    const title = styles[id].title;
+    const rule = rules.find(r => r.includes(`[data-test-id-value-title="${title}"]`) && r.includes('::before'));
+    assert.ok(rule?.includes(`content: "${title}\\00a0"`), title);
+  }
+});
+
 test('existing and newly added MACD indicators correct their old histogram colors once',()=>{
   const {ChartManager,sb}=loadChartManager(),writes=[];
   sb.ChartColors=require('../chart_colors.js');
@@ -2016,9 +2194,24 @@ test('existing and newly added MACD indicators correct their old histogram color
     }};
   }};
   const cm=Object.create(ChartManager.prototype);cm.widget={activeChart:()=>chart};
-  cm.applyMacdColors('rsi');assert.equal(writes.length,0);
-  cm.applyMacdColors('macd');cm.applyMacdColors();assert.equal(writes.length,1);
+  cm.applyStudyColors('rsi');assert.equal(writes.length,0);
+  cm.applyStudyColors('macd');cm.applyStudyColors();assert.equal(writes.length,1);
   assert.deepEqual(Object.values(writes[0]),sb.ChartColors.histogram);
+});
+
+test('浏览器恢复的 MA 旧默认色按周期更新，保留用户改色', () => {
+  const {ChartManager, sb} = loadChartManager();
+  sb.ChartColors = require('../chart_colors.js');
+  const styles = {plot_ma5:{color:'rgb(255, 165, 0)'}, plot_ma10:{color:'#123456'}};
+  const writes = [];
+  const cm = Object.create(ChartManager.prototype);
+  cm.chart = {getAllStudies:()=>[{id:'ma',name:'MA均线'}], getStudyById:()=>({
+    getStyleValues:()=>({styles}),
+    applyOverrides(changes) { writes.push(changes); styles.plot_ma5.color = changes['MA5.color']; },
+  })};
+  cm.applyStudyColors('ma');
+  cm.applyStudyColors();
+  assert.deepEqual(writes, [{'MA5.color':sb.ChartColors.maColors[5]}]);
 });
 
 test('phone density applies only display overrides and desktop layouts keep their own density',()=>{
@@ -2138,7 +2331,7 @@ test('chart-ready 接线会触发默认指标初始化但不阻塞后续流程',
   const source = fs.readFileSync(path.join(__dirname, '..', 'charts.js'), 'utf8');
   assert.match(
     source,
-    /this\.chart\s*=\s*this\.widget\.activeChart\(\);[\s\S]*this\.ensureRequestedDefaultStudies\(\)\.catch\(/,
+    /this\.chart\s*=\s*this\.widget\.activeChart\(\);[\s\S]*this\.restoreInitialChartState\(\)\.catch\(/,
   );
 });
 
@@ -2201,12 +2394,14 @@ test('_maybeWidenDefaultView: 5 分钟正式走势、30 分钟与日线使用扩
   const day = 86_400;
   sb.setTimeout = (callback) => { callback(); return 0; };
 
-  for (const { interval, spanDays } of [
+  for (const { symbol = 'a:SH.513100', interval, spanDays, visibleDays = 10, offsetDays = 0 } of [
     { interval: '5', spanDays: 90 },
     { interval: '30', spanDays: 90 },
     { interval: '1D', spanDays: 800 },
+    { symbol: 'US:QQQ.US', interval: '30', spanDays: 730, visibleDays: 600, offsetDays: 5 },
+    { symbol: 'us:QQQ.US', interval: '1D', spanDays: 2190, visibleDays: 1800 },
+    { symbol: 'us:QQQ.US', interval: 'D', spanDays: 2190 },
   ]) {
-    const symbol = 'a:SH.513100';
     const resultKey = symbol.toLowerCase() + interval.toLowerCase();
     const bars = [
       { time: (latest - 2_000 * day) * 1000 },
@@ -2223,10 +2418,14 @@ test('_maybeWidenDefaultView: 5 分钟正式走势、30 分钟与日线使用扩
       symbolInterval: () => ({ symbol, interval }),
     };
     cm.chart = {
-      getVisibleRange: () => ({ from: latest - 10 * day, to: latest }),
+      getVisibleRange: () => ({
+        from: latest - (visibleDays + offsetDays) * day,
+        to: latest - offsetDays * day,
+      }),
       setVisibleRange: (range) => { applied.push(range); },
     };
 
+    cm._maybeWidenDefaultView();
     cm._maybeWidenDefaultView();
 
     assert.deepEqual(applied, [{ from: latest - spanDays * day, to: latest }]);
@@ -2377,7 +2576,7 @@ test('_doReset: 退避放大间隔 → 被拒不消耗退避(M-2 关键)', () =>
   const { widget, calls } = spyWidget();
   const cm = makeManager(ChartManager, widget);
   sb._setNowSec(10000);
-  cm._doReset('k', 'watchdog', 5000);   // reset#1 backoff=0
+  cm._doReset('k', 'watchdog', 5000);   // reset#1 退避机制=0
   sb._setNowSec(10031);
   cm._doReset('k', 'watchdog', 5000);   // reset#2 无效→backoff=1, 间隔变 60s
   assert.equal(cm._resetState['k'].backoffLevel, 1);
@@ -2393,7 +2592,7 @@ test('_doReset: 画布前进(上次生效) → 退避归零', () => {
   const { widget } = spyWidget();
   const cm = makeManager(ChartManager, widget);
   sb._setNowSec(10000);
-  cm._doReset('k', 'watchdog', 5000);   // backoff=0
+  cm._doReset('k', 'watchdog', 5000);   // 退避间隔为零。
   sb._setNowSec(10031);
   cm._doReset('k', 'watchdog', 5000);   // 无效 → backoff=1
   sb._setNowSec(10100);                 // > 60s 放行
@@ -2482,8 +2681,7 @@ test('hidden page releases its SSE and fallback timers without clearing valid ch
   assert.equal(cm.udf_datafeed._historyProvider.bars_result, map);
   assert.equal(calls.resetData, 0);
   assert.equal(cm._needResetOnNextData, false);
-  // Already-queued callbacks from the closed stream must not invent a network
-  // outage or deliver old data after visibility/context changes.
+  // 已关闭流中的已排队回调不得虚构网络中断或在可见性/上下文变化后传递旧数据。
   es.onerror();
   fire({ s: 'ok', t: [700, 1000], c: [1, 1] });
   assert.equal(cm._disconnectedSinceMs, null);
@@ -2501,7 +2699,7 @@ test('hidden startup cannot reopen SSE or fast fallback', () => {
   sb.setInterval = () => { intervals += 1; return 99; };
   cm.udf_datafeed._dataPulseProvider = { _updateData() {} };
 
-  cm._openSseStream(); // Includes pageshow/online entry paths while hidden.
+  cm._openSseStream(); // 包括隐藏时的页面显示/在线进入路径。
   cm._startSseFallback();
   assert.equal(sb.__lastES, undefined);
   assert.equal(intervals, 0);
@@ -2526,7 +2724,7 @@ for (const scenario of [
     const { es, applyCalls, feedCalls } = openStream(cm, sb);
     sb.document.visibilityState = 'hidden';
     cm._handlePageVisibilityChange();
-    sb._setNowSec(10000); // A long hidden period is not itself an outage proof.
+    sb._setNowSec(10000); // 一个长期隐藏的时段本身并不能证明是断开的。
     sb.document.visibilityState = 'visible';
     cm._handlePageVisibilityChange();
     const resumed = sb.__lastES;
@@ -2701,10 +2899,7 @@ test('_doReset: 无 udf_datafeed 时置标志不抛错(容错)', () => {
 });
 
 
-// Finding 1(审计 MED): chart-ready 后按真实周期校正 _curResolution。构造函数的
-// _curResolution 是猜测(localStorage 或 '1'),可能与 TV 实际显示周期(load_last_chart
-// 存档 / TV 默认日线)不符;chart 就绪后须以 chart.resolution() 为准,否则首次加载 toggle
-// 会把显示配置存到错误周期 key。
+// 恢复图表后，以实际显示周期选择对应设置。
 test('_alignResolutionOnReady: resolution() 与 _curResolution 不符 → 校正到真实周期', () => {
   const { ChartManager } = loadChartManager();
   const cm = makeManager(ChartManager, null);
@@ -2935,4 +3130,21 @@ test('automatic save without a loaded baseline cannot overwrite unknown server s
   );
 
   assert.equal(writes, 0, '读取失败或尚未完成时，初始化 auto-save 不得删除服务端旧画线');
+});
+
+test('先恢复指标布局再载入指标画线，期间换图会丢弃旧请求',async()=>{
+  const {ChartManager}=loadChartManager(),cm=Object.create(ChartManager.prototype),calls=[];
+  let ready;
+  cm.widget={};
+  cm.restoreLastChartLayout=()=>new Promise(resolve=>{ready=resolve;});
+  cm.ensureInitialChartStudies=restored=>calls.push(restored);
+  cm.reloadDrawingsForCurrentContext=reason=>calls.push(reason);
+  const first=cm.restoreInitialChartState();
+  assert.deepEqual(calls,[]);
+  ready(true);await first;
+  assert.deepEqual(calls,[true,'initial-load']);
+  calls.length=0;
+  const old=cm.restoreInitialChartState();
+  cm.widget={};ready(true);await old;
+  assert.deepEqual(calls,[]);
 });

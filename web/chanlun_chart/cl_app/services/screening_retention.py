@@ -1,4 +1,4 @@
-"""Retention for terminal screening runs; live/reviewed evidence is protected."""
+"""维护已终结选股批次的保留期限，保护实时使用或已复核的证据。"""
 
 from pathlib import Path
 import json
@@ -110,8 +110,8 @@ def prune_runs(
                 break
             if activity >= stamp - days * 86400 or path.name in references:
                 continue
-            # Re-read changing owners and the terminal record before each delete.
-            # Any unreadable reference store aborts cleanup, without guessing.
+            # 重新读取变更的所有权和终端记录再进行每次删除。
+            # 任何不可读的引用存储均中止清理，不进行猜测。
             if path.name in _references(root, protected):
                 continue
             size = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())

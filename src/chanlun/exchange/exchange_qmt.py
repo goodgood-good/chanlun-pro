@@ -33,7 +33,7 @@ from chanlun.exchange.price_basis import (
     attach_price_basis_metadata,
     build_qmt_price_basis_metadata,
 )
-from chanlun.exchange.qmt_time_contract import qmt_exclusive_download_end
+from chanlun.exchange.qmt_time_contract import qmt_exclusive_download_end, attach_qmt_source_time_metadata
 from chanlun.exchange.quote_change import quote_change_rate, quote_price
 from chanlun.exchange.qmt_listing import QmtListingBoundary, normalize_stock_listing_rows
 from chanlun.tools.log_util import LogUtil
@@ -48,13 +48,9 @@ from xtquant import xtdata
 # 串行化，作为防御性兜底，避免多线程并发触发崩溃。
 _XTDATA_NATIVE_LOCK = threading.RLock()
 
-# Every native worker is a separate Python process, while all of them talk to
-# the same MiniQMT service and write the same local history directory.  A
-# ``threading.RLock`` therefore cannot protect download_history_data* across
-# structure shards.  Production evidence showed concurrent calls returning
-# successfully while most target files remained one session behind.  Serialize
-# only the mutating download lane across processes; read-only QMT calls retain
-# their existing parallelism.
+# 各工作进程共享同一 MiniQMT 服务及本地历史目录。
+# 进程内的 ``threading.RLock`` 无法协调不同计算分片对 download_history_data* 的调用。实际运行中，
+# 并发调用都报告成功，但多数目标文件仍落后一个交易日。因此仅将写入历史行情的下载操作跨进程串行化，只读查询可继续并发。
 _QMT_DOWNLOAD_INTERPROCESS_LOCK_TIMEOUT_SECONDS = 30.0
 _QMT_LIVE_SUBSCRIPTION_INITIAL_CALLBACK_WAIT_SECONDS = 0.5
 
@@ -94,10 +90,9 @@ def _xtdata_download_interprocess_lock():
 def _complete_local_history_requirement(
     *, frequency, query_start, end_date, req_counts, observed_at,
 ):
-    """Prove the requested closed grid using the pinned calendar, or decline.
+    """证明请求的封闭网格使用固定日历，或拒绝。
 
-    This is an opt-in download optimization, not a stale-data fallback.  An
-    uncovered year, suspension or incomplete local window still downloads.
+    这是一个可选的下载优化，不是滞留数据的回退方案。未覆盖的年份、暂停或不完整的本地窗口仍会下载。
     """
     from chanlun.exchange.a_share_minute_grid import (
         a_share_completed_one_minute_closes,
@@ -151,7 +146,7 @@ def _complete_local_history_requirement(
 
 
 def _local_history_covers_requirement(frame, *, code, frequency, requirement):
-    """Keep real rows/price metadata; never fill gaps or move their clocks."""
+    """保持真实行/价格元数据；从不填补缺口或移动它们的时钟。"""
     if frame is None or frame.empty:
         return False
     if frame.attrs.get("qmt_listing_history_conflict") is True:
@@ -171,8 +166,7 @@ def _local_history_covers_requirement(frame, *, code, frequency, requirement):
     observed_grid = tuple(value for value in times if value in expected_set)
     if observed_grid != expected:
         return False
-    # QMT can include opening-auction events in a 1m response.  Preserve these
-    # actual source rows, but do not count them as completed minute bars.
+    # QMT 可包含在 1m 响应中的开市集合竞价事件。保留这些原始数据行，但不得将其计为完成的分钟K线。
     session_dates = {value.date() for value in expected}
     if any(
         value not in expected_set
@@ -216,10 +210,8 @@ class ExchangeQMT(Exchange):
         self.g_all_stocks: list = []
         self._all_stocks_lock = threading.Lock()
         self._listing_boundary = QmtListingBoundary()
-        # A subscription is process-local and keeps MiniQMT's in-memory K-line
-        # cache continuous without mutating the shared on-disk history store.
-        # Native screening shards are long lived and own stable symbol
-        # affinity, so each (symbol, period, adjustment) is subscribed once.
+        # 订阅是进程本地的，并保持MiniQMT的内存K线缓存连续，而不会修改共享的磁盘历史存储。
+        # 原生选股分片长期运行，标的固定分配给相应分片。每个“标的、周期、复权方式”组合只订阅一次。
         self._live_kline_subscription_lock = threading.Lock()
         self._live_kline_subscriptions: dict[
             tuple[str, str, str], tuple[int, threading.Event, object]
@@ -271,14 +263,11 @@ class ExchangeQMT(Exchange):
         dividend_type: str,
         force_refresh: bool = False,
     ) -> bool:
-        """Keep one process-local intraday stream current without downloading.
+        """保持一个进程本地的日内流当前状态，无需下载。
 
-        MiniQMT's documented subscription path places the requested historical
-        prefix in the client cache and then keeps pushing new bars.  Waiting for
-        the first callback closes the startup race where an immediate local
-        read could otherwise still end at the last on-disk download.  Failure
-        remains soft: the caller reads the local store and the strict gateway
-        will use its exact-symbol download fallback if freshness is not proven.
+        MiniQMT的文档化订阅机制会将所需的历史数据存入客户端缓存中，然后持续推送新的K线数据。等待第一次回调完成后，启动过程即可结束，
+        因为此时可以直接读取本地存储的数据，而无需等待磁盘上的数据下载完成。如果出现故障，系统会采用较为宽松的应对策略：调用方会读取本地存储的数据，
+        而严格的网关机制则会在无法确保数据的新鲜性时，采用默认的下载策略来处理数据。
         """
 
         if period not in {"1m", "5m"}:
@@ -349,7 +338,7 @@ class ExchangeQMT(Exchange):
         *,
         dividend_type: str = QMT_STRUCTURE_DIVIDEND_TYPE,
     ) -> bool:
-        """Force one non-downloading refresh after a strict stale-bar check."""
+        """强制在严格检查过过时K线后进行一次非下载刷新。"""
 
         if frequency not in {"1m", "5m"}:
             return False
@@ -361,7 +350,7 @@ class ExchangeQMT(Exchange):
         )
 
     def ensure_live_kline_subscription(self, code: str, frequency: str) -> bool:
-        """Warm bounded live input before an exact-cutoff screening read."""
+        """在“截止时间”之前，需要输入温暖且具体的实时数据。"""
         if frequency not in {'1m', '5m'}:
             return False
         return self._ensure_live_kline_subscription(
@@ -428,10 +417,8 @@ class ExchangeQMT(Exchange):
             # 同时 inline 拿 instrument_detail 减少 native 调用次数。
             with _XTDATA_NATIVE_LOCK:
                 ticks = xtdata.get_full_tick(["SH", "SZ", "BJ"])
-                # Quotes are not a security directory: BJ can have usable
-                # history while the provider returns no current market ticks.
-                # Retain quoted ETF/index entries and include every listed
-                # A-share instrument, then classify the actual security type.
+                # 报价并非证券目录：BJ可在提供方返回无当前行情时仍具备可用历史数据。
+                # 请保留引用的ETF/index条目，并包含所有列出的A股证券品种，然后对实际存在的证券类型进行分类。
                 listed_codes = xtdata.get_stock_list_in_sector("沪深京A股")
                 tick_codes = list(dict.fromkeys([*ticks, *listed_codes]))
 
@@ -480,7 +467,7 @@ class ExchangeQMT(Exchange):
             return self.g_all_stocks
 
     def screening_stocks(self, *, full_market_authorized: bool = False):
-        """Read the A-share universe without enumerating every quote instrument."""
+        """读取A股全市场而不枚举每个行情仪器。"""
         if full_market_authorized is not True:
             raise PermissionError('QMT full-market catalog enumeration requires explicit authorization')
         from chanlun import config
@@ -680,7 +667,7 @@ class ExchangeQMT(Exchange):
         }
 
     def download_completed_window(self, codes, period, start, end, *, progress=None):
-        """Refresh an explicit small native window, including existing tail rows."""
+        """刷新一个显式的小原生窗口，包括已存在的尾部行。"""
         if period not in {'1m', '5m'} or not codes or len(codes) > 100:
             raise ValueError('completed history requires 1–100 symbols and a native minute period')
         if any(not isinstance(code, str) or not code for code in codes) or len(set(codes)) != len(codes):
@@ -689,11 +676,9 @@ class ExchangeQMT(Exchange):
         ending = datetime.datetime.strptime(end, '%Y%m%d%H%M%S')
         if beginning.date() != ending.date() or beginning > ending:
             raise ValueError('completed history refresh is limited to one explicit day')
-        # The bundled SDK's download_history_data2 can wait indefinitely for a
-        # completion callback. It also owns a shared server download session.
-        # Use the synchronous native range RPC used by _download_history_data;
-        # an explicit range overwrites that window. Release the process lane
-        # after each symbol so screening cannot monopolize live monitoring.
+        # 捆绑的SDK的download_history_data2会无限期等待完成回调。它还拥有一个共享服务器下载会话。
+        # 使用由_download_history_data使用的同步本地范围RPC；显式的范围会覆盖该窗口。每次完成“目标”操作后，应释放相关进程通道，
+        # 以避免筛选模块独占实时监控资源。
         for index, code in enumerate(codes):
             with _xtdata_download_interprocess_lock(), _XTDATA_NATIVE_LOCK:
                 xtdata.get_client().supply_history_data(
@@ -839,8 +824,7 @@ class ExchangeQMT(Exchange):
                     local_args = {**args, "skip_download": True,
                                   "exact_end": True}
                     local_args.pop("prefer_local")
-                    # One read under the existing native lock.  A failed probe
-                    # does not spend three retry budgets before normal download.
+                    # 在已有原生锁下只读取一次。探测失败后直接进入常规下载，不提前消耗三次重试额度。
                     local = self._klines_once(
                         code, frequency, start_date=query_start,
                         end_date=requirement[3].strftime("%Y-%m-%d %H:%M:%S"),
@@ -920,8 +904,7 @@ class ExchangeQMT(Exchange):
                     fill_data=False,
                 )
                 if args and args.get('local_only'):
-                    # Same SDK field matrices and price basis, without loading
-                    # full screening histories into MiniQMT's server cache.
+                    # 同 SDK 的字段矩阵和价格基础，不加载完整筛选历史至 MiniQMT 的服务器缓存。
                     index, fields = xtdata.get_market_data_ori(**read_args, enable_read_from_server=False)
                     raw_data = {field: pd.DataFrame(values, index=index[0], columns=index[1])
                                 for field, values in fields.items()}
@@ -1000,9 +983,7 @@ class ExchangeQMT(Exchange):
         cols_to_float = ["open", "high", "low", "close", "volume"]
         klines_df[cols_to_float] = klines_df[cols_to_float].astype(float)
 
-        # Minute and daily stock rows before the reported IPO can be provider
-        # issue-price placeholders. Weekly/monthly labels may straddle the IPO
-        # and are not safely comparable to a daily boundary here.
+        # 分钟和日线股票数据在报告IPO之前可以作为IPO价格占位符。周/月标签可能跨越IPO，在此处无法安全地与日线边界进行比较。
         if frequency == "d" or (frequency.endswith("m") and frequency[:-1].isdigit()):
             klines_df = normalize_stock_listing_rows(klines_df, listed, code=code)
 
@@ -1055,8 +1036,7 @@ class ExchangeQMT(Exchange):
             from chanlun.exchange.qmt_aggregate import reconstruct_thirty_minute
 
             def read_five(opening, closing):
-                # Only the six real constituent rows may replace a malformed
-                # native aggregate. No download, fill or calendar relaxation.
+                # 仅六个真实构成行可能替换异常的原生聚合。不进行下载、填充或日历放松。
                 return self._klines_once(
                     code, '5m',
                     start_date=(opening + pd.Timedelta(minutes=5)).strftime('%Y%m%d%H%M%S'),
@@ -1066,7 +1046,7 @@ class ExchangeQMT(Exchange):
                 )
 
             klines_df = reconstruct_thirty_minute(klines_df, code, read_five)
-        return klines_df
+        return attach_qmt_source_time_metadata(klines_df, frequency)
 
     def stock_info(self, code: str) -> Union[Dict, None]:
         qmt_code = self.code_to_qmt(code)
@@ -1175,9 +1155,3 @@ class ExchangeQMT(Exchange):
         if hour in (13, 14):
             return True
         return False
-
-    def stock_owner_plate(self, code: str):
-        raise Exception("交易所不支持")
-
-    def plate_stocks(self, code: str):
-        raise Exception("交易所不支持")

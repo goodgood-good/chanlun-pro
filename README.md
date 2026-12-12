@@ -1,84 +1,99 @@
-﻿# 缠论 Pro
+# 缠论 Pro
 
-多市场行情与缠论图表分析系统。当前版本保留行情、自选、分型、笔、线段、本周期中枢、MACD 与图表画线。
+系统从各市场已收盘 K 线计算分型、笔、线段、中枢和买卖点，供图表、选股与持仓监听共用。交易由用户执行。
 
-当前提供图表分析、手动选股、盘后自动选股和候选买卖点监听。研究审计、模拟与回测、原文加工与检索、电子书转换等旧工具不在当前交付范围内。
+## 启动
 
-## 使用
-
-Windows 已配置环境可直接运行：
+已配置的 Windows 环境可从项目根目录启动。
 
 ```powershell
 .\windows_run.bat
 ```
 
-也可在项目根目录启动：
+默认访问 [本地图表](http://127.0.0.1:9900)。开发时可用 `poetry run python web/chanlun_chart/app.py` 直接启动。
 
-```powershell
-poetry run python web/chanlun_chart/app.py
-```
-
-默认地址：<http://127.0.0.1:9900>。登录后可切换标的和周期，管理跨市场自选，查看或隐藏笔、线段和中枢，并保存个人布局与手动画线。中枢区间表按需展开。
-
-默认使用单周期图表。1m、5m、30m 分别使用自己的 K 线和线段计算本周期中枢，不再提供跨周期递归叠加。首次打开标的先显示 K 线，再补齐结构；后续请求复用缓存。
+更新规则后，运行 `ops/restart_web.ps1` 重新加载。若当天全市场批次已完成，可加 `-KeepCompletedScreeningSchedule` 保留下一次筛选的计划时刻。历史批次保留当时的规则版本，监听按新版本复核。
 
 ## 安装和配置
 
-支持 Python 3.10–3.13。Windows 可运行 `windows_install.bat`，或手动安装：
+项目声明的 Python 版本为 3.10–3.13，Windows 本地依赖 wheel 位于 `package/`，构建标记 `1zh` 表示源码注释已中文化；原始包名和 SHA-256 记录在各包的 `LOCALIZATION-NOTICES.txt` 中。可运行 `windows_install.bat`，也可手动安装依赖和启动预检需要的 Chromium。
 
 ```powershell
-pip install poetry
+python -m pip install poetry
 poetry install
-# 按数据源需要选择额外 SDK
-poetry install --extras hk --extras usmart
+poetry run python -m playwright install chromium
+if (-not (Test-Path src/chanlun/config.py)) {
+    Copy-Item src/chanlun/config.py.demo src/chanlun/config.py
+}
 ```
 
-可选依赖仅保留 `hk`、`usmart`、`cn-extra`、`futures`。开发验证工具位于 Poetry 的 `dev` 依赖组。`package/` 中的本地 wheel 用于 Windows 环境。
+按行情源需要添加 `hk`、`usmart`、`cn-extra` 或 `futures`，例如 `poetry install --extras hk --extras usmart`。
 
-首次配置时，从 `src/chanlun/config.py.demo` 复制生成 `src/chanlun/config.py`；已有配置无需覆盖。数据源与存储位置在配置文件中设置，账号、API 凭证等私密值使用项目根目录 `.env`。
-
-- `CHANLUN_LOGIN_USERS`：用户名到密码哈希的 JSON 对象，可用 `script/generate_web_password_hash.py` 生成哈希。
-- `CHANLUN_WEB_HOST`、`CHANLUN_WEB_PORT`：监听地址和端口，默认回环地址、9900。
-- `EXCHANGE_A`、`EXCHANGE_US` 等：各市场行情适配器。
-- `DATA_PATH`、`DB_TYPE`：行情缓存和持久化数据位置。
-- QMT、长桥、盈立、富途等行情源需要相应客户端或有效凭证。QMT 行情客户端由 `ops/manage_qmt_runtime.ps1` 独立管理。
-
-使用 QMT 运行维护脚本前，将 `ops/qmt_exe_path.example.txt` 复制为 `ops/qmt_exe_path.txt`，填写本机快捷方式所指向的 `XtItClient.exe` 完整路径。本机配置、开发通知配置和运行数据不纳入代码提交。
-
-## 保留的功能
-
-| 功能 | 说明 |
+| 配置 | 用途 |
 | --- | --- |
-| 行情图表 | K 线、成交量、MACD、周期切换与历史加载 |
-| 缠论结构 | 分型、笔、线段、本周期线段中枢 |
-| 自选 | 跨市场分组、增删、排序、标色、行情与涨跌幅 |
-| 标的与板块 | 缓存目录搜索、完整代码查询、板块成分查看 |
-| 图表工作区 | 默认单图，可切布局；显示开关、手动画线、账号偏好存储 |
-| 运行维护 | 登录、健康检查、缓存失效、受控重启与进程守护 |
+| `.env` 中的 `CHANLUN_LOGIN_USERS` | 用户名到密码哈希的 JSON 对象。密码哈希可用下方命令交互生成。 |
+| `CHANLUN_WEB_HOST`、`CHANLUN_WEB_PORT` | Web 监听地址和端口，默认 `127.0.0.1:9900`。 |
+| `src/chanlun/config.py` | 通过 `EXCHANGE_A`、`EXCHANGE_US` 等选择行情源，通过 `DATA_PATH`、`DB_TYPE` 配置存储。 |
+| `ops/qmt_exe_path.txt` | 使用 QMT 时创建此文件，首条非空、非 # 注释行填写桌面快捷方式所指向的 `bin.x64\XtItClient.exe` 绝对路径。路径可含空格，直接填写即可。 |
+| 钉钉通知 | 在 `.env` 配置 `CHANLUN_DINGTALK_WEBHOOK`、`CHANLUN_DINGTALK_KEYWORD`，加签机器人另配 `CHANLUN_DINGTALK_SECRET`。在自动任务页开启推送。 |
 
-行情适配层覆盖 A 股、港股、美股、国内外期货、外汇及数字货币，实际可用周期、历史长度和实时权限取决于选用的数据源。
+在 PowerShell 中运行以下命令，两次输入同一密码。将输出的 scrypt 哈希填入对应账号的配置。
 
-图表按需计算。选股工作台位于 `/screening`，自动任务页面位于 `/monitor`。在自动任务页面开启后，交易日默认北京时间 15:10 对 **A 股 + 人工关注组中的各市场标的** 进行一次盘后选股。组内标的去重，其他市场不做全市场枚举。错过时间但当日仍启动应用时，会补做当日任务。
+```powershell
+poetry run python -c @'
+from getpass import getpass
+from werkzeug.security import generate_password_hash
 
-实时监听只读取最近一轮已完成选股的已确认与形成等待候选，默认每 60 秒检查，出现新的已收盘 K 线后调用现有的 5m/1m 选股计算。监听结果单独存储，不覆盖手动选股；全市场选股运行期间监听等待。站内提醒去重，设置和候选池在重启后恢复，关闭网页不会停止后台任务。暂停自动任务会取消本轮监听；已经启动的盘后选股继续完成。
+password = getpass('登录密码：')
+if not password or password != getpass('再次输入密码：'):
+    raise SystemExit('密码为空或两次输入不同')
+print(generate_password_hash(password, method='scrypt'))
+'@
+```
 
-跨市场盘后筛选使用各自最近一个完整收盘交易日，24 小时市场使用任务启动时的已收盘 K 线。港美股及已识别的境外期货时段由 `exchange_calendars` 提供，分钟数据仍由已配置行情适配器获取。未配置的标的时段、未声明的 K 线时间标签、行情缺失或权限不足均进入诊断。它们不会被标记为“已验证无信号”。
+Windows 自启动由 `ops/install_app_autostart.ps1` 注册。默认安装 QMT 和 Web 看护。可用 `-QmtOnly`、`-WebOnly` 或 `-FrpOnly` 单独安装对应任务。FRP 模式支持 `-PoolSize` 和 `-PollSeconds`，默认值分别为 3 和 10。
 
-`/monitor` 的“钉钉通知”开关可推送选股完成汇总及候选的新信号、确认状态变化。应用使用项目 `.env` 中的 `CHANLUN_DINGTALK_WEBHOOK`、`CHANLUN_DINGTALK_KEYWORD`，加签机器人可另设 `CHANLUN_DINGTALK_SECRET`。凭据不会返回网页，开发工具的 Codex 通知配置独立保留。
+QMT、长桥、盈立和富途等行情源需要相应客户端或凭证。可用周期、历史深度和实时权限以所选行情源为准。
 
-通知以本地持久化队列发送，网页关闭和 Web 重启后继续处理。同一轮选股完成只入队一次，同一信号的相同状态去重；完成汇总已包含的初始候选不再作为新信号重复发送。实时提醒按最多 5 个信号合并发送，失败最多尝试 6 次；实时提醒超过 30 分钟不补发。页面显示待发送、成功、重试及失败记录。钉钉通知默认关闭，由页面明确开启，自动任务始终不下单。
+## 使用入口
 
-完整功能和代码说明见 [系统说明](docs/system_overview.md)。
+| 页面 | 可以做什么 |
+| --- | --- |
+| 图表 `/` | 查看分型、笔、线段、当前周期中枢和买卖点，在「指标 & 策略」搜索 `kdj`、AMA、ATR 等指标，也可用 `/?default_study=kdj` 直接打开 KDJ 副图，配合成交量、MACD、MACD_HTF 复核，保存布局和手动画线。 |
+| 自选 | 管理跨市场关注组和持仓组，从自选标的切换到缠论图表。 |
+| 选股工作台 `/screening` | 手动筛选买卖点，按板块归类查看已有候选，核对确认时间、证据和历史批次。 |
+| 自动任务 `/monitor` | 配置定时筛选、盘中轮巡、持仓和候选监听，查看提醒与发送回执。 |
 
-## 验证
+自动任务启用后，默认在交易日北京时间 11:35 和 15:10 筛选 A 股及人工关注组，实际范围和时刻以页面保存的设置为准。
+
+图表、选股和监听使用同一套线段和中枢取价规则。可按计算顺序核对[笔的取舍](src/chanlun/core/stroke_resolver.py)、[线段的构建](src/chanlun/core/xd_calculator.py)、[一、二类点的转折与回试及三类点的离开与返回](src/chanlun/core/points.py)和[退出参考价](src/chanlun/cl_utils/point_exits.py)。
+
+### 计算链路
+
+图表、选股和监听都经 `build_strict_chart_cd` 创建同一个 [CL](src/chanlun/core/cl.py)，再由 [图表快照](src/chanlun/cl_utils/strict_chart.py) 输出结构。盘中更新和历史回放使用相同的笔、线段及确认规则。
+
+| 位置 | 责任 |
+| --- | --- |
+| `core/bi_calculator.py`、`core/xd_calculator.py` | 从合并 K 线、分型和特征序列确定笔和线段。 |
+| `core/cl.py`、`segment_evidence.py`、`structure_analysis.py` | 主图、选股和监听使用 CL 已计算的确认线段。历史证据可从冻结笔核验相同的线段与 UTC 确认时刻。 |
+| `core/center_scan.py`、`centers.py` | 从已确认的线段直接核验中枢及其延伸、离开和回试。 |
+| `core/points.py`、`point_evidence.py`、`macd_htf.py` | 生成并复核买卖点。同向力度来自原始高周期 MACD。 |
+| `screening/consolidation.py`、`interval_evidence.py` | 前者按本周期已确认线段核验盘整背驰，后者只校验旧批次冻结的区间证据。 |
+| `screening/runner.py`、`rules.py`、`confirmation.py` | 手动选股、定时选股和监听共用图表的缠论结构。5m 和 30m 可单选或同时运行，各自用本周期的已确认买卖点入选。三买、三卖对称核验时间、价格与结构有效性，中枢序号可在结果中查看。 |
+| `screening/markets.py`、`runtime_cache.py` | 核对交易时段、收盘和行情完整性。日常续算与独立冷回放分别管理。 |
+| `screening/evidence.py`、`cache.py`、`worker_pool.py` | 分别负责冻结证据、可重算结果和后台批次执行。 |
+
+## 开发验证
 
 ```powershell
 poetry run pytest -q
 $chartTests = Get-ChildItem web/chanlun_chart/cl_app/static/js/__tests__ -Filter *.test.js
 node --test $chartTests.FullName
-poetry run ruff check src/ web/ tests/
+poetry run ruff check check_env.py src web tests ops
 ```
 
-测试覆盖基础结构、中枢物理角色、真实历史样本、缓存及增量一致性、页面数据传输、自选、登录和启动维护。删除功能对应的用例、失效夹具及旧压缩资源已清理。保留的回归测试用于防止空白图表、错位中枢和缓存串标的。
+Python 离线用例覆盖行情适配、选股缓存版本和静态资源预压缩。前端的图表和选股回归使用 `tests/fixtures/` 中的固定样本。
 
-前端数据传输源码位于 `web/chanlun_chart/cl_app/static/datafeeds/udf/src`。修改后在 `web/chanlun_chart/cl_app/static/datafeeds/udf` 中执行 `npm ci` 和 `npm run build`，提交同步生成的 `dist/bundle.js`。
+修改 TradingView 数据传输层后，在 `web/chanlun_chart/datafeed` 下执行 `npm install` 和 `npm run build`，并同步提交生成的 `cl_app/static/datafeeds/udf/dist/bundle.js`。详见[行情适配器构建说明](web/chanlun_chart/datafeed/README.md)。
+
+源码注释和文档字符串使用中文。函数名、协议字段、工具指令和示例命令按原拼写保留。随包组件的原始署名见[第三方许可说明](THIRD_PARTY_NOTICES.txt)。

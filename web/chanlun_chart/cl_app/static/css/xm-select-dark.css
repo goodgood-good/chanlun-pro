@@ -172,7 +172,6 @@ xm-select .xm-select-default {
   border: none;
 }
 
-/*  */
 xm-select .xm-select-disabled {
   background-color: var(--lay-color-bg-white);  
 }
@@ -185,7 +184,7 @@ xm-select .xm-right-arrow {
   color: var(--lay-color-text-2);
 }
 
-/* fix style */
+/* 修复样式 */
 /* 下拉面板选项悬停 */
 xm-select>.xm-body .xm-option[style*=background-color]{
   background-color: var(--lay-color-bg-5) !important;
@@ -203,8 +202,3 @@ xm-select>.xm-body .disabled.xm-option[style*=background-color]:hover {
 xm-select>.xm-body .xm-paging>span[style*=color]{
   color: var(--lay-color-text-4) !important;
 }
-
-/* 选择框选中背景 */
-/* xm-select .xm-body .xm-option .xm-option-icon{
-  background-color: var(--lay-color-bg-white);
-} */

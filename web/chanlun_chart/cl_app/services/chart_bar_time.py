@@ -1,4 +1,4 @@
-"""Authoritative labels for intraday US chart bars; never shift source times."""
+"""按行情来源确定美股日内 K 线的时间标签，保留原始时间戳。"""
 
 _US_FREQUENCIES = frozenset({"1m", "5m", "30m"})
 _LABELS = ("start", "end")
@@ -14,10 +14,10 @@ def chart_bar_time_fields(chart_data):
 
 
 def attach_chart_bar_time_label(frame, *, market, frequency, exchange):
-    """Bind the actual producing adapter's convention to its displayed frame.
+    """将实际行情适配器的约定绑定到其显示的数据帧上。
 
-    Other markets and calendar bars retain their existing display contract.
-    An adapter without a declaration is not guessed from the market name.
+    其他市场和日历K线保持其现有的显示契约。
+    一个未声明的适配器不会根据市场名称进行猜测。
     """
     if market != "us" or frequency not in _US_FREQUENCIES or frame is None:
         return frame

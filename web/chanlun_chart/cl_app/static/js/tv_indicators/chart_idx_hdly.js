@@ -68,9 +68,9 @@ var TvIdxHDLY = (function () {
             const l = this._context.new_var(PineJS.Std.low(this._context));
             const c = this._context.new_var(PineJS.Std.close(this._context));
 
-            // VARB:REF(LOW,1),NODRAW;
+            // 原公式 VARB:REF(LOW,1),NODRAW;
             const varb = this._context.new_var(l.get(1));
-            // VARC:SMA(ABS(LOW-VARB),3,1)/SMA(MAX(LOW-VARB,0),3,1)*100,NODRAW;
+            // 原公式 VARC:SMA(ABS(LOW-VARB),3,1)/SMA(MAX(LOW-VARB,0),3,1)*100,NODRAW;
             const abs_low_varb = this._context.new_var(
               PineJS.Std.abs(l.get(0) - varb.get(0))
             );
@@ -88,29 +88,29 @@ var TvIdxHDLY = (function () {
             const varc = this._context.new_var(
               (sma_abs.get(0) / sma_max.get(0)) * 100
             );
-            // VARD:EMA(IF(CLOSE*1.35,VARC*10,VARC/10),3),NODRAW;
+            // 原公式 VARD:EMA(IF(CLOSE*1.35,VARC*10,VARC/10),3),NODRAW;
             const if_value = this._context.new_var(varc.get(0) * 10);
 
             const vard = this._context.new_var(
               PineJS.Std.ema(if_value, 3, this._context)
             );
 
-            // VARE:LLV(LOW,30),NODRAW;
+            // 原公式 VARE:LLV(LOW,30),NODRAW;
             const vare = this._context.new_var(
               PineJS.Std.lowest(l, 30, this._context)
             );
-            // VARF:HHV(VARD,30),NODRAW;
+            // 原公式 VARF:HHV(VARD,30),NODRAW;
             const varf = this._context.new_var(
               PineJS.Std.highest(vard, 30, this._context)
             );
-            // BIG_MONEY: EMA(IF(LOW<=VARE,(VARD+VARF*2)/2,0),3)/618,NODRAW;
+            // 原公式 BIG_MONEY: EMA(IF(LOW<=VARE,(VARD+VARF*2)/2,0),3)/618,NODRAW;
             const if_money = this._context.new_var(
               l.get(0) <= vare.get(0) ? (vard.get(0) + varf.get(0) * 2) / 2 : 0
             );
             const big_money = this._context.new_var(
               PineJS.Std.ema(if_money, 3, this._context) / 618
             );
-            // STICKLINE(BIG_MONEY>-150,0,BIG_MONEY*2,1,0),COLORRED;
+            // 原公式 STICKLINE(BIG_MONEY>-150,0,BIG_MONEY*2,1,0),COLORRED;
             let red_value = NaN;
             let green_value = NaN;
 

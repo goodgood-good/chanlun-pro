@@ -1,22 +1,12 @@
-# Copyright 2022-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2022 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Workaround for https://bugs.python.org/issue43923.
-Ideally we would have done this with a single class, but
-generic subclasses *must* take a parameter, and prior to Python 3.9
-or in Python 3.7 and 3.8 with `from __future__ import annotations`,
-you get the error: "TypeError: 'type' object is not subscriptable".
+"""规避 https://bugs.python.org/issue43923.
+ideally 我们应使用一个类来实现，但泛型子类 *必须* 指定参数，
+并且在 Python 3.9 或 Python 3.7 和 3.8 且使用 `from __future__ import annotations` 时，
+会报错："TypeError: 'type' 对象不可索引"。
 """
 
 import datetime
@@ -81,14 +71,14 @@ class CodecOptions(Tuple, Generic[_DocumentType]):
         datetime_conversion: Optional[int] = ...,
     ) -> CodecOptions[_DocumentType]: ...
 
-    # CodecOptions API
+    # CodecOptions 配置接口
     def with_options(self, **kwargs: Any) -> CodecOptions[_DocumentType]: ...
 
     def _arguments_repr(self) -> str: ...
 
     def _options_dict(self) -> Dict[Any, Any]: ...
 
-    # NamedTuple API
+    # NamedTuple 兼容接口
     @classmethod
     def _make(cls, obj: Iterable) -> CodecOptions[_DocumentType]: ...
 

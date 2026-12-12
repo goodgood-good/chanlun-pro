@@ -115,7 +115,7 @@ def market_now_trading(market: str, now: float = None) -> bool:
 # ---------------- chart data 合并（纯函数）----------------
 
 def _with_history_source_deadline(payload, attrs):
-    """Keep the original source deadline when a chart is rebuilt from cached bars."""
+    """保持从缓存K线重建图表时的原始源时间截止时刻。"""
     field = "_history_source_valid_until"
     if not isinstance(payload, dict) or payload.get(field) == attrs.get(field):
         return payload
@@ -136,7 +136,7 @@ def serialize_chart_data_with_strict_runtime(
     chart_config,
     strict_runtime=None,
 ):
-    """Serialize only the displayed interval, ending at its latest closed bar."""
+    """仅序列化显示的区间，结束于其最新闭合的K线。"""
 
     if display_klines is not None and market == "us" and display_frequency in {"1m", "5m", "30m"} and (
         "bar_time_label" not in display_klines.attrs
@@ -177,8 +177,7 @@ def serialize_chart_data_with_strict_runtime(
     if strict_runtime is None:
         strict_runtime = build_strict_chart_cd(
             market=market, code=code, frequency=display_frequency, frame=completed_klines,
-            # This filter proves intraday closure; calendar bars need a
-            # separate session-close contract and retain the live default.
+            # 这个过滤器证明了日内收盘；日历K线需要单独的交易日收盘合约，并保留实时默认值。
             last_bar_closed=frequency_to_minutes(display_frequency) is not None,
         )
     result = cl_data_to_tv_chart(
@@ -255,8 +254,7 @@ def _compute_and_cache_chart_data_impl(
 
     observed = datetime.datetime.now(tz_sh)
     kline_args = {
-        # The US adapter interprets naive strings in its own timezone. Keep
-        # this instant explicit; a Shanghai wall clock is not an Eastern one.
+        # US适配器解释其自身时区内的朴素字符串。保持此瞬间明确；上海墙钟不是东方的。
         "end_date": observed.isoformat() if market == "us" else observed.strftime("%Y-%m-%d %H:%M:%S")
     }
     # 预热批量预下载后, 让 ex.klines 跳过逐只 download(数据已在本地库)。仅 A股/QMT 的
@@ -273,9 +271,7 @@ def _compute_and_cache_chart_data_impl(
     with lb_low_priority():
         canonical_fetch = getattr(ex, "canonical_closed_minute_history", None)
         if frequency == "1m" and callable(canonical_fetch):
-            # Match the initial /tv/history cache-miss contract. A rolling
-            # wall-clock query may clip the first session in mid-minute and
-            # lose the predecessor needed by the same chart's segment proof.
+            # 匹配初始 /tv/history 缓存未命中合同。滚动墙钟查询可能在分钟中间截断第一个交易时段，并丢失同一图表线段证明所需的前驱数据。
             klines = canonical_fetch(code, **kline_args)
         else:
             klines = ex.klines(code, frequency, **kline_args)
@@ -346,11 +342,10 @@ def _calendar_frequency(frequency) -> str:
 
 
 def chart_bar_time_coordinate(timestamp: int, frequency: str) -> int:
-    """Map a raw market-close timestamp to TradingView's calendar coordinate.
+    """将原始收盘时间映射到 TradingView 的日历坐标上。
 
-    Intraday timestamps retain their exact source instant.  Calendar bars use
-    UTC period anchors for chart geometry, while the raw close remains the
-    authoritative identity timestamp carried by ``bars_result.times``.
+    日内时间戳保留其精确的源时刻。日线图使用UTC周期锚点进行图表几何计算，
+    而原始收盘价保持作为权威身份时间戳由``bars_result.times``携带。
     """
 
     source_ts = int(timestamp)
@@ -414,7 +409,7 @@ def strict_structure_history_fields(
     authoritative: bool,
     expected_source_closed_at: int | None = None,
 ) -> dict:
-    """Return the three-state atomic strict-structure history contract."""
+    """返回三态原子严格结构的历史合约。"""
 
     if not authoritative:
         return {"strict_structure_mode": "unchanged"}
@@ -475,12 +470,12 @@ def filter_shapes_in_window(
     终点晚于 from_ts), 避免"跨可视边界"形态丢失。
     单点形态 (分型): 点位需落在窗口内。
 
-    Args:
+    参数
         shapes: list of shape dict (每个含 "points": list[dict] 或 dict)
         from_ts: 窗口起点 (unix 秒)
         to_ts: 窗口终点 (unix 秒, 0 表示无上界)
 
-    Returns:
+    返回值
         过滤后的 list (不修改原输入)。
     """
     res = []
@@ -517,12 +512,12 @@ def slice_chart_data_to_window(
     bar_times 用 ``bisect_left`` 找 start_idx/end_idx (左闭右开, 与 TV UDF 一致);
     所有 t 长度对齐字段按 [start_idx:end_idx] 切片; 形态字段走 filter_shapes_in_window。
 
-    Args:
+    参数
         chart_data: 完整 chart_data dict (含 t/o/h/l/c/v/macd_*/fxs/bis/...)
         from_ts: 窗口起点
         to_ts: 窗口终点 (0 表示无上界, 取 bar_times 全长)
 
-    Returns:
+    返回值
         切片后的新 chart_data dict (浅拷贝, 不改原 dict)。
     """
     bar_times = chart_data.get("t", []) or []
@@ -554,13 +549,11 @@ def slice_chart_data_to_countback(
     countback: int,
     frequency: str | None = None,
 ) -> dict:
-    """Return only the newest ``countback`` bars and matching basic shapes.
+    """返回仅最新的 ``countback`` 条K线及匹配的基本形态。
 
-    TradingView already expands ``countBack`` for indicators and requests older
-    ranges when the user scrolls left.  Sending the complete 10k-20k bar cache
-    on every first load wastes JSON encoding, transfer and browser parse time.
-    The authoritative strict snapshot remains outside this projection; this
-    helper only bounds the transport window and never mutates the cached graph.
+    TradingView 已扩展 ``countBack`` 以支持指标和在用户向左滚动时请求更早的范围。
+    每次首次加载时发送完整的 10k-20k 条 K 线缓存会浪费 JSON 的编码、传输和浏览器解析时间。
+    权威的严格快照仍然位于这个投影范围之外；这个辅助工具仅限制传输窗口的范围，绝不会修改缓存中的图结构。
     """
 
     if type(countback) is not int or countback <= 0:
@@ -588,11 +581,11 @@ def trim_future_bars(
     缓存后会在 DataPulse 更新时撞 time order violation。本函数对所有 t 长度
     对齐字段做 [:_resp_end] 切片, ``_resp_end`` = ``bisect_right(t, to_ts)``。
 
-    Args:
+    参数
         chart_data: 已切到可视窗口的 chart_data
         to_ts: 请求 to 时间戳 (0/负数 → 不裁)
 
-    Returns:
+    返回值
         裁剪后的新 dict (浅拷贝)。形态字段不裁 (笔/段的 end.time 可能 > to_ts
         但起点在窗口内, 仍要展示, 由 ``filter_shapes_in_window`` 保留)。
     """
@@ -619,7 +612,7 @@ def trim_future_bars(
 def _initial_candles_with_deferred_structure(
     *, market, code, frequency, frame, cl_config, cache_key,
 ):
-    """Publish candles now; compute the same full structure under the chart lock."""
+    """发布K线；在图表锁下计算相同的完整结构。"""
     import copy
     import uuid
     from .chart_cache import _get_chart_cache_entry_ram_only
@@ -661,8 +654,8 @@ def _initial_candles_with_deferred_structure(
         )
 
     def build():
-        # tv_history owns this lock until it has published the candle preview.
-        # A late worker cannot replace another request's newer chart snapshot.
+        # tv_history 持有此锁直至已发布K线预览。
+        # late工作的员工无法替代另一个请求中更新的图表快照。
         with chart_calc_locks.get(cache_key):
             if not still_current():
                 return
@@ -704,7 +697,7 @@ def fetch_klines_and_compute_cl_data(
     force_refresh: bool = False,
     progressive: bool = False,
 ):
-    """Fetch bars and compute one strict chart snapshot for a cache miss."""
+    """获取K线数据，并生成一个严格的图表快照，以应对缓存缺失的情况。"""
 
     from .kline_recompute import (
         prepend_klines_and_replace_cache, recompute_chart_data_from_klines,

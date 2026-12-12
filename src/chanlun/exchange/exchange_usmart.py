@@ -43,7 +43,7 @@ _REQUEST_DEADLINE = ContextVar('usmart_request_deadline', default=None)
 
 
 def _minute_contract_message(code, frequency, coverage):
-    """Expose bounded fault locations without publishing unverified prices."""
+    """公布有边界限制的断层位置，但不要公布未经验证的报价。"""
     diagnostic = coverage.get('diagnostics') or {}
     details = []
     for label, prefix in (('无效分钟', 'invalid'), ('缺失分钟', 'missing'), ('重复分钟', 'duplicate')):
@@ -267,8 +267,8 @@ class USmartClient:
             rate_limiter = USmartRateLimiter()
         self._rate_limiter = rate_limiter
         if session is None:
-            # Quote routing is independent of the user's browser/VPN proxy.
-            # Explicitly supplied sessions retain their own transport settings.
+            # 报价路由与用户的browser/VPN代理服务器无关。
+            # 显式提供的会话保留其自身的传输设置。
             self.session.trust_env = os.environ.get(
                 "CHANLUN_USMART_TRUST_ENV_PROXY", "1"
             ).strip().lower() in {"1", "true", "yes", "on"}
@@ -425,21 +425,20 @@ class USmartClient:
     def _remember_rejected_refresh(self, token, generation):
         with self._login_lock:
             if self.token != token or self._auth_refresh_generation != generation:
-                return  # A late reply cannot mark a later credential invalid.
+                return  # 迟到的回复并不能使之前的凭证失效。
             self._auth_refresh_failure = {
                 'token_hash': hashlib.sha256(token.encode()).hexdigest(),
                 'retry_at': time.monotonic() + 30, 'retry_after': 30,
                 'status_code': 401, 'error_type': 'USmartAPIError'}
 
     def _refresh_rejected_token(self, rejected_token: str, request_generation: int) -> str:
-        # Only the token used by the failed request may be invalidated. A late
-        # 401 from another thread must not clear credentials already renewed.
+        # 仅失败请求所使用的令牌可能被作废。其他线程的401延迟发出时，不得清除已重新获取的凭证。
         with self._login_lock:
             if self.token and self.token != rejected_token:
                 return self.token
             if (self.token and request_generation < self._auth_refresh_generation
                     and self._auth_refresh_failure is None):
-                return self.token  # A renewal may retain the same opaque token value.
+                return self.token  # 续签时，可能会保留相同的不透明令牌值。
             token_hash = hashlib.sha256(rejected_token.encode()).hexdigest()
             failure = self._auth_refresh_failure
             if (failure and failure['token_hash'] == token_hash
@@ -451,8 +450,7 @@ class USmartClient:
             try:
                 token = self.login()
             except Exception as exc:
-                # Keep subsequent calls inside this coordinator. Clearing the
-                # token after a failed renewal would make every waiter login.
+                # 保持后续调用在该协调器内。清空令牌后重新获取失败会导致所有等待者重新登录。
                 self.token = rejected_token
                 retry_after = max(30, (exc.retry_after or 0) if isinstance(exc, USmartAPIError) else 0)
                 failure = {'token_hash': token_hash, 'retry_at': time.monotonic() + retry_after,
@@ -460,7 +458,7 @@ class USmartClient:
                            'status_code': exc.status_code if isinstance(exc, USmartAPIError) else None,
                            'error_type': type(exc).__name__}
                 self._auth_refresh_failure = failure
-                # The provider's login body/message is deliberately excluded.
+                # 提供商的登录请求体/消息被有意排除。
                 raise self._refresh_failure_error(failure) from None
             self._auth_refresh_failure = None
             return token
@@ -479,9 +477,8 @@ class USmartClient:
             _REQUEST_DEADLINE.reset(token)
 
     def _quote_with_retry(self, endpoint: str, payload: Mapping[str, Any], *, transient_retries: int = 1) -> Mapping[str, Any]:
-        """Bound read retries to one transient failure and one renewable HTTP 401."""
-        # Login failures themselves are never retried. Each quote retry signs
-        # a fresh request ID and repeats only the failed page, not history.
+        """绑定读取重试次数为一次短暂故障和一次可恢复的HTTP 401。"""
+        # 登录失败本身不会重试。每个行情重试会签发一个新的请求 ID 并仅重复失败的页面，不重复历史数据。
         if not self.channel:
             raise RuntimeError("USMART_CHANNEL is required")
         if type(transient_retries) is not int or transient_retries not in (0, 1):
@@ -612,8 +609,7 @@ class ExchangeUSmart(Exchange):
             raise ValueError(f"uSMART does not support market {market!r}")
         self.market = market_key
         self.client = client or USmartClient()
-        # Injected transports stay deterministic unless the caller explicitly
-        # supplies a cache; the application's native provider shares one cache.
+        # 被注入的传输方式始终具有确定性，除非调用者明确指定使用缓存；应用程序的本地提供者共享一个缓存。
         if history_cache is None and client is None:
             from chanlun.exchange.usmart_history_cache import USmartHistoryCache
             history_cache = USmartHistoryCache()
@@ -641,7 +637,7 @@ class ExchangeUSmart(Exchange):
         self._canonical_minute_owner = uuid.uuid4().hex
 
     def canonical_closed_minute_history(self, code, start_date=None, end_date=None, args=None):
-        """One complete closed-end query for a newly opened minute chart."""
+        """这是一个关于新打开的分钟图的一个完整的封闭式查询。"""
         from chanlun.exchange.minute_source_receipt import seal_minute_source
 
         query_args = dict(args or {})
@@ -651,9 +647,8 @@ class ExchangeUSmart(Exchange):
         frame = self.klines(code, "1m", end_date=end_date,
                             args={**query_args, "_canonical_closed_minute": True})
         if frame is not None and not frame.empty:
-            # klines has already normalized this delegate's opening labels to
-            # the uSMART adapter's closing-label contract. Declare it before
-            # sealing, while preserving any explicit contradictory metadata.
+            # klines 已将此 delegate 的开盘标签归一化为 uSMART adapter 的收盘标签合同。声明时需在封存前完成，
+            # 同时保留任何显式矛盾的元数据。
             frame.attrs.setdefault("bar_time_label", self.kline_time_label)
         return seal_minute_source(frame, owner=self._canonical_minute_owner, code=code, args=query_args)
 
@@ -673,7 +668,7 @@ class ExchangeUSmart(Exchange):
     def notification_history_window(self, code, frequency, *, cutoff, target_from=None,
                                     all_origin=False, max_pages=4, timeout_seconds=20,
                                     fetch=True, args=None):
-        """Bounded canonical source coverage; never reinterpret a frozen signal."""
+        """有上限的规范源覆盖；绝不重新解释一个冻结的信号。"""
         if self.market != 'us' or self._us_history_source not in {'usmart','dual'}:
             raise ValueError('native canonical history requires the uSMART US source')
         return self._canonical_source().window(code, frequency, cutoff=cutoff,
@@ -904,13 +899,9 @@ class ExchangeUSmart(Exchange):
         if history_exchange is not None:
             if self._us_history_source=='dual' and pinned_provider is not None:
                 args['_history_provider']=pinned_provider
-            # This adapter promises completed labels even when its selected
-            # history provider uses opening labels.  Never mix the conventions
-            # across the display bars and their common 1m structure source.
+            # 该适配器承诺即使所选历史提供者使用开盘标签，也能完成标签。永远不要在显示K线及其共同1m结构源之间混合约定。
             source_label = getattr(history_exchange, "kline_time_label", "start")
-            # These are the chart's shared-source periods, including shortened
-            # US sessions.  Calendar/other periods keep their existing adapter
-            # contract; a partial hourly final candle needs separate evidence.
+            # 这些是图表的共享源时段，包括缩短的US时段。日历/其他时段保持原有适配器协议；部分小时终收K线需要单独证据。
             minutes = {"1m": 1, "5m": 5, "30m": 30}.get(frequency)
             if minutes is None:
                 return history_exchange.klines(
@@ -932,9 +923,8 @@ class ExchangeUSmart(Exchange):
             source_start = start_bound
             if source_start is not None and source_label == "start":
                 source_start -= pd.Timedelta(minutes=minutes)
-            # Freeze completion before the provider request. A multi-page
-            # download may cross a minute boundary after its tail was read;
-            # elapsed download time cannot turn that partial bar into a close.
+            # 在提供者发出请求之前，下载过程就已经结束。如果下载内容包含多页，那么从读取最后一页开始，下载时间可能会超过一分钟；此时，
+            # 部分完成的“K线图”可能无法形成真正的收盘价。
             observed = pd.Timestamp.now(tz=self.tz)
             history_args = args
             if (canonical_minute and frequency == "1m" and start_bound is None
@@ -958,8 +948,7 @@ class ExchangeUSmart(Exchange):
             frame = normalize_completed_bar_labels(
                 frame, frequency, time_label=source_label,
             )
-            # Defensive range checks also handle an inclusive SDK cursor.  A
-            # candle opening at end_bound closes later and cannot enter here.
+            # 防御性范围检查也处理包含性SDK游标。一根K线在end_bound处开盘，会在之后闭盘，无法在此处进入。
             mask = frame["date"] <= cutoff
             if start_bound is not None:
                 mask &= frame["date"] >= start_bound
@@ -975,8 +964,8 @@ class ExchangeUSmart(Exchange):
                      else _to_local_timestamp(start_date,self.tz))
             count = min(1000, _positive_number(args.get('count',getattr(config,'USMART_KLINE_PAGE_SIZE',1000)),1000,integer=True))
             pages = _positive_number(args.get('pages',getattr(config,'USMART_KLINE_MAX_PAGES',10)),10,integer=True)
-            # Pagination is a per-call budget, not a default history horizon.
-            # Explicit count/pages requests may still ask for a shorter window.
+            # 分页是每次调用的预算，而非默认的历史时间范围。
+            # 显式计数/分页请求可能仍会要求较短的时间窗口。
             rows = (min(count, 300)*pages if start_date is None
                     and any(key in args for key in ('count', 'pages')) else None)
             frame, coverage = self._canonical_source().window(code, frequency, cutoff=end,
@@ -1021,8 +1010,7 @@ class ExchangeUSmart(Exchange):
 
             start_bound = end_bound - get_lookback_timedelta(frequency, market=self.market)
         if self.market == 'us' and 'pages' not in args:
-            # Native noncanonical periods also need the requested date range,
-            # rather than a silent ten-page truncation. Intraday pages cap at 300.
+            # 对于原生非规范周期，同样需要指定日期范围，而不是采用默认的十页截断方式。日内页面的最大容量限制为300页。
             bars_per_day = (math.ceil(390 / int(frequency[:-1]))
                             if frequency.endswith('m') and frequency[:-1].isdigit() else 1)
             days = max(1, math.ceil((end_bound-start_bound).total_seconds()/86400))
@@ -1240,12 +1228,6 @@ class ExchangeUSmart(Exchange):
                 f"uSMART market state unavailable for {self.market}: {type(exc).__name__}"
             )
             return None
-
-    def stock_owner_plate(self, code: str):
-        raise Exception("uSMART 基础行情接口不支持板块查询")
-
-    def plate_stocks(self, code: str):
-        raise Exception("uSMART 基础行情接口不支持板块查询")
 
 __all__ = [
     "ExchangeUSmart",

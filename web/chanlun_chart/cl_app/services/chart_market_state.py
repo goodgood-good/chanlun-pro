@@ -1,4 +1,4 @@
-"""Bounded market-state hints for chart cache policy, never trading permission."""
+"""在限定时间内缓存市场状态并用于图表缓存决策，交易权限独立判断。"""
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -21,11 +21,10 @@ class _Flight:
 
 
 class ChartMarketStateCache:
-    """One unfinished call per market, sharing a fixed bounded daemon pool.
+    """一个未完成的市场调用，共享一个固定范围的守护线程池。
 
-    A timed-out reader leaves the original provider call running. Later readers
-    join it, so slow native calls cannot create an unbounded queue of retries.
-    Expired closed-market hints are never served while that call is pending.
+    如果某个读取操作超时了，那么原始的调用仍然会继续运行。后续的读取操作可以加入这个进程，因此，缓慢的本地调用就不会导致无限制的重试队列。
+    在呼叫待处理期间，已过期的封闭市场提示将不会被发送。
     """
 
     def __init__(self, *, clock=time.monotonic, max_workers=2, max_pending=8):
@@ -53,8 +52,7 @@ class ChartMarketStateCache:
         value = True
         try:
             result = loader()
-            # None is an unknown state. Numeric/string/enum lookalikes cannot
-            # assert that a market is closed or grant any other qualification.
+            # None 是未知状态。数值/字符串/枚举的相似项不能断言市场已收盘或赋予任何其他资格。
             if result is True or result is False:
                 value = result
         except BaseException:
@@ -104,7 +102,7 @@ class ChartMarketStateCache:
             return True if value is None else value
 
     def shutdown(self):
-        """Release queued work without waiting for an uninterruptible provider."""
+        """释放队列中的工作无需等待不可中断的提供者。"""
         with self._lock:
             self._closed = True
             for flight in self._flights.values():

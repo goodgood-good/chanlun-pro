@@ -1,4 +1,4 @@
-"""Public chart configuration and serialization utilities."""
+"""提供图表配置与结构序列化的公共接口。"""
 
 from chanlun.cl_utils.chart_config import (
     query_cl_chart_config,

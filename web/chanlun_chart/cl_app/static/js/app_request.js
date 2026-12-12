@@ -80,8 +80,7 @@
     function waitForRefresh(promise, signal) {
         if (!signal) return promise;
         if (signal.aborted) { promise.catch(function () {}); return Promise.reject(abortReason(signal)); }
-        // One caller's deadline must not cancel the token refresh other callers
-        // are waiting for, or allow that caller's POST to restart afterwards.
+        // 一个调用者的截止时间不得取消其他正在等待刷新令牌的调用，或允许该调用者的POST之后重新启动。
         return new Promise(function (resolve, reject) {
             function aborted() { signal.removeEventListener('abort', aborted); reject(abortReason(signal)); }
             signal.addEventListener('abort', aborted, { once: true });
@@ -297,7 +296,7 @@
         document.addEventListener('submit', function (event) {
             if (event.defaultPrevented) return;
             var form = event.target;
-            // An anonymous login must remain a normal POST; /api/session requires login.
+            // 匿名登录必须保持为正常POST；/api/session需要登录。
             if (window.location.pathname === '/login') return;
             if (!form || Date.now() - tokenUpdatedAt < TOKEN_REFRESH_AGE_MS) { return; }
             var method = String(form.method || 'GET').toUpperCase();

@@ -1,10 +1,4 @@
-"""
-Service package for cl_app.
-
-Houses shared constants, helpers, and integrations used by blueprints
-and the app factory. Designed to reduce duplication and coupling in
-route implementations.
-"""
+"""供 Web 路由和应用工厂调用的图表、选股、监听及通知服务。"""
 
 __all__ = [
     "chart_cache",

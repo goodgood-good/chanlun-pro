@@ -1,4 +1,4 @@
-"""Compact event history and aggregate timings, independent of notification delivery."""
+"""保存精简事件历史及耗时统计，独立于通知实际投递。"""
 
 from contextlib import contextmanager
 from copy import deepcopy
@@ -13,8 +13,8 @@ import time
 from chanlun.screening.worker_transport import TIMING_SCOPE
 
 
-# The complete event columns and deduplication inputs used by _record_locked.
-# Geometry and archived sources belong to the monitor, not this statistics DB.
+# _record_locked=记录已锁定。
+# 几何形态和历史数据属于监控模块，而非此统计模块 DB。
 EVENT_FIELDS = ('id','lifecycle_cycle','market','frequency','point_type','signal_type',
                 'stage','change','recorded_at','source_closed_at','confirmation_delay_bars',
                 'exit_reasons','external_notifications')
@@ -73,8 +73,7 @@ class SignalAnalytics:
         if not self.path.exists():
             with self._db():
                 pass
-        # Existing summaries must not acquire the writer reservation. Keep
-        # every query on one committed snapshot, with bounded lock waiting.
+        # 现有摘要不得获取写者保留。每个查询必须在单一提交的快照上执行，带有范围有限的锁等待。
         db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
         db.row_factory = sqlite3.Row
         try:
@@ -90,7 +89,7 @@ class SignalAnalytics:
     def _record_locked(self, events, periods, *, run_id, revision):
         try:
             events = tuple(events)
-            # The fast path must use the same identity as persisted events.
+            # 快速路径必须使用与持久化事件相同的标识方式。
             signature = tuple(
                 (event.get("id"), event.get("lifecycle_cycle", 0), event.get("stage"),
                  event.get("change"), event.get("recorded_at", 0), event.get("source_closed_at"),
@@ -200,8 +199,7 @@ class SignalAnalytics:
                 )
                 db.execute('DELETE FROM task_timings WHERE day<?',
                            (int((self.now() + 8 * 3600) // 86400) - 366,))
-            # The context manager commits on exit. A failed commit must not
-            # acknowledge this batch or invalidate the last successful view.
+            # 上下文管理器在退出时提交。提交失败时不得确认此批次或使最后一次成功视图失效。
             if changed:
                 self.cached = None
             self.error = ""
@@ -266,8 +264,8 @@ class SignalAnalytics:
                 self.cached = {
                     "since": since,
                     "events": count,
-                    # Preview-to-formal links were not persisted in this event schema.
-                    # A missing link is not a measured zero conversion count.
+                    # 在这个事件模式中，预览阶段创建的链接并未被保留下来。
+                    # 缺失的环节并不等同于零次转换次数。
                     "groups": [{**dict(row), **({"warning_confirmed": None}
                                if row["signal_type"] == "native_point_preview" else {})}
                                for row in groups],

@@ -116,11 +116,7 @@ def ping(ip, port=7709, type_="stock"):
 
 
 def select_best_ip(_type="stock"):
-    """单线程遍历候选 IP 列表，返回响应最快的节点。
-
-    多进程/缓存版本可参考：
-    https://github.com/QUANTAXIS/QUANTAXIS/blob/master/QUANTAXIS/QAFetch/QATdx.py#L106
-    """
+    """依次测试候选行情节点，返回可用节点中响应最快的地址。"""
     ip_list = stock_ip if _type == "stock" else future_ip
 
     data = [ping(x["ip"], x["port"], _type) for x in ip_list]

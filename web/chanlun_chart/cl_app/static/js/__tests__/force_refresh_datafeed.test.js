@@ -56,15 +56,15 @@ test('getBars: _forceRefreshOnce=true 时 firstDataRequest 注入 force_refresh=
 test('getBars: force_refresh 一次性 — 第二次 firstDataRequest 不再带', async () => {
   const { hp, fetchCalls } = getHistoryProvider();
   hp._forceRefreshOnce = true;
-  try { await hp.getBars(SYM, '5', PP_FIRST); } catch (e) { /* ignore */ }
-  try { await hp.getBars(SYM, '5', PP_FIRST); } catch (e) { /* ignore */ }
+  try { await hp.getBars(SYM, '5', PP_FIRST); } catch (e) { /* 忽略 */ }
+  try { await hp.getBars(SYM, '5', PP_FIRST); } catch (e) { /* 忽略 */ }
   const url2 = fetchCalls[fetchCalls.length - 1];
   assert.ok(url2 && !url2.includes('force_refresh'), `第二次应无 force_refresh(用后即清): ${url2}`);
 });
 
 test('getBars: 未置标志 → 不注入 force_refresh(现状不回归)', async () => {
   const { hp, fetchCalls } = getHistoryProvider();
-  try { await hp.getBars(SYM, '5', PP_FIRST); } catch (e) { /* ignore */ }
+  try { await hp.getBars(SYM, '5', PP_FIRST); } catch (e) { /* 忽略 */ }
   const url = fetchCalls[fetchCalls.length - 1];
   assert.ok(url && !url.includes('force_refresh'), `未置标志不应 force_refresh: ${url}`);
 });
@@ -72,7 +72,7 @@ test('getBars: 未置标志 → 不注入 force_refresh(现状不回归)', async
 test('getBars: 置标志但非 firstDataRequest(polling) → 不注入', async () => {
   const { hp, fetchCalls } = getHistoryProvider();
   hp._forceRefreshOnce = true;
-  try { await hp.getBars(SYM, '5', { from: 1000, to: 2000, firstDataRequest: false }); } catch (e) { /* ignore */ }
+  try { await hp.getBars(SYM, '5', { from: 1000, to: 2000, firstDataRequest: false }); } catch (e) { /* 忽略 */ }
   const url = fetchCalls[fetchCalls.length - 1];
   assert.ok(url && !url.includes('force_refresh'), `polling 不应 force_refresh: ${url}`);
 });

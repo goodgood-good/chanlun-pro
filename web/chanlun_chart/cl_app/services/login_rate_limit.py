@@ -1,4 +1,4 @@
-"""Small in-process login limiter for the single-process desktop server."""
+"""为单进程桌面服务提供轻量的进程内登录限流。"""
 
 from __future__ import annotations
 

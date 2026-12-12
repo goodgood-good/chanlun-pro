@@ -1,4 +1,4 @@
-"""Keep a warning's original immutable bytes while its hypothesis is active."""
+"""只要预警假设仍有效，就保留其最初的不可变证据原文。"""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory

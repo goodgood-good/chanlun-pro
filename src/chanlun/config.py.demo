@@ -23,10 +23,10 @@ def _load_dotenv(env_path=None) -> None:
         if not env_file.is_file():
             return
         try:
-            # utf-8-sig 自动剥 BOM(C4: 带 BOM 时首行 KEY 被污染成 ﻿KEY 致该项静默失效)
+            # 兼容带字节顺序标记的配置文件，保证首个变量名读取正确。
             content = env_file.read_text(encoding='utf-8-sig')
         except UnicodeDecodeError:
-            # C3: .env 含非 UTF-8 字节(Windows 记事本 ANSI/GBK 存中文)不得升级为应用启动崩溃
+            # 兼容旧版 Windows 编辑器以 GBK 保存的中文配置。
             content = env_file.read_text(encoding='gbk', errors='replace')
         for line in content.splitlines():
             line = line.strip()
@@ -56,8 +56,7 @@ SSE_REFRESH_MS_US = 8000
 
 # WEB 命名登录账号；空映射会拒绝启动，也可通过 CHANLUN_LOGIN_USERS JSON 配置。
 # 每个密码必须使用 Werkzeug 生成的 pbkdf2:/scrypt: 哈希，禁止明文。
-# 生成方法（getpass 输入，不把明文写入命令历史）：
-# poetry run python script/generate_web_password_hash.py
+# 按 README.md 的“安装和配置”在终端交互生成密码哈希。
 LOGIN_USERS = {}
 
 # Flask 会话密钥；为空则按 env(CHANLUN_FLASK_SECRET_KEY) > 数据目录持久化文件 顺序解析。

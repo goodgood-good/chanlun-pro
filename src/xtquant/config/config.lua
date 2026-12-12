@@ -390,8 +390,7 @@ function getHttpUrlConfig()
     return getConfigByAppName("xthttpurlconfig")
 end
 
---require "std"
---require "io"
+-- 需要 "std" 需要 "io"
 local function main()       
     if arg == nil then
         return ""
@@ -428,19 +427,3 @@ local function main()
 end
 
 print(main())
---print(getXtClientConfig())
---[[
-print(main())
-print(getPlatform(""))
-print("=====================")
-print(getXtServiceConfig())
-print("=====================")
-print(getXTTraderServiceConfig())
-print("=====================")
-print(getXtQuoterConfig())
-print("=====================")
-print(getXtTaskConfig("xttask"))
-print("=====================")
-print(getBrokerConfig("1_21001_1001"))
---print(getConfigByAppName("sfit"))
-]]

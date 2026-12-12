@@ -21,6 +21,7 @@ from chanlun import config, fun
 from chanlun.exchange.exchange import Exchange, Tick
 from chanlun.exchange.quote_change import quote_change_rate, quote_price
 from chanlun.exchange.kline_precision import normalize_kline_precision
+from chanlun.exchange.trading_session import futures_quote_session_open
 
 
 @fun.singleton
@@ -274,7 +275,7 @@ class ExchangeTq(Exchange):
                             rate=quote_change_rate(last, tick["pre_settlement"], positive_reference=False),
                         )
                 except (KeyError, TypeError, ValueError, OverflowError):
-                    pass  # A malformed snapshot cannot block the next symbol.
+                    pass  # 一个损坏的快照不应阻止下一个符号的处理。
                 break
         return res_ticks
 
@@ -291,23 +292,4 @@ class ExchangeTq(Exchange):
         )
 
     def now_trading(self, market: str):
-        """
-        返回当前是否是交易时间
-        TODO 简单判断 ：9-12 , 13:30-15:00 21:00-02:30
-        """
-        hour = int(time.strftime("%H"))
-        minute = int(time.strftime("%M"))
-        if (
-            hour in {9, 10, 14, 21, 22, 23, 0, 1}
-            or (hour == 11 and minute < 30)
-            or (hour == 13 and minute >= 30)
-            or (hour == 2 and minute <= 30)
-        ):
-            return True
-        return False
-
-    def stock_owner_plate(self, code: str):
-        raise Exception("交易所不支持")
-
-    def plate_stocks(self, code: str):
-        raise Exception("交易所不支持")
+        return futures_quote_session_open(datetime.datetime.now())

@@ -1,8 +1,7 @@
-"""Continue a stopped native-period scan at its original market cutoff.
+"""恢复已停止的本周期扫描时沿用原有市场截止时刻。
 
-This coordinator is outside the calculation package: changing scheduling must
-not give the preserved prefix a different calculation identity. The ordinary
-worker pool still validates source revisions and owns resource/cancel limits.
+该协调器不在计算系统的范围内：修改调度策略时，不得改变被保留的前缀的识别方式。普通的 worker 池仍然会验证“源版本”，
+并且拥有 resource/cancel 的限制条件。
 """
 import argparse
 from contextlib import ExitStack
@@ -22,14 +21,14 @@ from uuid import uuid4
 from chanlun.persistence.file_lock import interprocess_file_lock
 from chanlun.screening import runner
 from chanlun.screening.period_tasks import PeriodProgress, period_tasks
-from chanlun.screening.state_io import read_state_json
+from chanlun.persistence.state_snapshot import read_state_json
 from chanlun.screening.worker_lifetime import process_identity
 from chanlun.screening.worker_transport import SCHEMA, _read
 from .screening_lifecycle import transition_lock
 
 
 LOG = logging.getLogger(__name__)
-_EXECUTION_FIELDS = {'deadline_at', 'deadline_kind', 'external_notifications', 'resume_ticket'}
+_EXECUTION_FIELDS = {'deadline_at', 'deadline_kind', 'external_notifications', 'resume_ticket', 'rolling_window_targets', 'verified_close_codes'}
 
 
 def read(path):
@@ -41,7 +40,7 @@ def identity(item):
 
 
 def prepare(directory, state, request, revision, *, allow_uncommitted_tail=False):
-    """Authenticate the saved job and check every committed period once."""
+    """认证已保存的任务并检查每个已提交的周期一次。"""
     settings = request['settings']
     if (state.get('source_revision') != revision or request.get('run_id') != directory.name
             or state.get('run_id') != directory.name or settings != state.get('settings')
@@ -61,9 +60,8 @@ def prepare(directory, state, request, revision, *, allow_uncommitted_tail=False
     job = None
     semantic = {key: value for key, value in request.items() if key not in _EXECUTION_FIELDS}
     def original_stocks(values):
-        # Preparation augments the already saved universe with validated
-        # source-window receipts. Keep them for replay, but they do not change
-        # which symbol/period the original task requested.
+        # 准备工作会为已经保存的宇宙添加经过验证的源窗口数据。可以将这些数据保存下来用于“回放”，
+        # 但这些数据并不会改变原始任务所要求的 symbol/period 值。
         return [{key: item for key, item in stock.items() if key != '_completed_inputs'} for stock in values]
     for path in directory.glob('worker_inputs.*.json'):
         try:
@@ -97,18 +95,18 @@ def prepare(directory, state, request, revision, *, allow_uncommitted_tail=False
             digest.update(line)
             pending.pop(key)
             progress.accept(record)
-            accumulate(counts, record)
+            accumulate(counts, record, progress)
         if stream.read(1) and not allow_uncommitted_tail:
             raise ValueError('存在未提交的尾部结果，需要先核对，不能覆盖原结果')
     return job, list(pending.values()), progress, counts, digest.hexdigest()
 
 
-def accumulate(state, record):
+def accumulate(state, record, progress):
     rows = record['rows']
     seconds = record.get('seconds', 0)
     if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
         raise ValueError('计算项耗时记录无效')
-    state['selected_count'] += int(any(row.get('selected') for row in rows))
+    state['selected_count'] = len(progress.selected_symbols)
     state['error_count'] += int(bool(record.get('error')) or any(row.get('data_errors') for row in rows))
     state['successful_period_count'] += runner.successful_period_count(record)
     state['reused_combinations'] += sum(bool(row.get('calculation_reused')) for row in rows)
@@ -117,7 +115,7 @@ def accumulate(state, record):
 
 
 def start_resume(manager, *, popen=None, automatic=False):
-    """Continue the latest interrupted run at its original verified cutoff."""
+    """继续上次中断运行的最新验证截止点。"""
     from .screening_lifecycle import pid_alive
     root = manager.root.resolve()
     with manager._lock, interprocess_file_lock(root/'worker_dispatch.lock', timeout_seconds=15), ExitStack() as transitions:
@@ -191,7 +189,7 @@ def start_resume(manager, *, popen=None, automatic=False):
 
 
 def quarantine_uncommitted_tail(directory, completed, prefix, ticket):
-    """Preserve bytes never covered by published progress before recomputing them."""
+    """在重新计算之前，请保留那些之前从未被记录下来的字节数据。"""
     output = directory/'results.jsonl'
     with output.open('r+b') as stream:
         digest = hashlib.sha256()
@@ -256,12 +254,14 @@ def run_resume(directory, ticket):
             stream = runner.bounded_scan(remaining, request['settings'], job['contexts'], directory, workers,
                                          revision, capacity_callback=capacity)
             for result, current in stream:
+                if (directory / 'cancel').exists():
+                    break
                 if result is not None:
                     finished = progress.accept(result)
                     with (directory/'results.jsonl').open('a', encoding='utf-8') as target:
                         target.write(json.dumps(result, ensure_ascii=False, allow_nan=False)+'\n')
                     state['completed'] += 1
-                    accumulate(state, result)
+                    accumulate(state, result, progress)
                     state.update(completed_symbols=finished, period_progress=progress.snapshot())
                     for row in result['rows']:
                         cutoff = row.get('source_closed_at')

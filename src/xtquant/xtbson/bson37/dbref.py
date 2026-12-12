@@ -1,18 +1,9 @@
-# Copyright 2009-2015 MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2009-2015 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for manipulating DBRefs (references to MongoDB documents)."""
+"""用于操作 DBRefs（指向 MongoDB 文档的引用）的工具。"""
 
 from copy import deepcopy
 from typing import Any, Mapping, Optional
@@ -22,12 +13,12 @@ from .son import SON
 
 
 class DBRef(object):
-    """A reference to a document stored in MongoDB."""
+    """在 MongoDB 中存储的文档的引用。"""
 
     __slots__ = "__collection", "__id", "__database", "__kwargs"
     __getstate__ = _getstate_slots
     __setstate__ = _setstate_slots
-    # DBRef isn't actually a BSON "type" so this number was arbitrarily chosen.
+    # DBRef 并不是真正的 BSON "type"，因此这个数字是任意选择的。
     _type_marker = 100
 
     def __init__(
@@ -38,22 +29,19 @@ class DBRef(object):
         _extra: Optional[Mapping[str, Any]] = None,
         **kwargs: Any
     ) -> None:
-        """Initialize a new :class:`DBRef`.
+        """初始化一个新的 :class:`DBRef`。
 
-        Raises :class:`TypeError` if `collection` or `database` is not
-        an instance of :class:`basestring` (:class:`str` in python 3).
-        `database` is optional and allows references to documents to work
-        across databases. Any additional keyword arguments will create
-        additional fields in the resultant embedded document.
+        引发 :class:`TypeError` 如果 `collection` 或 `database` 不是 :class:`basestring` 的实例（在 Python 中为 :class:`str` 在 3）。
+        `database` 是可选的，允许跨数据库引用文档。任何额外的关键词参数都会在结果嵌入文档中创建额外的字段。
 
         :Parameters:
-          - `collection`: name of the collection the document is stored in
-          - `id`: the value of the document's ``"_id"`` field
-          - `database` (optional): name of the database to reference
-          - `**kwargs` (optional): additional keyword arguments will
-            create additional, custom fields
+          - `collection`: 文档存储的集合名称
+          - `id`: 文档的 ``"_id"`` 字段值
+          - `database` (optional): 要引用的数据库名称
+          - `**kwargs` (可选): 其他关键字参数将
+            创建额外的自定义字段
 
-        .. seealso:: The MongoDB documentation on `dbrefs <https://dochub.mongodb.org/core/dbrefs>`_.
+        .. seealso:: 关于`dbrefs <https://dochub.mongodb.org/core/dbrefs>`的MongoDB文档。
         """
         if not isinstance(collection, str):
             raise TypeError("collection must be an instance of str")
@@ -68,19 +56,19 @@ class DBRef(object):
 
     @property
     def collection(self) -> str:
-        """Get the name of this DBRef's collection."""
+        """获取此 DBRef 所属集合的名称。"""
         return self.__collection
 
     @property
     def id(self) -> Any:
-        """Get this DBRef's _id."""
+        """获取这个 DBRef 的 _id。"""
         return self.__id
 
     @property
     def database(self) -> Optional[str]:
-        """Get the name of this DBRef's database.
+        """获取此 DBRef 所属数据库的名称。
 
-        Returns None if this DBRef doesn't specify a database.
+        返回 None 如果此 DBRef 没有指定数据库。
         """
         return self.__database
 
@@ -91,9 +79,9 @@ class DBRef(object):
             raise AttributeError(key)
 
     def as_doc(self) -> SON[str, Any]:
-        """Get the SON document representation of this DBRef.
+        """获取此 DBRef 的 SON 文档表示。
 
-        Generally not needed by application developers
+        一般情况下应用开发者无需使用
         """
         doc = SON([("$ref", self.collection), ("$id", self.id)])
         if self.database is not None:
@@ -118,13 +106,13 @@ class DBRef(object):
         return not self == other
 
     def __hash__(self) -> int:
-        """Get a hash value for this :class:`DBRef`."""
+        """获取此 :class:`DBRef` 的哈希值。"""
         return hash(
             (self.__collection, self.__id, self.__database, tuple(sorted(self.__kwargs.items())))
         )
 
     def __deepcopy__(self, memo: Any) -> "DBRef":
-        """Support function for `copy.deepcopy()`."""
+        """支持函数用于 `copy.deepcopy()`。"""
         return DBRef(
             deepcopy(self.__collection, memo),
             deepcopy(self.__id, memo),

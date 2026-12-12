@@ -1,4 +1,4 @@
-"""Private, reloadable DingTalk destinations, separate from monitor state."""
+"""单独保存钉钉通知目标，可重新加载，与监听状态隔离。"""
 from __future__ import annotations
 
 import json
@@ -118,7 +118,7 @@ class DingTalkChannels:
                 raise ValueError("持仓与其他通知必须使用不同的机器人地址")
             saved = self._overrides()
             for channel in patch:
-                # Freeze the whole edited channel, preserving unedited secrets.
+                # 冻结整个编辑通道，保留未编辑的密钥。
                 saved[channel] = current[channel]
             name = None
             try:

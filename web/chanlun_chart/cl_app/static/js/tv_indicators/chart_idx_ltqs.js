@@ -37,14 +37,14 @@ var TvIdxLTQS = (function () {
                 plottype: 0,
                 trackPrice: false,
                 transparency: 0,
-                visible: false, // NODRAW
+                visible: false, // 保留数值，隐藏绘图。
                 color: "#CC33FF",
               },
               plot_up_stick: {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#FF05F8", // COLORFF05F8
+                color: "#FF05F8", // 品红色。
                 linewidth: 3,
                 histogramBase: 0,
               },
@@ -52,7 +52,7 @@ var TvIdxLTQS = (function () {
                 plottype: 1, // 柱状图
                 transparency: 0,
                 visible: true,
-                color: "#FF05F8", // COLORFF05F8
+                color: "#FF05F8", // 品红色。
                 linewidth: 3,
                 histogramBase: 0,
               },
@@ -98,7 +98,7 @@ var TvIdxLTQS = (function () {
 
             const c = this._context.new_var(PineJS.Std.close(this._context));
 
-            // VAR1:=EMA(EMA(CLOSE,9),9);
+            // 原公式 VAR1:=EMA(EMA(CLOSE,9),9);
             const ema1 = this._context.new_var(
               PineJS.Std.ema(c, 9, this._context)
             );
@@ -106,8 +106,8 @@ var TvIdxLTQS = (function () {
               PineJS.Std.ema(ema1, 9, this._context)
             );
 
-            // VAR2:=(VAR1-REF(VAR1,1))/REF(VAR1,1)*1000;
-            const var1_ref1 = var1.get(1); // REF(VAR1,1)
+            // 原公式 VAR2:=(VAR1-REF(VAR1,1))/REF(VAR1,1)*1000;
+            const var1_ref1 = var1.get(1); // 原公式 REF(VAR1,1)
             const var2 = this._context.new_var(
               var1_ref1 !== 0
                 ? ((var1.get(0) - var1_ref1) / var1_ref1) * 1000
@@ -117,19 +117,19 @@ var TvIdxLTQS = (function () {
             // 龙头趋势:VAR2,NODRAW;
             const ltqs = var2.get(0);
 
-            // COND:=CROSS(VAR2,0);
+            // 原公式 COND:=CROSS(VAR2,0);
             const var2_prev = var2.get(1);
             const cross_zero = var2_prev < 0 && var2.get(0) >= 0 ? 1 : 0;
 
             // STICKLINE条件判断
             const var2_current = var2.get(0);
-            const var2_ref = var2.get(1); // REF(VAR2,1)
+            const var2_ref = var2.get(1); // 原公式 REF(VAR2,1)
 
-            // STICKLINE(VAR2>REF(VAR2,1) AND VAR2>0,VAR2,0,0.5,0),COLORFF05F8;
+            // 原公式 STICKLINE(VAR2>REF(VAR2,1) AND VAR2>0,VAR2,0,0.5,0),COLORFF05F8;
             const up_stick =
               var2_current > var2_ref && var2_current > 0 ? var2_current : NaN;
 
-            // STICKLINE(VAR2<REF(VAR2,1) AND VAR2>0,VAR2,0,0.5,0),COLORFF05F8;
+            // 原公式 STICKLINE(VAR2<REF(VAR2,1) AND VAR2>0,VAR2,0,0.5,0),COLORFF05F8;
             const down_stick =
               var2_current < var2_ref && var2_current > 0 ? var2_current : NaN;
 

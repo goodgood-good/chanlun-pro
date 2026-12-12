@@ -1,0 +1,3 @@
+{# 首屏直接提供常用指标，其余脚本由图表注册回调按需加载。 #}
+<script data-chart-study="TvIdxMACDBackend" src="{{ url_for('static', filename='js/tv_indicators/chart_idx_macd_backend.js') }}?asset={{ static_asset_token }}"></script>
+<script nonce="{{ csp_nonce }}" data-chart-study="TvIdxKDJ">{{ chart_kdj_source()|safe }}</script>

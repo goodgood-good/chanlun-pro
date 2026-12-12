@@ -1,18 +1,9 @@
-# Copyright 2014-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2014 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for specifying BSON codec options."""
+"""BSON 编解码选项工具。"""
 
 import abc
 import datetime
@@ -47,64 +38,56 @@ _RAW_BSON_DOCUMENT_MARKER = 101
 
 
 def _raw_document_class(document_class: Any) -> bool:
-    """Determine if a document_class is a RawBSONDocument class."""
+    """确定 document_class 是否为 RawBSONDocument 类。"""
     marker = getattr(document_class, "_type_marker", None)
     return marker == _RAW_BSON_DOCUMENT_MARKER
 
 
 class TypeEncoder(abc.ABC):
-    """Base class for defining type codec classes which describe how a
-    custom type can be transformed to one of the types BSON understands.
+    """基类，用于定义类型编解码类，描述自定义类型如何转换为 BSON 所理解的类型。
 
-    Codec classes must implement the ``python_type`` attribute, and the
-    ``transform_python`` method to support encoding.
+    Codec 类必须实现 ``python_type`` 属性，并实现 ``transform_python`` 方法以支持编码。
 
-    See :ref:`custom-type-type-codec` documentation for an example.
+    见 :ref:`custom-type-type-codec` 文档以获取示例。
     """
 
     @_abstractproperty
     def python_type(self) -> Any:
-        """The Python type to be converted into something serializable."""
+        """要转换为可序列化的 Python 类型。"""
         pass
 
     @abc.abstractmethod
     def transform_python(self, value: Any) -> Any:
-        """Convert the given Python object into something serializable."""
+        """将给定的Python对象转换为可序列化的形式。"""
         pass
 
 
 class TypeDecoder(abc.ABC):
-    """Base class for defining type codec classes which describe how a
-    BSON type can be transformed to a custom type.
+    """BSON 编解码和 Python 接口的基础类，用于定义类型编解码类，描述如何将 BSON 类型转换为自定义类型。
 
-    Codec classes must implement the ``bson_type`` attribute, and the
-    ``transform_bson`` method to support decoding.
+    编码类必须实现``bson_type``属性，并实现``transform_bson``方法以支持解码。
 
-    See :ref:`custom-type-type-codec` documentation for an example.
+    见 :ref:`custom-type-type-codec` 文档以获取示例。
     """
 
     @_abstractproperty
     def bson_type(self) -> Any:
-        """The BSON type to be converted into our own type."""
+        """要转换为我们的类型的是 BSON 类型。"""
         pass
 
     @abc.abstractmethod
     def transform_bson(self, value: Any) -> Any:
-        """Convert the given BSON value into our own type."""
+        """将给定的BSON值转换为我们的类型。"""
         pass
 
 
 class TypeCodec(TypeEncoder, TypeDecoder):
-    """Base class for defining type codec classes which describe how a
-    custom type can be transformed to/from one of the types :mod:`bson`
-    can already encode/decode.
+    """类型编解码器的基类。子类描述自定义类型与 :mod:`bson` 已支持类型之间的转换。
 
-    Codec classes must implement the ``python_type`` attribute, and the
-    ``transform_python`` method to support encoding, as well as the
-    ``bson_type`` attribute, and the ``transform_bson`` method to support
-    decoding.
+    Codec 类必须实现 ``python_type`` 属性，以及 ``transform_python`` 方法以支持编码，
+    同时实现 ``bson_type`` 属性，以及 ``transform_bson`` 方法以支持解码。
 
-    See :ref:`custom-type-type-codec` documentation for an example.
+    见 :ref:`custom-type-type-codec` 文档以获取示例。
     """
 
     pass
@@ -116,30 +99,23 @@ _DocumentType = TypeVar("_DocumentType", bound=Mapping[str, Any])
 
 
 class TypeRegistry(object):
-    """Encapsulates type codecs used in encoding and / or decoding BSON, as
-    well as the fallback encoder. Type registries cannot be modified after
-    instantiation.
+    """封装用于 BSON 编码和 / 或 解码的类型编解码器，以及回退编码器。类型注册表在实例化后不能被修改。
 
-    ``TypeRegistry`` can be initialized with an iterable of type codecs, and
-    a callable for the fallback encoder::
+    ``TypeRegistry`` 可以通过类型编码器的可迭代对象和一个备用编码器的可调用对象进行初始化::
 
       >>> from .codec_options import TypeRegistry
       >>> type_registry = TypeRegistry([Codec1, Codec2, Codec3, ...],
       ...                              fallback_encoder)
 
-    See :ref:`custom-type-type-registry` documentation for an example.
+    见 :ref:`custom-type-type-registry` 文档以获取示例。
 
     :Parameters:
-      - `type_codecs` (optional): iterable of type codec instances. If
-        ``type_codecs`` contains multiple codecs that transform a single
-        python or BSON type, the transformation specified by the type codec
-        occurring last prevails. A TypeError will be raised if one or more
-        type codecs modify the encoding behavior of a built-in :mod:`bson`
-        type.
-      - `fallback_encoder` (optional): callable that accepts a single,
-        unencodable python value and transforms it into a type that
-        :mod:`bson` can encode. See :ref:`fallback-encoder-callable`
-        documentation for an example.
+      - `type_codecs` (optional): 可迭代的类型编解码器实例集合。如果
+        ``type_codecs`` 包含多个编码器，它们将单一的 Python 或 BSON 类型进行转换，类型编码器指定的转换在最后发生时生效。
+        如果一个或多个类型编码器修改了内置的 :mod:`bson` 类型的编码行为，将引发 TypeError。
+      - `fallback_encoder` (optional): 可调用对象，接受一个单一的，
+        将Python中的不可编码值转换为:mod:`bson`可以编码的类型。有关示例，
+        请参阅:ref:`fallback-encoder-callable`文档。
     """
 
     def __init__(
@@ -200,37 +176,36 @@ class TypeRegistry(object):
 
 
 class DatetimeConversion(int, enum.Enum):
-    """Options for decoding BSON datetimes."""
+    """解码 BSON 时间日期的选项。"""
 
     DATETIME = 1
-    """Decode a BSON UTC datetime as a :class:`datetime.datetime`.
+    """解码一个 BSON UTC datetime 为一个 :class:`datetime.datetime`。
 
-    BSON UTC datetimes that cannot be represented as a
+    BSON UTC 无法作为
     :class:`~datetime.datetime` will raise an :class:`OverflowError`
-    or a :class:`ValueError`.
+    或触发 :class:`ValueError`。
 
-    .. versionadded 4.3
+    .. 版本添加 4.3
     """
 
     DATETIME_CLAMP = 2
-    """Decode a BSON UTC datetime as a :class:`datetime.datetime`, clamping
-    to :attr:`~datetime.datetime.min` and :attr:`~datetime.datetime.max`.
+    """解码一个 BSON UTC datetime 为一个 :class:`datetime.datetime`，并进行截断处理。
+    至 :attr:`~datetime.datetime.min` 和 :attr:`~datetime.datetime.max`。
 
-    .. versionadded 4.3
+    .. 版本添加 4.3
     """
 
     DATETIME_MS = 3
-    """Decode a BSON UTC datetime as a :class:`~bson.datetime_ms.DatetimeMS`
-    object.
+    """解码一个 BSON UTC 日期时间为一个 :class:`~bson.datetime_ms.DatetimeMS` 对象。
 
-    .. versionadded 4.3
+    .. 版本添加 4.3
     """
 
     DATETIME_AUTO = 4
-    """Decode a BSON UTC datetime as a :class:`datetime.datetime` if possible,
-    and a :class:`~bson.datetime_ms.DatetimeMS` if not.
+    """解码一个 BSON UTC 时间戳为 :class:`datetime.datetime` 若可能，
+    否则解码为 :class:`~bson.datetime_ms.DatetimeMS`。
 
-    .. versionadded 4.3
+    .. 版本添加 4.3
     """
 
 
@@ -245,11 +220,10 @@ class _BaseCodecOptions(NamedTuple):
 
 
 class CodecOptions(_BaseCodecOptions):
-    """Encapsulates options used encoding and / or decoding BSON.
+    """封装用于编码和/或解码 BSON 的选项。
 
-    The `document_class` option is used to define a custom type for use
-    decoding BSON documents. Access to the underlying raw BSON bytes for
-    a document is available using the :class:`~bson.raw_bson.RawBSONDocument`
+    `document_class` 选项用于定义解码 BSON 文档时使用的自定义类型。
+    可通过 :class:`~bson.raw_bson.RawBSONDocument` 访问文档的底层原始 BSON 字节。
     type::
 
       >>> from .raw_bson import RawBSONDocument
@@ -260,11 +234,10 @@ class CodecOptions(_BaseCodecOptions):
       >>> doc.raw
       '\\x16\\x00\\x00\\x00\\x07_id\\x00[0\\x165\\x91\\x10\\xea\\x14\\xe8\\xc5\\x8b\\x93\\x00'
 
-    The document class can be any type that inherits from
-    :class:`~collections.abc.MutableMapping`::
+    该文档类可以是任何继承自:class:`~collections.abc.MutableMapping`::的类。
 
       >>> class AttributeDict(dict):
-      ...     # A dict that supports attribute access.
+      ...     # 一个支持属性访问的字典。
       ...     def __getattr__(self, key):
       ...         return self[key]
       ...     def __setattr__(self, key, value):
@@ -276,55 +249,43 @@ class CodecOptions(_BaseCodecOptions):
       >>> doc._id
       ObjectId('5b3016359110ea14e8c58b93')
 
-    See :doc:`/examples/datetimes` for examples using the `tz_aware` and
-    `tzinfo` options.
+    见 :doc:`/examples/datetimes` 以了解如何使用 `tz_aware` 和 `tzinfo` 选项。
 
-    See :doc:`/examples/uuid` for examples using the `uuid_representation`
-    option.
+    见 :doc:`/examples/uuid` 以获取使用 `uuid_representation` 选项的示例。
 
     :Parameters:
-      - `document_class`: BSON documents returned in queries will be decoded
-        to an instance of this class. Must be a subclass of
-        :class:`~collections.abc.MutableMapping`. Defaults to :class:`dict`.
-      - `tz_aware`: If ``True``, BSON datetimes will be decoded to timezone
-        aware instances of :class:`~datetime.datetime`. Otherwise they will be
-        naive. Defaults to ``False``.
-      - `uuid_representation`: The BSON representation to use when encoding
-        and decoding instances of :class:`~uuid.UUID`. Defaults to
-        :data:`~bson.binary.UuidRepresentation.UNSPECIFIED`. New
-        applications should consider setting this to
-        :data:`~bson.binary.UuidRepresentation.STANDARD` for cross language
-        compatibility. See :ref:`handling-uuid-data-example` for details.
-      - `unicode_decode_error_handler`: The error handler to apply when
-        a Unicode-related error occurs during BSON decoding that would
-        otherwise raise :exc:`UnicodeDecodeError`. Valid options include
-        'strict', 'replace', 'backslashreplace', 'surrogateescape', and
-        'ignore'. Defaults to 'strict'.
-      - `tzinfo`: A :class:`~datetime.tzinfo` subclass that specifies the
-        timezone to/from which :class:`~datetime.datetime` objects should be
-        encoded/decoded.
-      - `type_registry`: Instance of :class:`TypeRegistry` used to customize
-        encoding and decoding behavior.
-      - `datetime_conversion`: Specifies how UTC datetimes should be decoded
-        within BSON. Valid options include 'datetime_ms' to return as a
-        DatetimeMS, 'datetime' to return as a datetime.datetime and
-        raising a ValueError for out-of-range values, 'datetime_auto' to
-        return DatetimeMS objects when the underlying datetime is
-        out-of-range and 'datetime_clamp' to clamp to the minimum and
-        maximum possible datetimes. Defaults to 'datetime'.
+      - `document_class`: BSON 返回的文档将被解码
+        指向这个类的某个实例。必须是:class:`~collections.abc.MutableMapping`的子类。默认情况下，
+        指的是:class:`dict`子类。
+      - `tz_aware`: 如果 ``True`` 为 True，则 BSON 类型的日期时间将被解码为时区 aware 类型。
+        aware instances of :class:`~datetime.datetime`. 否则将为 naive。
+        默认值为 ``False``.
+      - `uuid_representation`: 编码时使用的 BSON 表示方式
+        以及:class:`~uuid.UUID`的解码实例。
+        默认值为:data:`~bson.binary.UuidRepresentation.UNSPECIFIED`。对于需要跨语言兼容的应用，
+        建议将此值设置为:data:`~bson.binary.UuidRepresentation.STANDARD`。
+        详情请参考:ref:`handling-uuid-data-example`。
+      - `unicode_decode_error_handler`: 当发生解码错误时应用的处理程序。
+        在 BSON 解码过程中发生与 Unicode 相关的错误，否则会引发 :exc:`UnicodeDecodeError`。
+        有效选项包括 'strict'、'replace'、'backslashreplace'、'surrogateescape' 和 'ignore'。
+        默认值为 'strict'。
+      - `tzinfo`: 一个 :class:`~datetime.tzinfo` 子类，用于指定时区信息。
+        :class:`~datetime.datetime`: 用于编码/解码的时区。
+      - `type_registry`: :class:`TypeRegistry` 类实例，用于自定义
+        编码和解码行为。
+      - `datetime_conversion`: 指定 UTC 日期时间应如何解码
+        指定 BSON 中日期时间的解码方式。'datetime_ms' 返回 DatetimeMS；
+        默认值 'datetime' 返回 datetime.datetime，日期越界时抛出 ValueError；
+        'datetime_auto' 仅对越界日期返回 DatetimeMS；'datetime_clamp' 将越界值限制在可表示的最小或最大日期。
     .. versionchanged:: 4.0
-       The default for `uuid_representation` was changed from
-       :const:`~bson.binary.UuidRepresentation.PYTHON_LEGACY` to
-       :const:`~bson.binary.UuidRepresentation.UNSPECIFIED`.
+       变量`uuid_representation`的默认值已从:const:`~bson.binary.UuidRepresentation.PYTHON_LEGACY`更改为:const:`~bson.binary.UuidRepresentation.UNSPECIFIED`。
 
     .. versionadded:: 3.8
-       `type_registry` attribute.
+       `type_registry` 属性。
 
-    .. warning:: Care must be taken when changing
-       `unicode_decode_error_handler` from its default value ('strict').
-       The 'replace' and 'ignore' modes should not be used when documents
-       retrieved from the server will be modified in the client application
-       and stored back to the server.
+    .. warning:: 必须谨慎处理
+       `unicode_decode_error_handler` 从其默认值（'strict'）处获取。
+       'replace' 和 'ignore' 模式在从服务器检索的文档在客户端应用中被修改并重新存储回服务器时不应使用。
     """
 
     def __new__(
@@ -338,8 +299,8 @@ class CodecOptions(_BaseCodecOptions):
         datetime_conversion: Optional[DatetimeConversion] = DatetimeConversion.DATETIME,
     ) -> "CodecOptions":
         doc_class = document_class or dict
-        # issubclass can raise TypeError for generic aliases like SON[str, Any].
-        # In that case we can use the base class for the comparison.
+        # issubclass 可能因通用别名如 SON[str, Any] 而引发 TypeError。
+        # 在这种情况下我们可以使用基类进行比较。
         is_mapping = False
         try:
             is_mapping = issubclass(doc_class, _MutableMapping)
@@ -385,7 +346,7 @@ class CodecOptions(_BaseCodecOptions):
         )
 
     def _arguments_repr(self) -> str:
-        """Representation of the arguments used to create this object."""
+        """表示用于创建此对象的参数的表示。"""
         document_class_repr = "dict" if self.document_class is dict else repr(self.document_class)
 
         uuid_rep_repr = UUID_REPRESENTATION_NAMES.get(
@@ -408,8 +369,8 @@ class CodecOptions(_BaseCodecOptions):
         )
 
     def _options_dict(self) -> Dict[str, Any]:
-        """Dictionary of the arguments used to create this object."""
-        # TODO: PYTHON-2442 use _asdict() instead
+        """字典，用于创建该对象的参数。"""
+        # TODO: PYTHON-2442 使用 _asdict() 代替
         return {
             "document_class": self.document_class,
             "tz_aware": self.tz_aware,
@@ -424,7 +385,7 @@ class CodecOptions(_BaseCodecOptions):
         return "%s(%s)" % (self.__class__.__name__, self._arguments_repr())
 
     def with_options(self, **kwargs: Any) -> "CodecOptions":
-        """Make a copy of this CodecOptions, overriding some options::
+        """复制这个 CodecOptions，覆盖一些选项::
 
             >>> from .codec_options import DEFAULT_CODEC_OPTIONS
             >>> DEFAULT_CODEC_OPTIONS.tz_aware
@@ -444,7 +405,7 @@ DEFAULT_CODEC_OPTIONS = CodecOptions()
 
 
 def _parse_codec_options(options: Any) -> CodecOptions:
-    """Parse BSON codec options."""
+    """解析 BSON 编码器选项。"""
     kwargs = {}
     for k in set(options) & {
         "document_class",

@@ -1,4 +1,4 @@
-/* Persistent automation controls; no page timer launches a market scan. */
+/* 持久化自动化控制；页面未启动市场扫描。 */
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -15,7 +15,8 @@
   let statusCache=null;
   let riskRevision=null,riskRetryAt=0;
   const policyForm=$('notification-policy-form');
-  const policyChoices={frequencies:['1m','5m','30m'],other_frequencies:['5m'],holdings:['1buy','2buy','3buy','1sell','2sell','3sell'],others:['1buy','2buy','3buy']};
+  const pointTypes=['1buy','2buy','3buy','1sell','2sell','3sell'];
+  const policyChoices={frequencies:['5m','30m'],other_frequencies:['5m','30m'],holdings:pointTypes,others:pointTypes};
   const policyNames={frequencies:'notification-frequency',other_frequencies:'ordinary-frequency',holdings:'holding-point',others:'ordinary-point'};
   const policy={ready:false,available:false,saving:false,dirty:false,version:0,saved:null,error:'',notice:'正在读取买卖点通知设置…'};
   function normalizePolicy(value){
@@ -433,7 +434,13 @@
     inbox.detailVersion=notificationVersion(row);inbox.detailLoading=true;
     syncNotificationSelection();
     if(changed){inbox.detail=null;inbox.imageIndex=0;resetNotificationChart('正在读取通知图表…');$('notification-detail-content').replaceChildren(node('p','正在读取通知详情…','notification-empty'));}
-    if(scroll&&phone)$('notification-detail').scrollIntoView?.({block:'start',behavior:'smooth'});
+    if(scroll){
+      notificationWorkspace.dataset.mobileView='detail';
+      if(phone||globalThis.matchMedia?.('(max-width:760px)').matches){
+        $('notifications-back')?.focus?.({preventScroll:true});
+        $('notification-detail').scrollIntoView?.({block:'start',behavior:'smooth'});
+      }
+    }
     inbox.detailController?.abort();inbox.detailController=typeof AbortController==='function'?new AbortController():null;
     const request=++inbox.detailRequest;
     try{
@@ -474,6 +481,8 @@
   }
   function pointStatus(row) {
     if(row.stage==='left')return '退出候选';
+    if(row.operating_role==='independent')return row.frequency+' 已确认';
+    if(row.confirmation_mode==='nonholding_5m_buy')return row.stage==='confirmed'?'非持仓 · 5m 买点已确认':'5m 结构待确认';
     if(row.operating_role==='trade'&&row.lower_confirmation_state!=='confirmed')return '5m 交易待 1m 确认';
     return row.point_status ? stages[row.point_status]||row.point_status : row.stage==='confirmed'?'已确认':'筛选条件待齐';
   }
@@ -485,7 +494,8 @@
     if(row.stage!=='invalidated'&&row.candidate_updated)details.push(`候选拐点更新 ${row.candidate_previous_price??'—'} → ${row.anchor_price??'—'} · 原结构继续观察`);
     if(row.stage!=='invalidated'&&row.preview_trigger_active===false)details.push(row.warning_assessment?.reason||'原结构尚未被否定，继续观察，买卖点仍未确认');
     if(row.stage==='invalidated'&&row.signal_type==='native_point_preview')details.push(row.invalidation_reason||'原结构条件已不成立');
-    if(row.operating_role)details.push({trade:'5m 交易级别',short_term:'1m 短差级别',background:'30m 大级别背景'}[row.operating_role]);
+    if(row.operating_role==='independent')details.push(row.frequency+' 独立信号');
+    else if(row.operating_role)details.push({trade:'5m 交易级别',short_term:'1m 短差级别',background:'30m 大级别背景'}[row.operating_role]);
     if(row.background_30m)details.push('30m 背景：'+({up:'中枢上移',down:'中枢下移',range:'中枢震荡',unknown:'待核验'}[row.background_30m.direction]||'待核验')+
       (row.background_30m.alignment==='countertrend'?' · 逆势风险':''));
     if(row.data_freshness&&row.data_freshness!=='ready')details.push(
@@ -540,7 +550,13 @@
       const item=node('article',undefined,'monitor-event');item.append(chart(row),node('span',` · ${row.frequency||'5m'} ${points[row.point_type]||row.point_type} · ${pointStatus(row)}`));
       const badge=holdingBadge(row);if(badge)item.append(badge);
       for(const detail of statusDetails(row))item.append(node('small',detail));
-      item.append(node('small',`${date(row.recorded_at)} 记录 · 行情截止 ${date(row.source_closed_at)} · ${row.change==='discovered'?'首次发现':row.change==='left'?'退出候选':'状态变化'}`));return item;
+      item.append(node('small',`${date(row.recorded_at)} 记录 · 行情截止 ${date(row.source_closed_at)} · ${row.change==='discovered'?'首次发现':row.change==='left'?'退出候选':'状态变化'}`));
+      if(row.notification_suppressed_reason==='MARKET_EVENT_EXPIRED' && row.notification_expires_at>0){
+        item.append(node('small',`实时提醒窗口已于 ${date(row.notification_expires_at)} 结束`));
+      }else if(row.notification_suppressed_reason==='TIMEFRAME_CONFIRMATION_REQUIRED' && row.frequency==='5m'){
+        item.append(node('small','当次记录时尚缺对应的 1m 区间确认'));
+      }
+      return item;
     }));
     $('events-empty').textContent=page.total?'':page.filtered?'没有匹配的监听记录。':'尚无监听变化记录；完成首轮检查后在这里显示。';
   }
@@ -578,9 +594,6 @@
     const page=listPage('pool',data?.seed?.symbols||[]);
     $('pool').replaceChildren(...page.rows.map(row=>{
       const link=chart(row),label={unsupported:'未覆盖',limited:'数据受限',pending:'待核验',updating:'待最新K线复核',scheduled:row.coverage_message?.startsWith('复牌后')?'等待复牌后K线':'巡检未到期',suspended:'停牌暂停'}[row.coverage_state];
-      if(row.minute_monitoring==='background')link.append(node('small',' · 1m 每5分钟巡检'));
-      if(row.minute_monitoring==='auxiliary')link.append(node('small',' · 5m 交易监听，1m／30m 辅助确认'));
-      else if(row.minute_monitoring==='realtime')link.append(node('small',' · 1m 每分钟监听'));
       if(label)link.append(node('small',' · '+label+(row.coverage_message?'：'+row.coverage_message:'')));return link;
     }));
     $('pool-empty').textContent=page.total?'':page.filtered?'没有匹配的监听标的。':'尚无选股候选或自选标的。';
@@ -589,6 +602,19 @@
     data=result; const manual=result.screening_job||{},live=result.monitor_job||{},seed=result.seed;
     renderPolicy(result.point_notifications,result.point_notification_error);
     const poolCount=seed?.count??seed?.codes?.length??0;
+    const discovery=result.intraday_discovery, discoveryLine=$('intraday-discovery-summary');
+    if(discoveryLine){
+      discoveryLine.hidden=!discovery;
+      if(discovery){
+        const phases={idle:'等待调度',closed:'休市',disabled:'当前范围未启用',holdings:'等待持仓名单',
+          scheduled_scan:'定时或手动选股正在运行',capacity:'等待盘中轮巡可用的计算名额',revision:'等待新版规则',catalog:'等待全量 A 股目录',
+          waiting_bar:'等待新收盘 K 线',scanning:'轮巡中',retry:'复核暂缓，正在重试'};
+        const coverage=Number.isInteger(discovery.outside)?`截至 ${date(discovery.as_of)}，池外 ${discovery.outside} 只，今日已核验 ${discovery.checked_today} 只，最近 30 分钟内已核验 ${discovery.checked_recent} 只。`:'';
+        const batch=discovery.phase==='scanning'?`当前批次已处理 ${discovery.batch_completed||0}/${discovery.batch_total||0}。`:'';
+        const priority=discovery.phase==='scanning' && discovery.next_bar_batch>0 ? `其中 ${discovery.next_bar_batch} 只优先复核本根 5 分钟 K 线。` : '';
+        discoveryLine.textContent=`池外 A 股买点发现 · ${phases[discovery.phase]||'等待调度'}。${coverage}${batch}${priority}`;
+      }
+    }
     if(!initialized){$('morning-after-close').value=result.settings.morning_after_close||'11:35';$('after-close').value=result.settings.after_close;$('daily-workers').value=String(result.settings.screening?.workers||16);if($('monitor-workers'))$('monitor-workers').value=String(result.settings.monitor_workers||16);$('interval').value=String(result.settings.interval_seconds);$('daily-scope').value=result.settings.daily_scope;initialized=true;}
     $('enabled-label').textContent=result.enabled?(result.runtime_running?'自动任务已开启':'后台服务尚未就绪'):'自动任务已暂停';
     $('enable').disabled=busy;$('enable').textContent=result.enabled?'保存并保持开启':'启动自动任务';
@@ -598,19 +624,12 @@
     $('daily-detail').textContent=result.daily_schedule?.detail||'正在读取交易日历和任务记录。';
     $('live-status').textContent=!result.enabled?'监听已暂停':!seed?'等待选股候选或自选标的':!poolCount?'监听名单为空':active(live)?`检查中 · ${live.completed||0} / ${live.total||'—'}${active(manual)?' · 全量选股同时进行':''}`:active(manual)?'全量选股中 · 实时监听等待下一次检查':result.last_error?'部分标的需要检查':'等待各市场新的已收盘 K 线';
     const periods=result.monitor_frequencies||seed?.settings?.frequencies||result.settings.screening?.frequencies||[];
-    const minute=result.minute_scope,minuteSummary=$('minute-scope-summary');
-    const minuteEnabled=periods.includes('1m')&&Number.isInteger(minute?.foreground)&&Number.isInteger(minute?.background);
-    if(minuteSummary){
-      minuteSummary.hidden=!minuteEnabled;
-      minuteSummary.textContent=minuteEnabled?(minute.auxiliary?`1m 独立监听 ${minute.foreground} 只；非持仓 ${minute.auxiliary} 只仅监听 5m，1m／30m 按需提供区间确认与背景。`:`1m：每分钟监听 ${minute.foreground} 只 · 每5分钟巡检 ${minute.background} 只。巡检发现有效买卖点后自动恢复每分钟监听。`):'';
-    }
-    const cadence=minuteEnabled&&minute.background?'实时队列随新 K 线收盘检查；1m 后台队列每5分钟巡检':'新 K 线收盘后优先检查';
-    $('live-detail').textContent=`监听周期：${periods.join('、')||'待配置'}。${cadence}；常规检查间隔 ${result.settings.interval_seconds} 秒，已完成标的即时更新。最近处理 ${date(result.last_check_at)}，最近整批完成 ${date(result.last_batch_completed_at)}。${result.pending_symbols_count?`仍有 ${result.pending_symbols_count} 只等待检查。`:''}${live.error||''}`;
+    $('live-detail').textContent=`监听周期：${periods.join('、')||'待配置'}。各周期收盘后检查；常规检查间隔 ${result.settings.interval_seconds} 秒，已完成标的即时更新。最近处理 ${date(result.last_check_at)}，最近整批完成 ${date(result.last_batch_completed_at)}。${result.pending_symbols_count?`仍有 ${result.pending_symbols_count} 只等待检查。`:''}${live.error||''}`;
     const scheduling=result.scheduling,queueDetail=$('live-queue-detail');
     if(result.enabled&&scheduling?.allocation?.limit===0)$('live-status').textContent='可用内存不足，等待计算资源恢复';
     if(queueDetail){
       queueDetail.hidden=!result.enabled||!scheduling;
-      const labels={hot:'实时1m',critical:'5m／30m',cold:'1m巡检'};
+      const labels={critical:'周期检查'};
       const counts=scheduling?Object.entries(labels).map(([key,label])=>`${label}：等待 ${scheduling.waiting?.[key]||0} 项，本批剩余 ${scheduling.in_flight?.[key]||0} 项`).join('；'):'';
       const allocation=scheduling?.allocation;
       const limits=Number.isInteger(allocation?.monitor_capacity)&&Number.isInteger(allocation?.screening_capacity)?` 分配上限：监听 ${allocation.monitor_capacity}、选股 ${allocation.screening_capacity} 个进程，${Number.isInteger(allocation.limit)?'共享总额度 '+allocation.limit:'共用计算资源'}；不代表同时实占。`:'';
@@ -618,8 +637,23 @@
       if(queueDetail.textContent!==text)queueDetail.textContent=text;
     }
     const markets={a:'A 股',us:'美股',hk:'港股',fx:'外汇',ny_futures:'国际期货',futures:'国内期货',currency_spot:'数字货币现货',currency:'数字货币合约'};
-    const coverage=Object.entries(result.pool_markets||{}).map(([m,n])=>`${markets[m]||m} ${n} 只`).join('，');
-    $('pool-source').textContent=seed?`选股候选 ${seed.screening_count??seed.screening_symbols?.length??poolCount} 只${seed.screening_recheck_count?` + 待复核 ${seed.screening_recheck_count} 只`:''} + 自选 ${seed.watchlist_count||0} 只，去重共 ${poolCount} 只，其中持仓 ${seed.holding_count||0} 只。${coverage}。${result.coverage?`已更新 ${result.coverage.ready} 只 · 待更新 ${result.coverage.updating||0} 只${result.coverage.scheduled?` · 巡检未到期 ${result.coverage.scheduled} 只`:''} · 数据受限 ${result.coverage.limited} 只${result.coverage.unsupported?` · 未覆盖 ${result.coverage.unsupported} 只`:''} · 待核验 ${result.coverage.pending} 只。`:''}${seed.error_count?'盘后选股存在数据问题，详见选股诊断。':''}`:'自选标的无需先出现买卖点即可进入监听名单。';
+    const coverage=Object.entries(result.pool_markets||{}).map(([m,n])=>{
+      if(m==='a'&&Number.isInteger(seed?.a_stock_count)){
+        const unknown=seed.a_type_unknown_count?`，${seed.a_type_unknown_count} 个类型待核验`:'';
+        return `A 股市场 ${n} 个标的（目录内股票 ${seed.a_stock_count} 只${unknown}）`;
+      }
+      return `${markets[m]||m} ${n} 个标的`;
+    }).join('，');
+    const autoLabel=seed?.automatic_buy_pool?'已确认买点标的':'选股候选';
+    const automatic=seed?`${autoLabel} ${seed.screening_count??seed.screening_symbols?.length??poolCount} 个${seed.incremental_count?`（含本批新增 ${seed.incremental_count} 个）`:''}${seed.screening_recheck_count?`，选股待复核 ${seed.screening_recheck_count} 个`:''}`:'';
+    const manualSource=seed&&Number.isInteger(seed.manual_count)?`人工自选与持仓合计 ${seed.manual_count} 个`:`自选 ${seed?.watchlist_count||0} 个`;
+    const overlap=seed?.source_overlap_count?`，两个来源重合 ${seed.source_overlap_count} 个`:'';
+    $('pool-source').textContent=seed?`${automatic}，${manualSource}${overlap}，去重共 ${poolCount} 个标的，其中持仓 ${seed.holding_count||0} 只。${coverage}。${result.coverage?`已更新 ${result.coverage.ready} 只 · 待更新 ${result.coverage.updating||0} 只${result.coverage.scheduled?` · 巡检未到期 ${result.coverage.scheduled} 只`:''} · 数据受限 ${result.coverage.limited} 只${result.coverage.unsupported?` · 未覆盖 ${result.coverage.unsupported} 只`:''} · 待核验 ${result.coverage.pending} 只。`:''}${seed.error_count?'盘后选股存在数据问题，详见选股诊断。':''}`:'自选标的无需先出现买卖点即可进入监听名单。';
+    if(Number.isInteger(seed?.nonholding_buy_count)){
+      const stocks=Number.isInteger(seed.nonholding_a_stock_count)?`，其中目录内股票 ${seed.nonholding_a_stock_count} 只`:'';
+      const unknown=seed.nonholding_a_type_unknown_count?`，${seed.nonholding_a_type_unknown_count} 个类型待核验`:'';
+      $('pool-source').textContent+=`A 股市场非持仓标的 ${seed.nonholding_a_count} 个${stocks}${unknown}。各市场非持仓中，上次核验仍有有效买点的 ${seed.nonholding_buy_count} 只，确认未满 30 分钟的 ${seed.recent_nonholding_buy_count} 只。`;
+    }
     if(result.quote_only_symbols?.length)$('pool-source').textContent+=`另有 ${result.quote_only_symbols.length} 个标的仅看行情，不纳入实时监听。`;
     if(result.coverage?.suspended)$('pool-source').textContent+=`停牌暂停复核 ${result.coverage.suspended} 只。`;
     if(Object.keys(result.source_waiting_periods||{}).length)$('pool-source').textContent+=`另有 ${Object.keys(result.source_waiting_periods).length} 项正在等待行情链路或完整数据窗口。`;
@@ -673,8 +707,8 @@
       const result=await api('/monitor/status'+query(),undefined,refreshController);
       if(request===serial){
         if(!result.unchanged){
-          // Cache only a representation this request actually displayed.
-          // Superseded responses and render failures cannot authorize a 304.
+          // 缓存仅保留实际显示的此请求的表示。
+          // 已停用的响应和渲染失败无法授权 304。
           statusCache=null;
           render(result.payload);
           statusCache=result.cache;
@@ -905,6 +939,7 @@
       });
     });
     const filterChanged=()=>{
+      notificationWorkspace.dataset.mobileView='list';
       clearTimeout(inbox.searchTimer);inbox.searchTimer=null;inbox.searchPending=false;
       filterToggleLabel();
       resetNotificationPaging();inbox.selectedId=null;inbox.selectedRow=null;inbox.autoSelect=true;
@@ -939,13 +974,17 @@
     $('notifications-next').addEventListener('click',()=>movePage(1));
     $('notifications-reload').addEventListener('click',latestNotifications);
     $('notifications-newer')?.addEventListener('click',latestNotifications);
-    $('notifications-back').addEventListener('click',()=>$('notifications-list').scrollIntoView?.({block:'start',behavior:'smooth'}));
+    $('notifications-back').addEventListener('click',()=>{
+      notificationWorkspace.dataset.mobileView='list';
+      const selected=Array.from($('notifications-list').children).find(row=>row.dataset.notificationId===inbox.selectedId);
+      (selected||$('notifications-list')).scrollIntoView?.({block:'center'});
+      selected?.focus?.({preventScroll:true});
+    });
     void refreshNotifications();
   }
   void refresh();
   const poll=()=>{
-    // Fixed ticks start both independently guarded readers. A slow status
-    // request must not postpone notification reads or the next scheduled tick.
+    // 固定的时间戳从两个独立的读取器开始计算。对于缓慢的状态请求来说，不得推迟通知的读取操作，也不得推迟下一个预定的时间戳。
     setTimeout(poll,5000);
     if(document.hidden)return Promise.resolve();
     const status=refresh();void refreshNotifications();refreshSelectedNotification();return status;

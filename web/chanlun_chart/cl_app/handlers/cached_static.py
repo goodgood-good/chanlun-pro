@@ -8,8 +8,8 @@
   - 固定文件名入口：Cache-Control: public, max-age=300, must-revalidate
       例如 charting_library.standalone.js、sameorigin.html、bundle.js，
       避免升级后浏览器继续使用旧入口。
-  - Content-Encoding: gzip + Vary: Accept-Encoding
-      仅当客户端支持 gzip 且兄弟 .gz 存在时启用
+  - 使用 Content-Encoding: gzip，并通过 Vary: Accept-Encoding 区分响应。
+      仅当客户端接受 gzip 且压缩件与源文件匹配时启用
   - Content-Type 修正
       Tornado 父类对 .js.gz 会返回 application/gzip（RFC 6713）；
       我们透明发的是 .js，要把 mime 还回去
@@ -18,6 +18,7 @@ import os
 import re
 
 from tornado.web import HTTPError, StaticFileHandler
+from cl_app.services.static_precompress import gzip_is_current, gzip_variant_path
 
 
 _MIME_BY_EXT = {
@@ -43,11 +44,9 @@ def _is_content_hashed_path(path: str) -> bool:
 
 
 def _parse_accept_encoding(value: str) -> dict[str, float]:
-    """Parse content-coding quality values conservatively.
+    """解析内容编码质量值时保持保守态度。
 
-    Duplicate codings use their lowest quality so a later duplicate cannot
-    override an explicit exclusion. Invalid q-values make that coding
-    unacceptable instead of silently enabling compression.
+    重复编码会使用最低质量的编码方式，因此后续的重复编码无法覆盖那些被明确排除在外的数据。无效的q值会使这种编码方式变得不可接受，而不是默默地实现压缩功能。
     """
     qualities: dict[str, float] = {}
     for item in value.split(","):
@@ -95,28 +94,10 @@ def _select_gzip(accept_encoding: str, gzip_available: bool) -> bool:
     raise HTTPError(406, reason="No acceptable content encoding")
 
 
-def _has_fresh_gzip_variant(absolute_path: str) -> bool:
-    gzip_path = absolute_path + ".gz"
-    try:
-        return (
-            os.path.isfile(gzip_path)
-            and os.stat(gzip_path).st_mtime_ns
-            >= os.stat(absolute_path).st_mtime_ns
-        )
-    except OSError:
-        return False
-
-
 class CachedStaticFileHandler(StaticFileHandler):
-    @classmethod
-    def get_absolute_path(cls, root, path):
-        """直通父类实现。
-
-        保留显式重写是为了说明为何不在此处做 gzip 协商：
-        get_absolute_path 是 classmethod，没有 request 上下文，不能读
-        Accept-Encoding 头；gzip 协商在 validate_absolute_path 中完成。
-        """
-        return super().get_absolute_path(root, path)
+    def initialize(self, path, default_filename=None, gzip_root=None):
+        super().initialize(path, default_filename)
+        self.gzip_root = gzip_root
 
     def validate_absolute_path(self, root, absolute_path):
         """校验源文件后做 per-request 的 gzip 协商。
@@ -130,7 +111,8 @@ class CachedStaticFileHandler(StaticFileHandler):
             return None
 
         accept = self.request.headers.get("Accept-Encoding", "")
-        gzip_available = _has_fresh_gzip_variant(absolute_path)
+        variant = gzip_variant_path(root, absolute_path, self.gzip_root)
+        gzip_available = gzip_is_current(absolute_path, variant, mirrored=self.gzip_root is not None)
         try:
             serving_gzip = _select_gzip(accept, gzip_available)
         except HTTPError as error:
@@ -146,7 +128,7 @@ class CachedStaticFileHandler(StaticFileHandler):
 
         if serving_gzip:
             self._serving_gz = True
-            absolute_path = absolute_path + ".gz"
+            absolute_path = variant
         else:
             self._serving_gz = False
         return absolute_path

@@ -16,9 +16,9 @@ def parse_request_from_fields(fields):
     '''
     根据字段解析metaid和field
     '''
-    table_field = OrderedDict()  # {metaid: {key}}
-    key2field = OrderedDict()  # {metaid: {key: field}}
-    columns = []  # table.field
+    table_field = OrderedDict()  # 元数据编号到键的映射：{metaid: {key}}。
+    key2field = OrderedDict()  # 元数据编号到键和字段的映射：{metaid: {key: field}}。
+    columns = []  # 以“表名.字段名”指定字段。
     if not __META_FIELDS__:
         _init_metainfos()
 

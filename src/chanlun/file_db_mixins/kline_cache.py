@@ -1,9 +1,8 @@
-"""Parquet-only K-line cache mixin."""
+"""使用 Parquet 保存和读取 K 线缓存。"""
 
 from __future__ import annotations
 
 import datetime
-import os
 import pathlib
 import random
 from typing import Union
@@ -16,7 +15,7 @@ from chanlun.tools.log_util import LogUtil
 
 
 class _KlineCacheMixin:
-    """Persist and retrieve the sole production K-line cache format."""
+    """Persist并检索唯一的生产K线缓存格式。"""
 
     def _kline_parquet_path(self, market: str, code: str, frequency: str) -> pathlib.Path:
         return self.klines_path / market / f"{code.replace('.', '_')}_{frequency}.parquet"
@@ -24,15 +23,14 @@ class _KlineCacheMixin:
     def save_klines_parquet(
         self, market: str, code: str, frequency: str, df: pd.DataFrame
     ) -> bool:
-        """Atomically persist a K-line frame as parquet (pyarrow + zstd)."""
+        """原子性地将K线数据帧保存为Parquet格式（pyarrow + zstd）。"""
         path = self._kline_parquet_path(market, code, frequency)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._make_unique_tmp_path(path)
         try:
             df.to_parquet(tmp, engine="pyarrow", compression="zstd", index=False)
-            # The closed-history caller may already own ``.parquet.lock`` for
-            # its fetch transaction. Publication/cleanup use a distinct lock,
-            # held only for the final replacement, never parquet serialization.
+            # 那个使用封闭历史机制的调用者可能已经拥有``.parquet.lock``用于获取数据的接口了。
+            # 而Publication/cleanup则使用一种不同的锁定机制，这种锁定仅会在最终替换操作时使用，从不会进行“序列化”处理。
             with interprocess_file_lock(path.with_suffix(path.suffix + ".publish.lock")):
                 self._replace_cache_file(tmp, path)
             return True
@@ -54,15 +52,14 @@ class _KlineCacheMixin:
     def load_klines_parquet(
         self, market: str, code: str, frequency: str
     ) -> Union[None, pd.DataFrame]:
-        """Read parquet K-lines; failed reads are misses, never file deletions."""
+        """读取 Parquet 格式的 K 线缓存。读取失败按缓存未命中处理，保留原文件。"""
         path = self._kline_parquet_path(market, code, frequency)
         try:
             if not path.is_file():
                 return None
             return pd.read_parquet(path, engine="pyarrow")
         except Exception as exc:
-            # The path may already refer to a healthy replacement from another
-            # writer. A reader cannot safely remove it after its own read fails.
+            # 路径可能已指向另一个写入器提供的健康替换。读者在自身读取失败后无法安全地移除它。
             LogUtil.debug(
                 f"[FileCacheDB.load_klines_parquet] cache miss "
                 f"path={path} error={type(exc).__name__}"
@@ -72,7 +69,7 @@ class _KlineCacheMixin:
     def get_tdx_klines(
         self, market: str, code: str, frequency: str
     ) -> Union[None, pd.DataFrame]:
-        """Return cached K-lines from the sole parquet representation."""
+        """返回单一的parquet格式存储的K线缓存数据。"""
         _klines = self.load_klines_parquet(market, code, frequency)
         if _klines is None:
             return None
@@ -101,11 +98,11 @@ class _KlineCacheMixin:
     def save_tdx_klines(
         self, market: str, code: str, frequency: str, kline: pd.DataFrame
     ):
-        """Persist K-lines using the production parquet cache format."""
+        """使用Parquet缓存格式持久化K线数据。"""
         return self.save_klines_parquet(market, code, frequency, kline)
 
     def clear_tdx_old_klines(self, market):
-        """Delete parquet K-line cache files older than 15 days."""
+        """删除超过 15 天的 Parquet K 线缓存文件。"""
         del_lt_times = fun.datetime_to_int(datetime.datetime.now()) - (
             15 * 24 * 60 * 60
         )

@@ -1,4 +1,4 @@
-"""Publish verified prefixes while a screening worker appends more symbols."""
+"""工作进程继续追加标的时，可先发布已核验的前缀结果。"""
 from __future__ import annotations
 
 from concurrent.futures import Future
@@ -11,9 +11,9 @@ import threading
 from chanlun.screening.evidence import evidence_paths
 
 
-LISTS = ("selected", "observations", "historical_confirmed", "entry_waiting", "consolidation_alerts", "verified_periods",
-         "u295_lower_structural_witnesses", "recent_rejections", "processed_symbols", "processed_periods",
-         "empty_result_symbols", "errors")
+LISTS = ("selected", "observations", "historical_confirmed", "consolidation_alerts", "verified_periods",
+         "lower_point_witnesses", "recent_rejections", "processed_symbols", "processed_periods",
+         "empty_result_symbols", "errors", "evaluation_warnings", "source_rejections", "source_pending")
 COUNTS = ("semantic_exclusion_count", "lifetime_exclusion_count", "selection_policy_exclusion_count")
 
 
@@ -42,7 +42,7 @@ def _file_state(path):
 
 
 def _file_states(paths):
-    """Use directory metadata for watched paths, preserving direct-stat fallback."""
+    """使用目录元数据处理监控路径，保留直接统计 fallback。"""
     parents = {}
     for name in paths:
         parent, leaf = os.path.split(name)
@@ -65,8 +65,8 @@ def _file_states(paths):
                 for name in aliases:
                     result[name] = found.get(key)
         except OSError:
-            # Some files remain accessible even when directory listing is not.
-            # Keep the former error/missing-file behavior in that case.
+            # 某些文件在目录列表不可用时仍可访问。
+            # 保持error/missing-file原有的行为。
             for aliases in names.values():
                 for name in aliases:
                     result[name] = _file_state(Path(name))
@@ -123,17 +123,17 @@ def _merge(previous, chunk):
     for key, count in chunk.get("rejection_counts", {}).items():
         counts[key] = counts.get(key, 0) + count
     result["rejection_counts"] = counts
-    for key in ("selected", "observations", "entry_waiting"):
+    for key in ("selected", "observations"):
         result[key].sort(key=lambda row: (-row.get("selection_available_at", row["point"]["available_at"]), row["code"], row["frequency"]))
-    result["u295_lower_structural_witnesses"].sort(key=lambda row: (-row["known_at"], row["code"], row["point_id"]))
-    result["u295_lower_structural_witness_count"] = len(result["u295_lower_structural_witnesses"])
+    result["lower_point_witnesses"].sort(key=lambda row: (-row["known_at"], row["code"], row["point_id"]))
+    result["lower_point_witness_count"] = len(result["lower_point_witnesses"])
     result["observation_count"] = len(result["observations"])
     result["selected_symbols"] = len({(row.get("market", "a"), row["code"]) for row in result["selected"]})
     return result
 
 
 class ProgressiveResults:
-    """One bounded reader; appends never discard a verified prefix."""
+    """一个有上限的读取器；从未验证的前缀中追加。"""
     batch_size = 64
 
     def __init__(self, read):
@@ -150,7 +150,7 @@ class ProgressiveResults:
 
     @staticmethod
     def key(directory, state):
-        return (str(directory), json.dumps({key: state.get(key) for key in (
+        return (str(directory), _file_state(Path(directory) / 'universe.json'), json.dumps({key: state.get(key) for key in (
             "run_id", "settings", "cutoffs", "source_revision", "current_source_revision",
             "source_current", "frozen_native_review", "result_reader_revision", "selection_policy_version",
         )}, sort_keys=True))
@@ -204,8 +204,7 @@ class ProgressiveResults:
                 owned_context, guard = self.context, self.guard
                 compatible = (owned_context == context
                               and (guard is None or guard["through"] <= completed))
-            # Filesystem validation must leave background publication and
-            # replacement requests free to acquire the state lock.
+            # 文件系统验证过程必须确保后台的发布和替换操作能够自由进行，以便获取状态锁。
             valid = compatible and _unchanged(directory, guard)
             with self.lock:
                 if self.request_version != request_version:

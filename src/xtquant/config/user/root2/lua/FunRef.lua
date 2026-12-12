@@ -1,9 +1,9 @@
-------------------------------------------------------------
+-- ----------------------------------------------------------
 -- 引用函数
 -- 由脚本引擎预先定义，如果有性能问题，可用C++改写
--- @author zhangjin
+-- @author 张进
 -- @since 2012-9-18
------------------------------------------------------------
+-- ---------------------------------------------------------
 
 function c_ref()
     local history = FormulaDataCacheDouble(0, 0)
@@ -125,16 +125,7 @@ function c_dma()
     return dma
 end
 
---[[求动态移动平均
-function c_dma()
-    local last = 0
-    local ret
-    function dma(X, A, timetag)
-        last, ret = dma_c(X, last, A, timetag);
-        return ret;
-    end
-    return dma
-end]]--
+
 
 --求指数平滑移动平均 jch
 function c_ema()
@@ -158,37 +149,7 @@ function c_ema()
     return ema
 end
 
---[[求指数平滑移动平均
-function c_ema()
-    local history = FormulaDataCacheDouble(0, 0)
-    function ema(X, N, timetag)
-        ret = ema_c(X, last, N, timetag);
-        return ret;
-    end
-    return ema
-end
-function c_sma() 
-    local last = math.huge
-    local lasttimetag = -1
-    local ret = 0
-    function sma(X, N, M, timetag)
-        if timetag == 0 and isValid(X) then
-            last = X
-        end
-        if not(isValid(X)) then
-            X = math.huge
-        end
-        local ret = (X * M + (N - M) * last) / N;
-        if isValid(X) and not(isValid(ret)) then
-            last = X
-        else
-            last = ret
-        end
-        return ret
-    end
-    return sma
-end
-]]--
+
 --移动平均 jch
 function c_sma()
     local last = math.huge
@@ -232,19 +193,7 @@ function c_tma()
     end
     return tma
 end
---[[递归移动平均
-function c_tma()
-    local last = 0
-    function tma(X, N, M, timetag)
-        if not(isValid(X)) then
-            X = math.huge;
-        end
-        local ret = M * X + N * last;
-        last = ret
-        return ret
-    end
-    return tma
-end]]--
+
 
 function c_sum()
     local history = FormulaDataCacheDouble(1)
@@ -509,14 +458,13 @@ end
 
 function c_wma()
     local history = FormulaDataCacheDouble(2)
-    --local sum = 0
-    --local weightSum = 0
+    -- 局部变量 sum = 0；局部变量 weightSum = 0；
     local avg
     function wma(X, N, timetag, tp)
         if not(X) then
             X = 0
         end
-        --sum, weightSum, avg = wma_c(X, N, timetag, sum, weightSum, history)
+        -- 加权移动平均的调用示例：sum, weightSum, avg = wma_c(X, N, timetag, sum, weightSum, history)。
         avg = wma_c(X, N, timetag, history, tp)
         return avg
     end
@@ -576,7 +524,6 @@ function c_newlbars()
         if not(X) then
             X = 0
         end
-        --return newlbars_c(X, N, history)
         return newhbars_c( -1 * X, N, timetag, history, type)
     end
     return newlbars
@@ -603,17 +550,7 @@ function c_lod()
     end
     return lod
 end
---[[
-function c_sumbars()
-    local history = FormulaDataCacheDouble(2)
-    local sum = 0.0
-    local period = 0
-    function sumbars(X, A)
-        sum, period = sumbars_c(X, A, sum, period, history)
-        return period
-    end
-    return sumbars
-end]]--
+
 function c_sumbars()
     local history = FormulaDataCacheDouble(0,0)
     function sumbars(X, A, timetag)

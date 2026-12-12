@@ -1,4 +1,4 @@
-"""Hourly background input retention, separate from screening and delivery."""
+"""每小时在后台维护输入数据，选股和通知投递独立运行。"""
 
 import threading
 import time
@@ -36,7 +36,7 @@ class InputRetention:
             if runs_root is not None and not self.stop.is_set():
                 try:
                     from .screening_retention import prune_runs
-                    from chanlun.screening.runner import write_json
+                    from chanlun.persistence.state_snapshot import write_json
                     result=prune_runs(runs_root,protected_runs,stop=self.stop)
                     write_json(runs_root/'retention_status.json',result)
                     if result['removed'] or result['error']:

@@ -1,30 +1,13 @@
-"""Price references derived from known structure, separate from point evidence.
-
-See docs/point_exit_prices.md for local original-text sources and the limits of
-each derivation. These are observations, not orders or promised fill prices.
-"""
+"""根据已确认的结构推导止损、反向退出和持仓观察参考价。"""
 from __future__ import annotations
 
 from bisect import bisect_right
 from decimal import Decimal, InvalidOperation
 
-from chanlun.core.strict_structure.serialized_basis import first_class_comparison_basis_valid
+from chanlun.core.point_evidence import first_class_comparison_basis_valid
 
 
 EXIT_PRICE_VERSION = "structural-exit-references-v3"
-_CORPUS = "D:/缠论/chanlun_lesson_corpus/"
-EXIT_PRICE_SOURCES = {
-    "L20": {"title": "第20课：三类买卖点与盘整退出", "path": _CORPUS +
-            "L020_缠中说禅走势中枢级别扩张及第三类买卖点.md", "lines": "427–469"},
-    "L22": {"title": "第22课回复：买卖点与止损", "path": _CORPUS +
-            "L022_将8亿的大米装到5个庄家的肚里。(2007-01-11.md", "lines": "1723–1732"},
-    "L29": {"title": "第29课：背驰后末中枢的回抽观察", "path": _CORPUS +
-            "L029_转折的力度与级别(2007-02-09150808).md", "lines": "190–268"},
-    "L45": {"title": "第45课：按操作级别等待反向买卖点", "path": _CORPUS +
-            "L045_持股与持币,两种最基本的操作。(2007-04-12.md", "lines": "37–64，157–184"},
-    "L53": {"title": "第53课：二类点及同级别操作", "path": _CORPUS +
-            "L053_三类买卖点的再分辨.md", "lines": "235–298"},
-}
 
 
 def _group(point):
@@ -38,7 +21,7 @@ def _price_reference(tick, quantum, **fields):
 
 
 def _reverse_index(points, centers):
-    """Suffix minima answer the first *available* reverse point in O(log n)."""
+    """按锚定时刻建立索引，在后续反向点中找出最早可知的点。"""
     groups = {}
     for point in points:
         if (point.get("point_type") in {"1buy", "1sell"}
@@ -65,11 +48,10 @@ def _reverse_index(points, centers):
 
 
 def _first_observation(point, center):
-    """Freeze the terminal-center envelope to evidence available at this point.
+    """冻结终端-中枢包络线以证明当前点的可用性。
 
-    New snapshots carry unit availability. Older snapshots may use the saved
-    envelope only if the *whole* center was already known at point availability.
-    Never take a later center extension and write it back into an earlier target.
+    新快照携带单位可用性。旧快照可能仅在点可用性时整个中枢已知的情况下使用保存的包络线。
+    永远不要用后续的中枢延伸来覆盖先前的目标。
     """
     if (not first_class_comparison_basis_valid(point, center)
             or center.get("established_at", float("inf")) > point["available_at"]):
@@ -93,7 +75,7 @@ def _first_observation(point, center):
 
 
 def native_point_exit_plans(points, source_valid, base_plans, *, source_closed_at, quantum):
-    """Use verified native sources for the first recognizable reverse exit."""
+    """从已核验的本周期反向点中选取最早可知的退出参考价。"""
     usable = {
         key: point for key, point in points.items()
         if point.get("point_id") == key and source_valid.get(key) is True
@@ -127,13 +109,13 @@ def native_point_exit_plans(points, source_valid, base_plans, *, source_closed_a
         base = base_plans.get(identity)
         if base is None:
             continue
-        target = _price_reference(None, quantum, status="waiting", basis="opposite_point", sources=["L45", "L53"])
+        target = _price_reference(None, quantum, status="waiting", basis="opposite_point")
         times, earliest = index.get((*_group(point), "sell" if point["side"] == "buy" else "buy"), ([], []))
         position = bisect_right(times, point["available_at"])
         if position < len(times):
             other = earliest[position]
             target = _price_reference(
-                other.get("anchor_tick"), quantum, status="exit_confirmed", basis="opposite_point", sources=["L45", "L53"],
+                other.get("anchor_tick"), quantum, status="exit_confirmed", basis="opposite_point",
                 point_id=other["point_id"], point_type=other["point_type"],
                 anchor_at=other["anchor_at"], available_at=other["available_at"],
             )
@@ -143,7 +125,7 @@ def native_point_exit_plans(points, source_valid, base_plans, *, source_closed_a
 
 
 def build_point_exit_plans(snapshot, *, native_source_valid=None):
-    """Compute cheap, causal presentation references; do not change point IDs."""
+    """按点位可知时刻计算止损参考价和之后首个已确认的反向退出点。"""
     cutoff = snapshot.get("source_closed_at")
     if type(cutoff) is not int:
         return {}
@@ -172,31 +154,28 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
         valid_stop = type(stop) is int and type(anchor) is int and (stop <= anchor if buy else stop >= anchor)
         stop_kind = "center_edge" if kind == "3" else (
             "parent_extreme" if kind == "2" and point.get("variant") == "strict" else "turn_extreme")
-        # A third-class return may touch ZG/ZD without crossing it. The
-        # structural invalidation reference must use the same strict boundary.
+        # 买点跌破失效价、卖点突破失效价时触发。触及等价边界时继续观察。
         comparator = "lt" if buy else "gt"
-        # All numeric stops are an engineering interpretation of invalidation,
-        # not an original-text fixed stop order or an instruction to short A shares.
         stop_loss = _price_reference(stop if valid_stop else None, quantum,
             status="reference" if confirmed else "provisional", basis=stop_kind, trigger=comparator,
-            derivation="system_structural_invalidation", sources=["L22", "L20" if kind == "3" else "L53"])
+            derivation="system_structural_invalidation")
         if stop_loss["price"] is None:
             stop_loss["status"] = "unavailable"
-        take_profit = _price_reference(None, quantum, status="waiting", basis="opposite_point", sources=["L45", "L53"])
+        take_profit = _price_reference(None, quantum, status="waiting", basis="opposite_point")
         observation = None
         if kind == "1" and not native:
             tick = _first_observation(point, centers.get(point.get("center_id")))
             if type(tick) is int and type(anchor) is int and (tick > anchor if buy else tick < anchor):
                 observation = _price_reference(tick, quantum,
                     status="reference" if confirmed else "provisional", basis="terminal_dd" if buy else "terminal_gg",
-                    available_at=point["available_at"], sources=["L29"], derivation="structural_observation",
+                    available_at=point["available_at"], derivation="structural_observation",
                     comparison_center_id=point["center_id"],
                     comparison_center_known_at=point["divergence"]["comparison_center_known_at"])
                 take_profit = dict(observation)
         exit_point = None
         if confirmed and not native:
             times, earliest = reverse_index.get((*_group(point), "sell" if buy else "buy"), ([], []))
-            # A pivot that pre-dates recognition of the entry is not a later exit.
+            # 反向点的锚定时刻须晚于入场点首次可知的时刻。
             i = bisect_right(times, point["available_at"])
             if i < len(times):
                 other = earliest[i]
@@ -207,7 +186,7 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
                                   if other["point_type"] in {"1buy", "1sell"} else None
                               )}
                 take_profit = _price_reference(other.get("anchor_tick"), quantum, status="exit_confirmed",
-                    basis="opposite_point", sources=["L45"], **exit_point)
+                    basis="opposite_point", **exit_point)
         plans[point["point_id"]] = {
             "version": EXIT_PRICE_VERSION, "point_id": point["point_id"],
             "source_frequency": snapshot.get("source_frequency"), "structural_level": point.get("structural_level"),
@@ -217,15 +196,13 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
         }
     if native:
         if native_source_valid is None:
-            # Saved structures need their complete serialized source graph.
-            # The live generator can supply the certificate for points it has
-            # just built from checked model objects, without serializing twice.
+            # 读取旧快照时，用冻结线段复核点位。实时计算已传入核验结果。
             units = snapshot.get("screening_segments")
             if not isinstance(units, list):
                 return {}
-            from chanlun.screening.rules import _native_center_signal_source_valid
-            native_source_valid = {point["point_id"]: _native_center_signal_source_valid(snapshot, point, centers, units)
-                                   for point in points}
+            from chanlun.screening.rules import PointSourceValidator
+            check = PointSourceValidator(snapshot, centers, units).valid
+            native_source_valid = {point["point_id"]: check(point) for point in points}
         return native_point_exit_plans(
             {point["point_id"]: point for point in points}, native_source_valid, plans,
             source_closed_at=cutoff, quantum=quantum,
@@ -233,8 +210,39 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
     return plans
 
 
+def display_exit_plan(plan):
+    """展示旧退出计划时去掉资料索引，保留原价格、依据和时间。"""
+    if not isinstance(plan, dict):
+        return plan
+    clean = plan
+    for field in ("stop_loss", "take_profit", "profit_observation"):
+        value = plan.get(field)
+        if isinstance(value, dict) and "sources" in value:
+            if clean is plan:
+                clean = dict(plan)
+            clean[field] = {k: v for k, v in value.items() if k != "sources"}
+    return clean
+
+
+def display_frozen_structure(snapshot):
+    """从已核验的历史快照生成浏览器副本，原始证据仍可按摘要复核。"""
+    clean = dict(snapshot)
+    clean.pop("point_exit_sources", None)
+    if isinstance(clean.get("point_exit_plans"), dict):
+        clean["point_exit_plans"] = {key: display_exit_plan(plan) for key, plan in clean["point_exit_plans"].items()}
+    risk = clean.get("macd_zero_axis_operational_state")
+    if isinstance(risk, dict):
+        clean["macd_zero_axis_operational_state"] = {
+            key: value for key, value in risk.items()
+            if key not in ("rule_id", "rule_source_ref", "higher_skill_divergence_path_independent")
+        }
+    return clean
+
+
 def with_point_exit_plans(snapshot, *, native_source_valid=None):
-    """Enrich a live or verified saved snapshot without mutating frozen evidence."""
-    return {**snapshot, "point_exit_version": EXIT_PRICE_VERSION,
-            "point_exit_sources": EXIT_PRICE_SOURCES,
-            "point_exit_plans": build_point_exit_plans(snapshot, native_source_valid=native_source_valid)}
+    """用已核验的结构计算退出参考价，在副本中展示结果。"""
+    result = {**snapshot, "point_exit_version": EXIT_PRICE_VERSION,
+              "point_exit_plans": build_point_exit_plans(snapshot, native_source_valid=native_source_valid)}
+    if "point_exit_sources" in snapshot or "macd_zero_axis_operational_state" in snapshot:
+        return display_frozen_structure(result)
+    return result

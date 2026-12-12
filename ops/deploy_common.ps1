@@ -116,3 +116,131 @@ function Get-ApplicationSourceRevision {
     }
     return ('{0}.tree.{1}' -f $head, $digest.Substring(0, 24))
 }
+
+# 保留既有的计划任务身份和进程生命周期设置。
+function Get-NoConsoleLauncher {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][string]$ProjectRoot)
+    $source = Join-Path $PSScriptRoot 'no_console_launcher.cs'
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([IO.File]::ReadAllBytes($source)) }
+    finally { $sha.Dispose() }
+    $version = ([BitConverter]::ToString($digest)).Replace('-', '').Substring(0, 20).ToLowerInvariant()
+    # 将计划任务所需的程序保存在常规缓存清理范围之外。
+    $directory = Join-Path $ProjectRoot 'ops\.runtime\no_console_launcher'
+    [IO.Directory]::CreateDirectory($directory) | Out-Null
+    $target = Join-Path $directory ('no-console-{0}.exe' -f $version)
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+        $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        if (-not (Test-Path -LiteralPath $compiler)) {
+            $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+        }
+        if (-not (Test-Path -LiteralPath $compiler)) { throw 'Windows .NET Framework C# compiler is unavailable' }
+        $temporary = Join-Path $directory ('build-{0}.exe' -f [guid]::NewGuid().ToString('N'))
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $compiler
+        $info.Arguments = '/nologo /target:winexe /optimize+ /out:"{0}" "{1}"' -f $temporary, $source
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $build = [Diagnostics.Process]::Start($info)
+        try {
+            $output = $build.StandardOutput.ReadToEnd()
+            $errors = $build.StandardError.ReadToEnd()
+            $build.WaitForExit()
+            if ($build.ExitCode -ne 0) { throw ('No-console launcher compilation failed: {0} {1}' -f $output, $errors) }
+            try { [IO.File]::Move($temporary, $target) }
+            catch { if (-not (Test-Path -LiteralPath $target)) { throw } }
+        } finally {
+            $build.Dispose()
+            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+        }
+    }
+    return [IO.Path]::GetFullPath($target)
+}
+
+function Resolve-NoConsoleExecutable {
+    param([Parameter(Mandatory=$true)][string]$FilePath)
+    if ([IO.Path]::IsPathRooted($FilePath)) { return $FilePath }
+    return (Get-Command -Name $FilePath -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+}
+
+function New-NoConsoleTaskAction {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$ProjectRoot,
+        [Parameter(Mandatory=$true)][string]$FilePath,
+        [Parameter(Mandatory=$true)][string]$Argument,
+        [Parameter(Mandatory=$true)][string]$Label,
+        [switch]$OwnProcessTree,
+        [string]$WorkingDirectory = $ProjectRoot
+    )
+    $launcher = Get-NoConsoleLauncher -ProjectRoot $ProjectRoot
+    $executable = Resolve-NoConsoleExecutable -FilePath $FilePath
+    $safeLabel = $Label -replace '[^a-zA-Z0-9_.-]', '_'
+    $prefix = Join-Path $ProjectRoot ('ops\logs\no_console\{0}' -f $safeLabel)
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $prefix)) | Out-Null
+    $mode = if ($OwnProcessTree) { '--tree ' } else { '' }
+    New-ScheduledTaskAction -Execute $launcher `
+        -Argument ('{0}"{1}" "{2}" {3}' -f $mode, $prefix, $executable, $Argument) `
+        -WorkingDirectory $WorkingDirectory
+}
+
+function Start-NoConsoleProcess {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$ProjectRoot,
+        [Parameter(Mandatory=$true)][string]$FilePath,
+        [Parameter(Mandatory=$true)][string[]]$ArgumentList,
+        [Parameter(Mandatory=$true)][string]$RedirectStandardOutput,
+        [Parameter(Mandatory=$true)][string]$RedirectStandardError,
+        [string]$WorkingDirectory = $ProjectRoot
+    )
+    if (-not ('Chanlun.Operations.NoConsoleLauncher' -as [type])) {
+        [void][Reflection.Assembly]::LoadFrom((Get-NoConsoleLauncher -ProjectRoot $ProjectRoot))
+    }
+    $executable = Resolve-NoConsoleExecutable -FilePath $FilePath
+    return [Chanlun.Operations.NoConsoleLauncher]::Start($executable,
+        ($ArgumentList -join ' '), $WorkingDirectory, $RedirectStandardOutput, $RedirectStandardError)
+}
+
+# 使用 Windows 任务计划程序独立执行部署，部署进程不依附启动它的终端。
+function Invoke-IndependentDeployment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$ScriptPath,
+        [Parameter(Mandatory=$true)][string]$ProjectRoot,
+        [Parameter(Mandatory=$true)][string[]]$WorkerArguments,
+        [Parameter(Mandatory=$true)][int]$TimeoutSeconds
+    )
+    $taskName = 'ChanlunProDeployment-' + [guid]::NewGuid().ToString('N')
+    $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $taskAction = New-NoConsoleTaskAction -ProjectRoot $ProjectRoot -Label $taskName -FilePath 'powershell.exe' `
+        -Argument ($WorkerArguments -join ' ') -WorkingDirectory $ProjectRoot
+    $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit (New-TimeSpan -Seconds ($TimeoutSeconds + 300)) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Principal $principal -Settings $settings `
+        -Description ('Independent chanlun deployment: ' + $ScriptPath) -Force | Out-Null
+    $requestedAt = Get-Date
+    try {
+        Start-ScheduledTask -TaskName $taskName
+        $deadline = $requestedAt.AddSeconds($TimeoutSeconds + 300)
+        while ((Get-Date) -lt $deadline) {
+            $task = Get-ScheduledTask -TaskName $taskName
+            $info = Get-ScheduledTaskInfo -TaskName $taskName
+            if ($info.LastRunTime -ge $requestedAt.AddSeconds(-1) -and [string]$task.State -eq 'Ready') {
+                return [int]$info.LastTaskResult
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        throw ('Independent deployment is still running; inspect ops/logs. Task: ' + $taskName)
+    } finally {
+        # 已确认任务完成后才移除。不得停止仍在执行的部署，也不得把长期运行的子服务纳入调用方的作业。
+        $remaining = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($remaining -and [string]$remaining.State -ne 'Running') {
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    }
+}

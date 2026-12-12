@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ProjectRoot,
     [ValidateRange(1, 65535)]
@@ -28,7 +28,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'no_console.ps1')
+. (Join-Path $PSScriptRoot 'deploy_common.ps1')
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
     $ProjectRoot = Split-Path -Parent $PSScriptRoot
 }
@@ -158,11 +158,8 @@ function Get-JsonHttpResponse {
         [Parameter(Mandatory = $true)][int]$TimeoutSeconds
     )
 
-    # Windows PowerShell's Invoke-RestMethod throws before returning the JSON
-    # body for HTTP 503.  /readyz deliberately uses 503 for structured
-    # readiness states (metadata warm-up or missing quotes); discarding
-    # that body turns every normal warm-up into an indistinguishable transport
-    # failure and creates a destructive restart loop.
+    # Windows PowerShell 的 Invoke-RestMethod 遇到 HTTP 503 会先抛异常。
+    # /readyz 在元数据预热或行情未就绪时也用 503 返回详细状态。应读取响应正文，以免把正常预热误判为网络故障并反复重启。
     $request = [Net.HttpWebRequest]::Create($Uri)
     $request.Method = 'GET'
     $request.Timeout = $TimeoutSeconds * 1000
@@ -214,11 +211,23 @@ function Test-WebHealth {
             return [pscustomobject]@{Healthy=$false; FailureClass='readiness_failed'; RecoveryRecommended=$true; Detail=('{0}: {1}' -f $market, $_.Exception.Message); AppPid=$null}
         }
         $ready = $health.status -eq 'ready'
-        # Provider degradation must be visible without repeatedly restarting Web.
+        # 行情源可用性下降应体现在诊断中，避免因此反复重启 Web。
         $runtimeFailed = $health.components.runtime.required -eq $true -and $health.components.runtime.ready -ne $true
         $monitorFailed = $health.components.monitor.required -eq $true -and $health.components.monitor.recovery_recommended -eq $true
         $recoveryNeeded = $runtimeFailed -or $monitorFailed
         $details += ('{0}: pid={1}; revision={2}; reasons={3}' -f $market, $health.pid, $health.revision, ($health.reasons -join ','))
+        # 限定目录只接纳配置的 A 股标的。附带探测的市场可以明确延后目录预热，
+        # 但主探针、运行时、监听或其他就绪失败仍按原条件处理。
+        $symbols = $health.components.symbols
+        if ($health.status -eq 'not_ready' -and -not $recoveryNeeded -and -not $EnableFullSymbolCatalog -and
+            $market -ne $ReadinessMarket -and $market -ne 'a' -and
+            $symbols.catalog_mode -eq 'BOUNDED_VALIDATION_CATALOG' -and
+            $symbols.full_catalog_authorized -eq $false -and $symbols.admitted_count -eq 0 -and
+            $symbols.status -eq 'bounded_deferred' -and
+            @($health.reasons).Count -eq 1 -and $health.reasons[0] -eq 'symbols_not_ready') {
+            $details[-1] += ' (bounded_deferred)'
+            continue
+        }
         if (-not $ready) {
             return [pscustomobject]@{Healthy=$false; FailureClass=$(if ($recoveryNeeded) {'readiness_failed'} else {'operational_degraded'}); RecoveryRecommended=$recoveryNeeded; Detail=($details -join '; '); AppPid=$health.pid}
         }
@@ -228,8 +237,7 @@ function Test-WebHealth {
 
 function Invoke-WebRecovery {
     Write-WatchdogLog ('recovery requested after health failure: {0}' -f $healthUri)
-    # Use file handles, not capture pipes, so a long-running Web descendant
-    # cannot hold recovery open after the direct restart process exits.
+    # 使用文件句柄接收输出，使长期运行的 Web 子服务不会通过捕获管道阻塞恢复流程。
     $arguments = @(
         '-NoProfile',
         '-ExecutionPolicy',
@@ -275,7 +283,7 @@ try {
         [IO.FileShare]::None
     )
 } catch {
-    # The file handle provides cross-session exclusion for this project watcher.
+    # 使用文件句柄保证同一项目的守护程序跨会话互斥。
     exit 0
 }
 if ($null -eq $lockStream) {
@@ -302,8 +310,7 @@ try {
             -not [string]::IsNullOrWhiteSpace([string]$lastObservedAppPid) -and
             $observedAppPid -ne [string]$lastObservedAppPid
         ) {
-            # A replacement process must receive its own complete startup budget;
-            # failures accumulated by the prior PID cannot be inherited.
+            # 每个新进程均获得完整的启动宽限期，不继承旧 PID 累积的失败次数。
             Write-WatchdogLog (
                 'application PID changed {0} -> {1}; reset failure budget' -f `
                     $lastObservedAppPid, $observedAppPid

@@ -1,19 +1,9 @@
-# Copyright 2009-2015 MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2009-2015 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for working with MongoDB ObjectIds.
-"""
+"""MongoDB 和 ObjectIds 工具。"""
 
 import binascii
 import calendar
@@ -39,12 +29,12 @@ def _raise_invalid_id(oid: str) -> NoReturn:
 
 
 def _random_bytes() -> bytes:
-    """Get the 5-byte random field of an ObjectId."""
+    """获取 5-字节随机字段的 ObjectId。"""
     return os.urandom(5)
 
 
 class ObjectId(object):
-    """A MongoDB ObjectId."""
+    """MongoDB 文档的对象标识符。"""
 
     _pid = os.getpid()
 
@@ -58,42 +48,37 @@ class ObjectId(object):
     _type_marker = 7
 
     def __init__(self, oid: Optional[Union[str, "ObjectId", bytes]] = None) -> None:
-        """Initialize a new ObjectId.
+        """初始化一个新的 ObjectId。
 
-        An ObjectId is a 12-byte unique identifier consisting of:
+        一个 ObjectId 是一个 12 字节的唯一标识符，由：
 
-          - a 4-byte value representing the seconds since the Unix epoch,
-          - a 5-byte random value,
-          - a 3-byte counter, starting with a random value.
+          - 一个 4字节的值，表示自Unix纪元以来的秒数。
+          - 一个 5 字节的随机值，
+          - 一个 3字节的计数器，初始值为随机值。
 
-        By default, ``ObjectId()`` creates a new unique identifier. The
-        optional parameter `oid` can be an :class:`ObjectId`, or any 12
-        :class:`bytes`.
+        默认情况下，``ObjectId()``会创建一个新的唯一标识符。可选参数`oid`可以是一个:class:`ObjectId`，
+        或者任何12或:class:`bytes`。
 
-        For example, the 12 bytes b'foo-bar-quux' do not follow the ObjectId
-        specification but they are acceptable input::
+        例如，12字节 b'foo-bar-quux' 不符合 ObjectId 规范，但它们是可接受的输入::
 
           >>> ObjectId(b'foo-bar-quux')
           ObjectId('666f6f2d6261722d71757578')
 
-        `oid` can also be a :class:`str` of 24 hex digits::
+        `oid` 也可以是 :class:`str` 的 24 位十六进制数字::
 
           >>> ObjectId('0123456789ab0123456789ab')
           ObjectId('0123456789ab0123456789ab')
 
-        Raises :class:`~bson.errors.InvalidId` if `oid` is not 12 bytes nor
-        24 hex digits, or :class:`TypeError` if `oid` is not an accepted type.
+        引发 :class:`~bson.errors.InvalidId` 若 `oid` 不是 12 字节或 24 十六进制数字，
+        或 :class:`TypeError` 若 `oid` 不是接受的类型。
 
         :Parameters:
-          - `oid` (optional): a valid ObjectId.
+          - `oid` (可选): 一个有效的 ObjectId。
 
-        .. seealso:: The MongoDB documentation on  `ObjectIds <http://dochub.mongodb.org/core/objectids>`_.
+        .. seealso:: MongoDB 的 `ObjectIds <http://dochub.mongodb.org/core/objectids>`_ 文档。
 
         .. versionchanged:: 3.8
-           :class:`~bson.objectid.ObjectId` now implements the `ObjectID
-           specification version 0.2
-           <https://github.com/mongodb/specifications/blob/master/source/
-           objectid.rst>`_.
+           :class:`~bson.objectid.ObjectId`现在已经实现了`ObjectID specification version 0.2 <https://github.com/mongodb/specifications/blob/master/source/ objectid.rst>`的功能。
         """
         if oid is None:
             self.__generate()
@@ -104,31 +89,26 @@ class ObjectId(object):
 
     @classmethod
     def from_datetime(cls: Type["ObjectId"], generation_time: datetime.datetime) -> "ObjectId":
-        """Create a dummy ObjectId instance with a specific generation time.
+        """创建一个具有特定生成时间的 dummy ObjectId 实例。
 
-        This method is useful for doing range queries on a field
-        containing :class:`ObjectId` instances.
+        此方法有助于对字段进行范围查询。
+        包含 :class:`ObjectId` 实例。
 
         .. warning::
-           It is not safe to insert a document containing an ObjectId
-           generated using this method. This method deliberately
-           eliminates the uniqueness guarantee that ObjectIds
-           generally provide. ObjectIds generated with this method
-           should be used exclusively in queries.
+           生成的ObjectId不安全，不应插入包含其的文档。此方法有意取消ObjectIds通常提供的唯一性保证。
+           用此方法生成的ObjectIds应仅用于查询。
 
-        `generation_time` will be converted to UTC. Naive datetime
-        instances will be treated as though they already contain UTC.
+        `generation_time` 将被转换为 UTC。 naive datetime 实例将被视为已包含 UTC。
 
-        An example using this helper to get documents where ``"_id"``
-        was generated before January 1, 2010 would be:
+        使用这个辅助函数来获取在1年1月之前生成了``"_id"``的文档的一个例子，而2010则对应于以下情况：
 
         >>> gen_time = datetime.datetime(2010, 1, 1)
         >>> dummy_id = ObjectId.from_datetime(gen_time)
         >>> result = collection.find({"_id": {"$lt": dummy_id}})
 
         :Parameters:
-          - `generation_time`: :class:`~datetime.datetime` to be used
-            as the generation time for the resulting ObjectId.
+          - `generation_time`: :class:`~datetime.datetime` 用于编码解码
+            作为生成 ObjectId 的时间。
         """
         offset = generation_time.utcoffset()
         if offset is not None:
@@ -139,10 +119,10 @@ class ObjectId(object):
 
     @classmethod
     def is_valid(cls: Type["ObjectId"], oid: Any) -> bool:
-        """Checks if a `oid` string is valid or not.
+        """检查 `oid` 字符串是否有效。
 
         :Parameters:
-          - `oid`: the object id to validate
+          - `oid`: 需要验证的对象ID
 
         .. versionadded:: 2.3
         """
@@ -157,7 +137,7 @@ class ObjectId(object):
 
     @classmethod
     def _random(cls) -> bytes:
-        """Generate a 5-byte random number once per process."""
+        """生成每个进程一次的 5 字节随机数。"""
         pid = os.getpid()
         if pid != cls._pid:
             cls._pid = pid
@@ -165,15 +145,15 @@ class ObjectId(object):
         return cls.__random
 
     def __generate(self) -> None:
-        """Generate a new value for this ObjectId."""
+        """生成一个新的 ObjectId 值。"""
 
-        # 4 bytes current time
+        # 4 当前时间的字节表示
         oid = struct.pack(">I", int(time.time()))
 
-        # 5 bytes random
+        # 5 字节随机
         oid += ObjectId._random()
 
-        # 3 bytes inc
+        # 3 字节增量
         with ObjectId._inc_lock:
             oid += struct.pack(">I", ObjectId._inc)[1:4]
             ObjectId._inc = (ObjectId._inc + 1) % (_MAX_COUNTER_VALUE + 1)
@@ -181,15 +161,13 @@ class ObjectId(object):
         self.__id = oid
 
     def __validate(self, oid: Any) -> None:
-        """Validate and use the given id for this ObjectId.
+        """验证并使用给定的 id 用于此 ObjectId。
 
-        Raises TypeError if id is not an instance of
-        (:class:`basestring` (:class:`str` or :class:`bytes`
-        in python 3), ObjectId) and InvalidId if it is not a
-        valid ObjectId.
+        若 id 既非 ObjectId 也非允许的字符串类型（Python 3 中为 :class:`str` 或 :class:`bytes`），
+        则抛出 TypeError。内容不是有效 ObjectId 时抛出 InvalidId。
 
         :Parameters:
-          - `oid`: a valid ObjectId
+          - `oid`: 有效 ObjectId
         """
         if isinstance(oid, ObjectId):
             self.__id = oid.binary
@@ -208,38 +186,33 @@ class ObjectId(object):
 
     @property
     def binary(self) -> bytes:
-        """12-byte binary representation of this ObjectId."""
+        """12-这个ObjectId的字节二进制表示。"""
         return self.__id
 
     @property
     def generation_time(self) -> datetime.datetime:
-        """A :class:`datetime.datetime` instance representing the time of
-        generation for this :class:`ObjectId`.
+        """一个表示此 :class:`ObjectId` 生成时间的 :class:`datetime.datetime` 实例。
 
-        The :class:`datetime.datetime` is timezone aware, and
-        represents the generation time in UTC. It is precise to the
-        second.
+        :class:`datetime.datetime` 是时区感知的，表示生成时间，采用 UTC 标准，精确到秒。
         """
         timestamp = struct.unpack(">I", self.__id[0:4])[0]
         return datetime.datetime.fromtimestamp(timestamp, utc)
 
     def __getstate__(self) -> bytes:
-        """return value of object for pickling.
-        needed explicitly because __slots__() defined.
+        """返回用于序列化的对象值。
+        由于定义了 __slots__，此处需要显式实现。
         """
         return self.__id
 
     def __setstate__(self, value: Any) -> None:
-        """explicit state set from pickling"""
-        # Provide backwards compatability with OIDs
-        # pickled with pymongo-1.9 or older.
+        """显式状态从序列化设置"""
+        # 兼容 pymongo-1.9 及更早版本用 pickle 保存的对象标识。
         if isinstance(value, dict):
             oid = value["_ObjectId__id"]
         else:
             oid = value
-        # ObjectIds pickled in python 2.x used `str` for __id.
-        # In python 3.x this has to be converted to `bytes`
-        # by encoding latin-1.
+        # ObjectIds 在 Python 中被序列化 2.x 用于 `str` 的 __id.
+        # Python 中 3.x 需要通过 latin-1 编码转换为 `bytes`。
         if isinstance(oid, str):
             self.__id = oid.encode("latin-1")
         else:
@@ -282,5 +255,5 @@ class ObjectId(object):
         return NotImplemented
 
     def __hash__(self) -> int:
-        """Get a hash value for this :class:`ObjectId`."""
+        """获取此 :class:`ObjectId` 的哈希值。"""
         return hash(self.__id)

@@ -1,4 +1,4 @@
-"""Opportunistic merging of unclaimed ordinary point notices, without waiting."""
+"""合并尚未领取的普通点位提醒，已有消息无需为凑批而等待。"""
 import json
 
 from .notification_text import event_priority
@@ -21,10 +21,9 @@ def bucket(event):
 
 
 def append_pending(db, event, stamp, render):
-    """Caller owns a write transaction covering payload and event markers.
+    """调用者负责写入覆盖数据和事件标记的事务。
 
-    The first receipt id, creation time and due time never move. Once claimed,
-    retried, full, or older than 250ms, a receipt is permanently closed to joins.
+    第一个回执ID、创建时间和截止时间永远不会改变。一旦被声明、重试、填满或早于250ms，回执将永久关闭新加入。
     """
     identity = bucket(event)
     if identity is None:

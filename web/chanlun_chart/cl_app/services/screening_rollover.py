@@ -1,4 +1,4 @@
-"""A display-only rolling list; never an input to screening or notifications."""
+"""提供滚动展示名单，选股与通知各自使用核验后的输入。"""
 from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
@@ -13,6 +13,24 @@ import zlib
 SCHEMA = 'screening-workbench-display-v1'
 FILENAME = 'workbench_display.json.gz'
 RUN_ID = re.compile(r'[a-f0-9]{32}')
+
+
+def _point_policy_rows(rows):
+    """优先保留本批记录。同一拐点上的不同类型或不同周期各有独立的点位身份。"""
+    kept, seen = [], set()
+    for row in sorted(rows, key=lambda item: bool(item.get('refresh_state'))):
+        point = row.get('point') or {}
+        kind = point.get('point_type', '')
+        if row.get('refresh_state') and (
+                kind.startswith('2') and (not point.get('parent_point_id') or point.get('secondary_kind') == 'turn_retest')
+                or point.get('third_kind') == 'reversal_first_return'):
+            continue
+        point_id = point.get('point_id') or point.get('render_id')
+        key = (*_period(row), kind, point_id) if point_id else row['id']
+        if key not in seen:
+            seen.add(key)
+            kept.append(row)
+    return kept
 
 
 def _read(path):
@@ -57,8 +75,7 @@ def _in_scope(row, settings, universe):
     if scope == 'symbols':
         return symbol in {(r.get('market', 'a'), r['code']) for r in settings.get('symbols', [])}
     if scope == 'watchlist':
-        # A group name is not proof that a previous result is still a member.
-        # Wait for this run's committed universe before retaining its old rows.
+        # 自选组成员可变，取得本轮标的清单后才能保留旧记录。
         return False
     return scope != 'all_a' or symbol[0] == 'a'
 
@@ -78,7 +95,7 @@ class RollingDisplay:
             return self.baseline_checked != source or self.pending_baseline is not None
 
     def _bootstrap(self, result, project):
-        """Read saved, previously verified output as labelled history only."""
+        """读取之前通过证据核验的批次作为带来源标签的参考。"""
         candidates = []
         for directory in self.root.iterdir() if self.root.exists() else ():
             if not RUN_ID.fullmatch(directory.name) or not directory.is_dir() or directory.name == result.get('run_id'):
@@ -133,7 +150,10 @@ class RollingDisplay:
                     self.snapshot = saved
                 self.loaded = True
             through = result.get('results_through', result.get('completed', 0)) or 0
-            stale_version=(result.get('source_current') is False
+            # 已通过冻结证据核验的完成批次可按当时的截止时刻展示，批次归属与运行版本分开判断。
+            frozen_batch = (result.get('status') == 'completed' and result.get('frozen_native_review') is True
+                            and result.get('runtime_current') is not False and not result.get('restart_required'))
+            stale_version=(result.get('source_current') is False and not frozen_batch
                            and (result.get('status')!='completed'
                                 or bool(result.get('source_revision') or result.get('frozen_native_review'))))
             finished = result.get('status') == 'completed' and not result.get('results_loading') and not stale_version
@@ -159,9 +179,7 @@ class RollingDisplay:
             universe = {(r.get('market', 'a'), r['code']) for r in universe} if isinstance(universe, list) else None
             replaced = {tuple(p) for p in result.get('_workbench_verified', [])} | {_period(row) for row in rows}
             if stale_version:
-                # Historical review may recover only formal structures. It is
-                # not a new-version negative proof for the old previews, even
-                # when a recovered formal point shares their symbol/period.
+                # 历史回溯可能仅恢复正式结构。它不是对旧预览的新版本否定证明，即使恢复的正式点共享其符号/周期。
                 replaced=set()
                 rows=[{**row,'refresh_state':'limited','result_source':row.get('result_source') or source,
                        'detail_loaded':True,'evidence_chart_available':False} for row in rows]
@@ -185,14 +203,14 @@ class RollingDisplay:
             previous = []
             for old_source, old_rows in groups.items():
                 previous.extend(live_filter(old_rows, old_source, result.get('current_source_revision'))[0])
-            merged = [*rows, *previous]
+            merged = _point_policy_rows([*rows, *previous])
             merged.sort(key=lambda row: (bool(row.get('refresh_state')),
                 -(row.get('selection_available_at') or row['point'].get('available_at') or 0), row['code'], row['frequency']))
             snapshot = {'schema': SCHEMA, 'run_id': source, 'through': through, 'rows': merged,
                         'baseline_run_id': saved.get('baseline_run_id') if saved.get('run_id') == source else saved.get('run_id'),
                         'baseline_started_at': saved.get('baseline_started_at', 0) if saved.get('run_id') == source else saved.get('started_at', 0),
                         'started_at': result.get('started_at', saved.get('started_at', 0) if saved.get('run_id') == source else 0)}
-            # Slow requests may finish after a newer batch/prefix was published.
+            # 慢请求可能在较新的批次/前缀发布后才完成。
             latest = _read(self.root / 'latest.json') or {}
             if (latest.get('run_id') == source and not (saved.get('run_id') == source and saved.get('through', 0) > through)
                     and (snapshot != self.snapshot or self.dirty)):
@@ -202,8 +220,7 @@ class RollingDisplay:
                 temporary = path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
                 try:
                     packed = gzip.compress(json.dumps(snapshot, ensure_ascii=False).encode('utf-8'), compresslevel=1)
-                    # Keep the verified display with its run as well as the
-                    # latest pointer, including interrupted partial batches.
+                    # 保持已验证的显示及其运行，包括中断的 partial batches。
                     run_folder = self.root/source
                     if run_folder.is_dir() and run_folder.resolve().parent == self.root.resolve() and not run_folder.is_symlink():
                         run_file = run_folder/FILENAME
@@ -212,18 +229,22 @@ class RollingDisplay:
                             run_tmp.write_bytes(packed)
                             os.replace(run_tmp, run_file)
                         except OSError:
-                            pass  # The global display cache can still succeed.
+                            pass  # 全局显示缓存仍可能成功。
                         finally:
-                            try: run_tmp.unlink(missing_ok=True)
-                            except OSError: pass
+                            try:
+                                run_tmp.unlink(missing_ok=True)
+                            except OSError:
+                                pass
                     temporary.write_bytes(packed)
                     os.replace(temporary, path)
                     self.dirty = False
                 except OSError:
-                    pass  # A display cache failure cannot discard current results.
+                    pass  # 显示缓存出现故障，无法丢弃当前的结果。
                 finally:
-                    try: temporary.unlink(missing_ok=True)
-                    except OSError: pass
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             return deepcopy(merged), len(previous)
 
 

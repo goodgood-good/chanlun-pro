@@ -1,4 +1,4 @@
-/* Frozen notification view; all candles and structures use the normal renderer. */
+/* 冻结通知视图；所有K线和结构使用正常渲染器。 */
 (function () {
     const data = window.__notificationChart;
     if(data.interactive){
@@ -14,15 +14,15 @@
     const cm = window.notificationChartManager = new ChartManager('notification');
     cm.readOnlySnapshot = data.interactive === true;
     cm.datafeedUrl = data.datafeed_url;
-    // Background candles/indicators have their own provenance. This isolated
-    // export must not draw or validate them as a frozen signal structure.
+    // 背景K线/指标有其自身的来源。此独立导出必须不绘制或验证它们作为冻结的信号结构。
     if (data.background_data_only) cm.draw_chanlun = function () {};
-    // Fit the requested history into the native exported canvas on every period.
+    // 每周期都将请求的历史数据适配到原生导出的画布上。
     cm.exportMinBarSpacing = 0.01;
-    cm.getCustomIndicators = function (PineJS) {
-        const study = window.ChartColors.customDefaults(TvIdxMACDBackend.idx(PineJS));
-        study.metainfo.shortDescription = 'MACD_HTF · ' + ({'1m':'5m','5m':'30m','30m':'日线'}[data.frequency] || data.frequency);
-        return Promise.resolve([study]);
+    cm.getCustomIndicators = async function (PineJS) {
+        const studies = await window.ChartColors.loadCustomStudies(PineJS, !data.interactive);
+        const study = studies.find(item => item.name === 'MACD_HTF');
+        if (study) study.metainfo.shortDescription = 'MACD_HTF · ' + ({'1m':'5m','5m':'30m','30m':'日线'}[data.frequency] || data.frequency);
+        return studies;
     };
     cm.init();
     function complete() {
@@ -51,8 +51,7 @@
         const beforeCorrectionFrom = visible?.from;
         const coversHistory = () => visible && visible.from <= requested.from && visible.to >= requested.to;
         let corrections = 0;
-        // Pane heights, price-axis labels and font metrics settle after the
-        // first range request. Reapply it using the final canvas dimensions.
+        // 面板高度、价格轴标签以及字体参数在首次请求范围设置后就已经确定。请使用最终的画布尺寸来重新应用这些参数。
         while (!coversHistory() && corrections < 2) {
             await cm.chart.setVisibleRange(requested, {percentRightMargin: 8});
             await painted();
@@ -110,7 +109,7 @@
             text: data.title + '\n' + data.caption + (data.invalidation_reason ? '\n失效原因：'+data.invalidation_reason : ''),
             overrides: {color: '#334155', fontsize: 14, backgroundColor: '#ffffff', fillBackground: true}});
         await document.fonts.ready;
-        // Two animation frames let the native canvas finish its last paint.
+        // 两个动画帧让原生画布完成最后一次绘制。
         await painted();
         await waitForReady();
         await settleHistoryRange();

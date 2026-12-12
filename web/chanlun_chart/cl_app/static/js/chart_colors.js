@@ -3,6 +3,15 @@
     const palette = Object.freeze({up:'#ef5350', upSoft:'#ffcdd2', downSoft:'#b2dfdb', down:'#26a69a',
         dif:'#2962FF', dea:'#FF6D00', neutral:'#64748B'});
     const histogram = [palette.up, palette.upSoft, palette.downSoft, palette.down];
+    // 使用未压暗的均线配色，MA120 为青色，MA250 为红色。
+    const maColors = Object.freeze({
+        5:'#FF8D1E', 10:'#0CAEE6', 20:'#E970DC', 60:'#22C57E', 120:'#13FFFF', 250:'#FF6060',
+    });
+    const legacyMaColors = {
+        5:['#FFA500','#BD701F'], 10:['#00BFFF','#2986B7'],
+        20:['#FF00FF','#B563AB'], 60:['#00FF00','#2F9064'],
+        120:['#00FFFF','#CE6060','#228D96'], 250:['#FF0000','#228D96','#CE6060'],
+    };
     const seriesOverrides = {};
     for (const style of ['candleStyle','hollowCandleStyle','haStyle','volCandlesStyle']) {
         for (const part of ['', 'border', 'wick']) {
@@ -37,6 +46,62 @@
         }
         return study;
     }
+    const indicatorFiles = {
+        TvIdxMACDBackend: 'macd_backend',
+        TvIdxAMA: 'ama',
+        TvIdxATR: 'atr',
+        TvIdxCDBB: 'cdbb',
+        TvIdxCMCM: 'cmcm',
+        TvIdxFCX: 'fcx',
+        TvIdxHDLY: 'hdly',
+        TvIdxHeima: 'heima',
+        TvIdxHLBLW: 'hlblw',
+        TvIdxHLFTX: 'hlftx',
+        TvIdxKDJ: 'kdj',
+        TvIdxLTQS: 'ltqs',
+        TvIdxMA: 'ma',
+        TvIdxMACDBL: 'macdbl',
+        TvIdxVegasMA: 'vegasma',
+        TvIdxVOL: 'vol',
+    };
+    const registryUrl = root.document?.currentScript?.src;
+    const pendingStudies = new Map();
+
+    function customStudies(PineJS, names = Object.keys(indicatorFiles)) {
+        return names.filter(name => typeof root[name]?.idx === 'function')
+            .map(name => customDefaults(root[name].idx(PineJS)));
+    }
+
+    function requestStudy(name, retry) {
+        // 与当前页面的图表脚本共用静态目录和版本号，兼容反向代理的路径前缀。
+        const base = new URL(registryUrl || '/static/js/chart_colors.js', root.location.href);
+        const url = new URL('tv_indicators/chart_idx_' + indicatorFiles[name] + '.js', base);
+        url.search = base.search;
+        if (retry) url.searchParams.set('retry', '1');
+        return new Promise((resolve, reject) => {
+            const script = root.document.createElement('script');
+            script.src = url.href;
+            const fail = () => { script.remove(); reject(new Error('指标脚本加载失败 '+name)); };
+            script.onload = () => typeof root[name]?.idx === 'function' ? resolve() : fail();
+            script.onerror = fail;
+            root.document.head.appendChild(script);
+        });
+    }
+
+    async function loadCustomStudies(PineJS, backendOnly = false) {
+        const names = backendOnly ? ['TvIdxMACDBackend'] : Object.keys(indicatorFiles);
+        await Promise.all(names.map(name => {
+            if (typeof root[name]?.idx === 'function') return;
+            if (!pendingStudies.has(name)) {
+                const ready = requestStudy(name, false).catch(() => requestStudy(name, true))
+                    .catch(error => root.console?.warn('[图表指标]', error))
+                    .finally(() => pendingStudies.delete(name));
+                pendingStudies.set(name, ready);
+            }
+            return pendingStudies.get(name);
+        }));
+        return customStudies(PineJS, names);
+    }
     function colorKey(value) {
         const text=String(value).trim().toLowerCase();
         const rgb=text.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(1(?:\.0+)?))?\s*\)$/);
@@ -45,6 +110,14 @@
         return text;
     }
     const same = (left,right) => colorKey(left)===colorKey(right);
+    function legacyMaPeriods(styles) {
+        return Object.keys(legacyMaColors).filter(period =>
+            legacyMaColors[period].some(color => same(styles?.['plot_ma'+period]?.color, color)));
+    }
+    function maColorOverrides(values) {
+        const periods = legacyMaPeriods(values?.styles);
+        return periods.length ? Object.fromEntries(periods.map(p => ['MA'+p+'.color', maColors[p]])) : null;
+    }
     const legacyMacdPalettes = [
         ['#26a69a','#b2dfdb','#ffcdd2','#ff5252'],
         ['#26a69a','#b2dfdb','#ffcdd2','#ef5350'],
@@ -65,8 +138,7 @@
     }
     function migratePalette(colors, oldSets, desired) {
         if(!colors)return;
-        // Only recognized complete default palettes are migrated. Arbitrary
-        // saved user colors and every non-color field are retained.
+        // 仅迁移被识别的完整默认调色板。任意保存的用户颜色和每个非颜色字段均保留。
         if(matchesPalette(colors,oldSets)) {
             desired.forEach((color,i)=>{colors[i].color=color;});
         }
@@ -86,6 +158,11 @@
         if(source.metaInfo?.defaults)normalizeStudyState(source.metaInfo.defaults,id);
     }
     function normalizeStudyState(state,id) {
+        if (id.startsWith('CustomIndicatorsMA@')) {
+            for (const period of legacyMaPeriods(state.styles)) {
+                state.styles['plot_ma'+period].color = maColors[period];
+            }
+        }
         if(id.startsWith('Moving Average Convergence/Divergence@')) {
             migratePalette(state.palettes?.palette_0?.colors,
                 legacyMacdPalettes,histogram);
@@ -112,8 +189,8 @@
             return JSON.stringify(value);
         } catch (_) { return content; }
     }
-    const api={palette, histogram:Object.freeze(histogram), seriesOverrides:Object.freeze(seriesOverrides),
-        studyOverrides:Object.freeze(studyOverrides), customDefaults, normalizeSavedSource, normalizeStudyTemplate, macdHistogramOverrides};
+    const api={palette, maColors, maColorOverrides, histogram:Object.freeze(histogram), seriesOverrides:Object.freeze(seriesOverrides),
+        studyOverrides:Object.freeze(studyOverrides), customDefaults, customStudies, loadCustomStudies, normalizeSavedSource, normalizeStudyTemplate, macdHistogramOverrides};
     root.ChartColors=Object.freeze(api);
     if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

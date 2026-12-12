@@ -35,7 +35,7 @@
   <script src="/static/datafeeds/udf/dist/bundle.js?asset={{ static_asset_token|default('viewer') }}"></script>
   <script src="/static/js/chart_structure_reconcile.js?asset={{ static_asset_token|default('viewer') }}"></script>
   <script src="/static/js/chart_colors.js?asset={{ static_asset_token|default('viewer') }}"></script>
-  <script src="/static/js/tv_indicators/chart_idx_macd_backend.js?asset={{ static_asset_token|default('viewer') }}"></script>
+  {% include 'chart_indicators.html' %}
   <script src="/static/js/charts.js?asset={{ static_asset_token|default('viewer') }}"></script>
   <script src="/static/js/chart_line_states.js?asset={{ static_asset_token|default('viewer') }}"></script>
   <script src="/static/js/notification_chart.js?asset={{ static_asset_token|default('viewer') }}"></script>

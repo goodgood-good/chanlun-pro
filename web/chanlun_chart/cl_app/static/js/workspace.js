@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  // Embedded charts and settings keep their full viewport without a second nav.
+  // 嵌入式的图表和设置可以在没有第二个导航栏的情况下保持完整的显示效果。
   document.documentElement.classList.toggle('cp-embedded', window.self !== window.top);
   function syncTheme() {
     try {
@@ -8,7 +8,7 @@
       if (theme === 'light' || theme === 'dark') {
         document.documentElement.classList.toggle('cl-theme-dark', theme === 'dark');
       }
-    } catch (_) { /* Storage is optional. */ }
+    } catch (_) { /* 存储功能是可选的。 */ }
   }
   syncTheme();
   window.addEventListener('storage', function (event) {

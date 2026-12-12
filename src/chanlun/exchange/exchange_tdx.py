@@ -17,7 +17,7 @@ from chanlun.persistence.db import db
 from chanlun.exchange.exchange import Exchange, Tick, convert_stock_kline_frequency
 from chanlun.exchange.quote_change import quote_change_rate, quote_price
 from chanlun.exchange.kline_precision import normalize_kline_precision
-from chanlun.exchange.stocks_bkgn import StocksBKGN
+from chanlun.exchange.trading_session import a_share_quote_session_open
 from chanlun.exchange.tdx_a_codes import tdx_codes_by_bj, tdx_codes_by_error
 from chanlun.persistence.file_db import FileCacheDB
 from chanlun.tools import tdx_best_ip as best_ip
@@ -39,7 +39,6 @@ class ExchangeTDX(Exchange):
             print(traceback.format_exc())
             print("通达信 沪深行情接口初始化失败，沪深行情不可用")
 
-        self.stock_bkgn = StocksBKGN()
         self.fdb = FileCacheDB()
         self.tz = pytz.timezone("Asia/Shanghai")
 
@@ -412,30 +411,15 @@ class ExchangeTDX(Exchange):
         return ticks
 
     def now_trading(self, market: str):
-        """
-        返回当前是否是交易时间
-        周一至周五，09:30-11:30 13:00-15:00
-        """
-        now_dt = datetime.datetime.now()
-        if now_dt.weekday() in [5, 6]:  # 周六日不交易
-            return False
-        hour = now_dt.hour
-        minute = now_dt.minute
-        if hour == 9 and minute >= 30:
-            return True
-        if hour in [10, 13, 14]:
-            return True
-        if hour == 11 and minute < 30:
-            return True
-        return False
+        return a_share_quote_session_open(datetime.datetime.now())
 
     @staticmethod
     def for_sz(code):
         """深市代码分类
-        Arguments:
-            code {[type]} -- [description]
-        Returns:
-            [type] -- [description]
+        参数
+            code {[type]} -- [描述]
+        返回值
+            [type] -- [描述]
         """
 
         if str(code)[:2] in ["00", "30", "02"]:
@@ -514,39 +498,6 @@ class ExchangeTDX(Exchange):
             return "bond_cn"
         else:
             return "undefined"
-
-    def stock_owner_plate(self, code: str):
-        """
-        使用已经保存好的板块概念信息
-        """
-
-        code_type = ""
-        if "SH." in code:
-            code_type = self.for_sh(code.split(".")[1])
-        elif "SZ." in code:
-            code_type = self.for_sz(code.split(".")[1])
-        if code_type != "stock_cn":
-            return {"HY": [], "GN": []}
-        bkgn = self.stock_bkgn.get_code_bkgn(code.split(".")[1])
-        hys = [{"code": n, "name": n} for n in bkgn["HY"]]
-        gns = [{"code": n, "name": n} for n in bkgn["GN"]]
-        return {"HY": hys, "GN": gns}
-
-    def plate_stocks(self, code: str):
-        """
-        使用已经保存好的板块概念信息
-        """
-        stock_codes = self.stock_bkgn.get_codes_by_gn(code)
-        stock_codes += self.stock_bkgn.get_codes_by_hy(code)
-
-        stock_codes = self.stock_bkgn.ths_to_tdx_codes(stock_codes)
-
-        stocks = []
-        for _c in stock_codes:
-            _stock = self.stock_info(_c)
-            if _stock:
-                stocks.append(_stock)
-        return stocks
 
     def xdxr(self, market: int, project_code: str, code: str):
         """

@@ -51,7 +51,7 @@ def _normalize_group_name(value):
 
 
 def _normalize_explicit_import_code(raw_code: str, market: str) -> str | None:
-    """Normalize one user-provided code without expanding a market catalog."""
+    """归一化用户提供的代码，不扩展市场目录。"""
 
     code = str(raw_code or "").strip()
     if not code:
@@ -80,7 +80,7 @@ def _normalize_explicit_import_code(raw_code: str, market: str) -> str | None:
 
 
 def _parse_bounded_import_rows(content: str, market: str):
-    """Read standard market/code/name CSV or legacy code/name, before I/O."""
+    """读取标准市场/代码/名称 CSV 或旧代码/名称，在I/O之前。"""
     parsed, issues, skipped = {}, [], 0
     reader = csv.reader(io.StringIO(content, newline=""), strict=True)
     header, first = False, True
@@ -99,8 +99,7 @@ def _parse_bounded_import_rows(content: str, market: str):
             shape_ok = len(fields) == 3
         else:
             row_market, raw_code = market, fields[0]
-            # Old exports did not quote commas inside names. Preserve their
-            # first-comma split while accepting properly quoted legacy CSV.
+            # 旧导出未对名称内的逗号进行引用。保持首次逗号分割方式，同时接受 properly quoted 的旧 CSV。
             name = ",".join(fields[1:]).strip()
             shape_ok = True
         code = _normalize_explicit_import_code(raw_code, row_market)

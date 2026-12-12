@@ -24,32 +24,32 @@ var TvIdxMA = (function () {
               plot_ma5: {
                 linestyle: 0, linewidth: 1, plottype: 0, trackPrice: false, transparency: 0,
                 visible: true,
-                color: "#FFA500", // 橙色
+                color: ChartColors.maColors[5],
               },
               plot_ma10: {
                 linestyle: 0, linewidth: 1, plottype: 0, trackPrice: false, transparency: 0,
                 visible: true,
-                color: "#00BFFF", // 浅蓝
+                color: ChartColors.maColors[10],
               },
               plot_ma20: {
                 linestyle: 0, linewidth: 1, plottype: 0, trackPrice: false, transparency: 0,
                 visible: false,
-                color: "#FF00FF",
+                color: ChartColors.maColors[20],
               },
               plot_ma60: {
                 linestyle: 0, linewidth: 1, plottype: 0, trackPrice: false, transparency: 0,
                 visible: false,
-                color: "#00FF00",
+                color: ChartColors.maColors[60],
               },
               plot_ma120: {
                 linestyle: 0, linewidth: 1, plottype: 0, trackPrice: false, transparency: 0,
                 visible: false,
-                color: "#00FFFF",
+                color: ChartColors.maColors[120],
               },
               plot_ma250: {
                 linestyle: 0, linewidth: 1, plottype: 0, trackPrice: false, transparency: 0,
                 visible: false,
-                color: "#FF0000",
+                color: ChartColors.maColors[250],
               },
             },
             inputs: {},

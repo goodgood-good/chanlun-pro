@@ -9,7 +9,7 @@ from chanlun import fun
 from chanlun.core.macd import MACD
 from chanlun.core.macd_htf import interpolate_causal_htf_for_chart
 from chanlun.core.types import Kline
-from chanlun.core.strict_structure.geometry_replay import with_geometry_replay
+from chanlun.core.centers import with_geometry_replay
 from chanlun.tools.log_util import LogUtil
 
 
@@ -25,7 +25,7 @@ def cl_data_to_tv_chart(
     strict_runtime,
     _facts_only: bool = False,
 ) -> Union[dict, None]:
-    """Display native bars, strokes, segments and their centers."""
+    """显示原生K线、笔、线段及其中枢。"""
 
     from chanlun.cl_utils.strict_chart import build_native_center_snapshot
 
@@ -206,8 +206,7 @@ def cl_data_to_tv_chart(
         "higher_macd_dif": np.round((chart_htf or {}).get("dif", []), 6).tolist(),
         "higher_macd_dea": np.round((chart_htf or {}).get("dea", []), 6).tolist(),
         "higher_macd_hist": np.round((chart_htf or {}).get("hist", []), 6).tolist(),
-        # Full precision raw HTF measurements; the smooth columns above remain
-        # the visual overlay and must never be used as trading evidence.
+        # 全精度原始 HTF 数据测量；上方平滑列仍为视觉叠加层，绝不可作为交易依据。
         "higher_macd_raw_dif": list((strict_htf or {}).get("dif", [])),
         "higher_macd_raw_dea": list((strict_htf or {}).get("dea", [])),
         "higher_macd_raw_hist": list((strict_htf or {}).get("hist", [])),

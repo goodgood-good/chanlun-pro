@@ -40,7 +40,7 @@ test('the explicit sidebar target owns labels and layer controls despite other c
   ui.choose('second-instance');
   assert.equal(ui.registry.activeManagerId,'second-instance');
   assert.match(ui.get('ca-current-symbol').textContent,/SZ\.000001.*30m/);
-  ui.registry.activeManagerId='first-instance'; // Another onChartReady callback cannot steal selection.
+  ui.registry.activeManagerId='first-instance'; // 另一个 onChartReady 回调不能窃取选择。
   ui.events['chanlun-bars-ready']({detail:{managerId:'first-instance'}});
   assert.equal(ui.registry.activeManagerId,'second-instance');
   assert.equal(ui.get('ca-chart-target').value,'second-instance');

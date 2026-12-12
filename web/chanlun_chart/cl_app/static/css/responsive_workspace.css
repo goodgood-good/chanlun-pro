@@ -1,4 +1,4 @@
-/* Compact views share business data while keeping their workspace independent. */
+/* 紧凑视图共享业务数据，同时保持其工作区独立。 */
 .mobile-workspace-tabs,.mobile-back-to-list{display:none}
 .cp-mobile #selected-detail:not([hidden]){display:flex;flex-direction:column}
 .cp-mobile #candidate-detail-state{order:-5}
@@ -74,7 +74,7 @@
 .cp-mobile .layui-layer-iframe iframe{height:100%!important}
 @media(min-width:700px){.cp-mobile .monitor-signals tbody{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-/* Dense phone content keeps touch controls usable while reducing reading space. */
+/* 密集的电话内容使得触摸控制仍然可用，同时减少了屏幕上的阅读空间。 */
 html.cp-mobile{--app-nav-height:44px}
 .cp-mobile .app-nav{gap:8px}
 .cp-mobile .app-brand-mark{width:26px;height:26px;font-size:12px}

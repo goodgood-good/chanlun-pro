@@ -1,9 +1,7 @@
-"""Synchronous exchange interface over Longbridge's asynchronous quote SDK.
+"""将长桥异步行情 SDK 封装为同步行情接口。
 
-The SDK's blocking Python binding can retain the GIL while connecting. Moving
-that binding to a worker does not protect web requests or their timeout clocks.
-One private event loop runs the asynchronous binding instead; callers wait on
-ordinary Python futures, and independent history pages can actually overlap.
+SDK的阻塞Python绑定在连接时可以保留GIL。将该绑定移动到工作者进程中不会保护Web请求或其超时计时器。
+一个私有事件循环运行异步绑定；调用者等待普通 Python 未来对象，独立的历史页面实际上可以重叠。
 """
 
 import asyncio
@@ -17,7 +15,7 @@ from longbridge.openapi import AsyncQuoteContext
 
 
 class QuoteContextBridge:
-    """Lazy quote connection, bounded calls and explicit connection disposal."""
+    """懒加载行情连接，有限次调用并显式释放连接。"""
 
     def __init__(self, config, *, factory=None, request_timeout=30.0):
         self._config = config
@@ -39,8 +37,7 @@ class QuoteContextBridge:
 
     @property
     def connection_wait_seconds(self):
-        # Short quote/status deadlines must not repeatedly discard an otherwise
-        # healthy first handshake. Callers still retain their own deadlines.
+        # 短行情/状态截止时间不得反复丢弃一个本应健康的首次握手。调用者仍保留自己的截止时间。
         if self._closed or self._connected.is_set():
             return 0.0
         return max(0.0, 20.0 - (time.monotonic() - self._created_at))
@@ -83,7 +80,7 @@ class QuoteContextBridge:
         return call
 
     def call_with_timeout(self, name, args, kwargs, *, timeout):
-        """Bound one read without resetting the shared authenticated context."""
+        """绑定一次读取，不重置共享的认证上下文。"""
         if not math.isfinite(timeout) or timeout <= 0:
             raise TimeoutError('Longbridge request deadline')
         if threading.current_thread() is self._thread:

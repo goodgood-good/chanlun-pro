@@ -29,6 +29,25 @@ test('native overview reads only the current native snapshot',()=>{
  assert.equal(Analysis.summarizeChartData({...payload,strict_structure_mode:'unavailable'}).centers.length,0);
 });
 
+test('native overview keeps the line core when constituent extrema are wider',()=>{
+ const center=nativeCenter();
+ for(const role of center.establishment_segments.slice(1,4)){role.low_tick=20;role.high_tick=200;}
+ const data={strict_structure_mode:'replace',strict_structure:{analysis_scope:'native_centers',levels:[{centers:[center]}]}};
+ assert.equal(Analysis.summarizeChartData(data).centers.length,1);
+ center.core={...center.core,zd_tick:20,zg_tick:200};
+ assert.equal(Analysis.summarizeChartData(data).centers.length,0);
+});
+
+test('source center overview admits a certified five-role center and excludes a bare triple',()=>{
+ const certificate=nativeCenter();
+ const center={...certificate,render_kind:'segment_center',native:{formation_rule:'five_role'},signal_certificate:certificate};
+ const data={strict_structure_mode:'replace',strict_structure:{source_engine:'shared-pen-segments-v1',
+  analysis_scope:'native_centers',levels:[{centers:[center]}]}};
+ assert.equal(Analysis.summarizeChartData(data).centers.length,1);
+ center.native.formation_rule='three_core';
+ assert.equal(Analysis.summarizeChartData(data).centers.length,0);
+});
+
 test('native overview rejects three/four roles and unconfirmed formal centers, but keeps a fifth-role preview',()=>{
  const good=nativeCenter();
  const old=nativeCenter({formation_rule:'three_core'});

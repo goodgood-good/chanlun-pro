@@ -27,8 +27,7 @@
     const evidence = query.has('screening_source') || query.has('screening_point');
     const target = !evidence && env.ChartAnalysis?.selectedIdentity?.();
     if (target) {
-      // A stock selected after opening a list link must not revert to that
-      // link's older symbol when the user explicitly changes the layout.
+      // 在打开列表链接后选中的股票，在用户明确修改布局时，不应再回到该链接原来的“目标”状态。
       query.set('market', target.market);
       query.set('code', target.code);
     }
@@ -45,15 +44,14 @@
         || (index === 0 && frequencyIntervals[query.get('frequency')]) || saved || fallback[index];
     });
     if (evidence) {
-      // A layout choice may duplicate the saved view, not request unsaved
-      // daily/other-period evidence through ordinary workspace defaults.
+      // 布局选择可能重复保存的视图，不通过普通工作区默认请求未保存daily/other-period证据。
       const evidenceInterval = frequencyIntervals[query.get('frequency')] || previous[0] || current[0];
       if (!evidenceInterval) return null;
       selected = selected.map(() => evidenceInterval);
     }
     query.set('layout', layout);
     query.set('intervals', selected.join(','));
-    // Keep symbol, frozen-evidence identity and all other caller parameters.
+    // 保持符号、冻结证据身份及其他所有调用参数。
     return (env.location.pathname || '/') + '?' + query.toString() + (env.location.hash || '');
   }
   return {isManagedLayout, layoutUrl};

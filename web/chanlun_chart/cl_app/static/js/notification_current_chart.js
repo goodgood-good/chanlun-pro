@@ -1,4 +1,4 @@
-/* Current market data with immutable annotations from the selected receipt. */
+/* 当前市场数据，包含从所选回执中获取的不可变注释。 */
 (function () {
   'use strict';
   function barAtOrBefore(times,time){
@@ -10,12 +10,12 @@
   function annotationPoints(data,times,resolution,barTimeLabel,coordinate){
     const result=[];
     if(Number.isFinite(data.notification_at)){
-      // Delivery is a wall-clock instant, not a candle's close timestamp.
+      // 交付时间是墙钟时刻，而非K线的收盘时间。
       const time=barAtOrBefore(times,coordinate(data.notification_at,resolution,'start'));
       if(time!==null)result.push({kind:'notice',time,at:data.notification_at});
     }
     if(Number.isFinite(data.anchor_at)&&Number.isFinite(data.anchor_price)){
-      // Preserve the original period's reference candle when changing periods.
+      // 在切换时期时，请保留原始时期的参考蜡烛图标。
       const reference=coordinate(data.anchor_at,data.resolution,barTimeLabel);
       const bucket=coordinate(reference,resolution,'start');
       const lastBarEnd=times[times.length-1]+(/^\d+$/.test(resolution)?Number(resolution)*60:1);
@@ -36,10 +36,9 @@
   window.history.replaceState(null,'',url);
   const status=document.getElementById('notification-current-status');
   const cm=window.notificationChartManager=new ChartManager('notification');
-  cm.readOnlySnapshot=true; // Isolate layouts/drawings; the /tv feed remains live.
+  cm.readOnlySnapshot=true; // 隔离布局/绘图；/tv feed 保持实时。
   cm.datafeedUrl='/tv';
   cm.exportMinBarSpacing=0.01;
-  cm.getCustomIndicators=PineJS=>Promise.resolve([window.ChartColors.customDefaults(TvIdxMACDBackend.idx(PineJS))]);
   cm.init();
   let entities=[],drawKey=null,viewportKey=null,busy=false,disposed=false;
   const timestamp=at=>new Date(at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 北京时间';

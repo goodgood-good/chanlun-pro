@@ -1,18 +1,28 @@
-/* Resize the notification list without reloading its chart or selected record. */
+/* 无需重新加载图表或所选记录，即可调整通知列表的大小。 */
 (function () {
   'use strict';
   const columns=document.getElementById('notification-columns');
   const handle=document.getElementById('notification-list-resizer');
   if(!columns||!handle)return;
-  const defaultWidth=320,minWidth=220,minDetailWidth=400;
+  const defaultWidth=360,minWidth=220,minDetailWidth=400;
   const account=window.__CHANLUN_ACCOUNT_PREFERENCES__?.account_key||'local';
   const storageKey='chanlun.monitor.list-width.'+account;
   let preferred=defaultWidth,active=null,frame=0,lastContainerWidth=0;
   try{
     const saved=Number(localStorage.getItem(storageKey));
     if(Number.isFinite(saved)&&saved>=minWidth&&saved<=10000)preferred=saved;
-  }catch(_error){/* Dragging still works when browser storage is unavailable. */}
+  }catch(_error){/* 即使浏览器存储功能不可用，拖动操作仍然可以正常进行。 */}
   const desktop=()=>window.matchMedia('(min-width:761px)').matches;
+  function fitHeight(){
+    if(!desktop()||!columns.getClientRects().length)return;
+    // 保持记录列表的足够深度，即使页面需要滚动。
+    const top=columns.getBoundingClientRect().top+window.scrollY;
+    const main=document.querySelector('main'),inbox=columns.closest('.notification-inbox');
+    const bottom=parseFloat(getComputedStyle(main).paddingBottom)+parseFloat(getComputedStyle(inbox).marginBottom)+2;
+    const minimum=Math.max(640,Math.round(window.innerHeight*.75));
+    const height=Math.max(minimum,Math.floor(window.innerHeight-top-bottom));
+    columns.style.setProperty('--notification-workspace-height',height+'px');
+  }
   const maximum=()=>Math.max(minWidth,columns.clientWidth-handle.getBoundingClientRect().width-minDetailWidth);
   function apply(){
     if(!desktop()||!columns.clientWidth)return;
@@ -68,11 +78,15 @@
     if(width===undefined)return;
     event.preventDefault();setWidth(width);
   });
-  function resize(){finish(false);apply();}
+  function resize(){finish(false);apply();fitHeight();}
   window.addEventListener('resize',resize);
-  if(window.ResizeObserver)new ResizeObserver(()=>{
-    const width=columns.clientWidth;
-    if(width!==lastContainerWidth){lastContainerWidth=width;resize();}
-  }).observe(columns);
-  apply();
+  if(window.ResizeObserver){
+    new ResizeObserver(()=>{
+      const width=columns.clientWidth;
+      if(width!==lastContainerWidth){lastContainerWidth=width;resize();}
+    }).observe(columns);
+    const headerObserver=new ResizeObserver(fitHeight);
+    document.querySelectorAll('.monitor-page-header,#monitor-message,.notification-summary,.monitor-activity-line,.notification-heading,#notifications-filters,#notifications-message,#notifications-snapshot').forEach(element=>headerObserver.observe(element));
+  }
+  resize();
 })();

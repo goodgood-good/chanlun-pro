@@ -1,4 +1,4 @@
-"""Bounded on-demand structure builds after the first candles are published."""
+"""首批 K 线显示后，按需限量补算图表结构。"""
 
 import threading
 
@@ -25,7 +25,7 @@ def initial_builds_accepting_results():
 
 
 def submit_initial_build(cache_key, build):
-    """Only explicitly opened charts enter this queue; duplicate keys coalesce."""
+    """仅显式打开的图表进入此队列；重复键合并。"""
     global _executor
     with _lock:
         if _closed:

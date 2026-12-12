@@ -1,4 +1,4 @@
-"""Build the strict chart CL from authoritative price-basis metadata."""
+"""按行情源提供的价格精度和复权基准构建严格模式的缠论计算对象。"""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def build_strict_chart_cd(
     frame: pd.DataFrame,
     last_bar_closed: bool = False,
 ) -> StrictChartRuntimeResult:
-    """Build one runtime; callers must explicitly attest completed input."""
+    """构建生产级运行时，基于一个共享的笔/线段序列。"""
     if frame.attrs.get("qmt_listing_history_conflict") is True:
         return StrictChartRuntimeResult.unavailable(
             "listing_metadata_conflict", "上市日期与已有成交记录冲突，暂不生成结构。",
@@ -91,6 +91,7 @@ def build_strict_chart_cd(
         )
         cd = CL(code, frequency, config, market=market)
         cd.process_klines(frame, last_bar_closed=last_bar_closed)
+        cd.structure_analysis()
         return StrictChartRuntimeResult.success(cd)
     except Exception as exc:
         return _failure(

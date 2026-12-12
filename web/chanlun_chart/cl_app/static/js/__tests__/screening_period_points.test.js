@@ -1,9 +1,9 @@
 'use strict';
-// Only the selected physical period participates; chosen types are alternatives within it.
+// 仅选定的物理周期参与；所选类型在其内为替代选项。
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {filterRows,pageRows,periodPointConditions}=require('../screening_workbench.js');
-const SOURCE='current-run',PERIODS=['1m','5m','30m'],POINTS=['1buy','2buy','3buy','1sell','2sell','3sell'];
+const SOURCE='current-run',PERIODS=['5m','30m'],POINTS=['1buy','2buy','3buy','1sell','2sell','3sell'];
 const defaults={market:'all',origin:'screening',sector:'',review:'all',stage:'all',risk:'all',point_status:'confirmed',
   lower_status:'all',higher:'all',center_order:'all',age:'all',gain:'all',sort:'recent'};
 const pick=(signal_period='5m',signal_points=POINTS)=>({signal_period,signal_points});
@@ -104,7 +104,7 @@ test('confirmed forming and entry-pending meanings stay independent of period an
   const entry=row('entry','5m','3buy',{stage:'entry_pending',nested_confirmation:{state:'waiting',frequency:'1m'}});
   for(const signal_points of [POINTS,['3buy']]){
     const selection=pick('5m',signal_points);
-    assert.deepEqual(ids([confirmed,forming,entry],selection),['confirmed','entry']);
+    assert.deepEqual(ids([confirmed,forming,entry],selection),['confirmed']);
     assert.deepEqual(ids([confirmed,forming,entry],{...selection,point_status:'forming'}),['forming']);
     assert.deepEqual(ids([confirmed,forming,entry],{...selection,point_status:'all'}),['confirmed','forming','entry']);
   }
@@ -125,7 +125,7 @@ test('nested confirmation and higher context cannot substitute for the selected 
   const main=row('five','5m','3buy',{nested_confirmation:{frequency:'1m',state:'confirmed',point:{point_type:'3buy',status:'confirmed'}},
     higher_context:{schema:'native-period-link-v1',category:'mixed',periods:[
       {frequency:'30m',role:'background',label:'三卖预警'}]}});
-  assert.deepEqual(ids([main],pick('1m',['3buy'])),[]);
+  assert.deepEqual(ids([main],pick('30m',['3buy'])),[]);
   assert.deepEqual(ids([main],pick('30m',['3sell'])),[]);
 });
 

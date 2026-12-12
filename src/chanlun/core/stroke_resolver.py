@@ -1,10 +1,4 @@
-"""旧笔的顺序取舍与完成事件。
-
-基础定义：D:/缠论/chanlun_lesson_corpus，L062 37–118、L077 139–148、
-247–283；完成后不再修改：L069 151–169。路径乙、P→C、T0→E 和第三条
-合格连接确认第一笔来自用户判定，不能冒称作者逐字规则。P→C 与 L066
-256–280 作者回复的区间极值要求尚未完成理论协调，见 docs/stroke_path_b_rules.md。
-"""
+"""按出现顺序选择分型和笔。未完成的端点可重选，已确认的笔保留其端点与确认时刻。"""
 
 from bisect import bisect_left
 from dataclasses import dataclass
@@ -152,8 +146,7 @@ class StrokeResolver:
         return proposed[:protected] == self._path[:protected]
 
     def _has_completed_edge(self, start, end):
-        # Completion records follow increasing endpoint indices. Rewinds
-        # restore an earlier tuple, so no separate mutable index is needed.
+        # 完成记录遵循递增的端点索引。回退恢复更早的元组，因此不需要单独的可变索引。
         position = bisect_left(self.completions, start, key=_COMPLETION_START)
         return (position < len(self.completions)
                 and self.completions[position].start == start
@@ -170,10 +163,7 @@ class StrokeResolver:
         for a, b in selected[stable:]:
             qualifications.append(StrokeQualification(a, b, self._witnesses[b], witness, index))
         self.qualifications = tuple(qualifications)
-        # A continuation uses two adjacent qualified edges. Both edges remain
-        # identical before stable - 1, so their existing records can be kept
-        # verbatim. Rebuild only the boundary and changed suffix; edge pairs
-        # are unique within a selected endpoint path.
+        # 延续使用两个相邻的合格边。在稳定前，两条边保持相同 1，因此其现有记录可直接保留。仅重建边界和更改的后缀；边对在选定端点路径中是唯一的。
         prefix = max(0, stable - 1)
         previous_continuations = self._continuations
         changed_continuations = previous_continuations[prefix:]
@@ -221,8 +211,7 @@ class StrokeResolver:
         else:
             tail = self.nodes[old[-1]].fx
             if len(old) == 1:
-                # 尚未有第一笔：短间隔的更极端反向分型先保留，不能让
-                # 后来较弱、刚好够距离的同类分型把它覆盖（L077 253–283）。
+                # 首笔尚未确定时，优先保留更极端的反向分型，避免被刚好满足间隔的较弱分型覆盖。
                 pending = self._initial_opposite
                 if fx.type != tail.type:
                     if pending is None or is_strictly_more_extreme(fx, self.nodes[pending].fx):
@@ -242,9 +231,7 @@ class StrokeResolver:
                     valid(self.nodes[old[-2]].fx, fx)
                 ):
                     proposed, action = (*old[:-1], index), "replace_same_type"
-                    # L069 28–49 的初始四分型关系：首笔尚未完成，A—B
-                    # 太近，B比P更极端、C比A更极端，B—C合格，改取B—C。
-                    # 只处理最初两个入选端点，不套用到完成前缀或一般历史恢复。
+                    # 在首笔锁定前，若 B、C 分别比 P、A 更极端且 B—C 合格，则改取 B—C。
                     if len(old) == 2:
                         p, a = (self.nodes[i].fx for i in old)
                         for candidate in range(old[-1] + 1, index):

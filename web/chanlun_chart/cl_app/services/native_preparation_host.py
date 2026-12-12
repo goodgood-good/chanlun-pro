@@ -1,13 +1,10 @@
-"""Monitor transport adapter; numerical readers and their revision are unchanged."""
+"""适配监听任务的进程通信，计算读取器及其版本单独管理。"""
 
 import argparse
 import datetime
 
 from chanlun.screening.worker_pool import ReusableWorkerPool
-from chanlun.screening.preparation_worker import (
-    PreparationWorker,
-    serve as serve_preparation,
-)
+from chanlun.screening.tail_preparation import PreparationWorker, serve_preparation
 from .us_source_rejection_diagnostics import diagnostic_reusable_worker
 
 
@@ -20,11 +17,9 @@ class NativeRanges:
         return getattr(self.exchange, name)
 
     def download_completed_window(self, codes, period, start, end, *, progress=None):
-        # The native bulk callback has not proved reliable under the live
-        # monitor workload. Keep production on the measured synchronous range
-        # RPC, which releases the shared download lane after every symbol.
-        # Bulk is an explicit experiment, never an automatic retry/fallback:
-        # its stop RPC does not acknowledge that the shared session is idle.
+        # 在实时监控工作负载下，原有的批量回调机制并不可靠。建议保持生产环境的运行在规定的同步范围内RPC，这样每次完成“目标”任务后，共享下载通道就能被释放。
+        # “Bulk”是一种明确的实验方式，而非自动化的retry/fallback:过程。
+        # 其停止RPC未确认共享会话处于空闲状态。
         if not self.bulk_enabled or len(codes) < 8:
             return self.exchange.download_completed_window(
                 codes, period, start, end, progress=progress

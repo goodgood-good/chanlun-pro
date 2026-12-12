@@ -192,17 +192,18 @@ test('resolution switching persists each period under the current schema', () =>
   assert.equal(manager.cl_show_config.fx, true);
 });
 
-test('old settings retain requested layers and migrate trend visibility to the new schema', () => {
+test('old settings preserve supported layers and discard retired display switches', () => {
  const {api}=loadClConfigApi();
- const config=api.normalize({schema:'chanlun-chart-config-v6',bi:false,xd:true,center_all:true,point_all:true,trend_L1:true},'5');
+ const config=api.normalize({schema:'chanlun-chart-config-v6',bi:false,xd:true,center_all:true,
+   point_all:true,trend_all:true,trend_L1:true,trend_period_5m:true},'5');
  assert.equal(config.schema,'chanlun-chart-config-v9');
  assert.equal(config.bi,false);
  assert.equal(config.point_all,true);
- assert.equal(config.trend_L1,true);
  assert.equal(config.trend_all,undefined);
+ assert.equal(config.trend_L1,undefined);
+ assert.equal(config.trend_period_5m,undefined);
  assert.equal(api.enabled(config,{render_kind:'formal_center',structural_level:0}),true);
  assert.equal(api.enabled(config,{render_kind:'formal_center',structural_level:1}),false);
- assert.equal(api.enabled(config,{render_kind:'strict_trend',structural_level:0}),false);
 });
 
 test('physical period choices use real source periods and are isolated per chart', () => {
@@ -227,9 +228,9 @@ test('physical period choices use real source periods and are isolated per chart
   assert.equal(manager.cl_show_config.center_period_5m,true);
 });
 
-test('physical source switches gate centers and reminders while retired types stay hidden', () => {
+test('physical source switches gate centers and reminders', () => {
   const {api}=loadClConfigApi();
-  const config=currentConfig(api,{trend_all:true},'1');
+  const config=currentConfig(api,{},'1');
   const items=[
     ['center',{render_kind:'formal_center',structural_level:0,source_frequency:'30m'}],
     ['point',{render_kind:'point_confirmed',point_type:'1buy',structural_level:0,source_frequency:'30m'}],
@@ -240,8 +241,6 @@ test('physical source switches gate centers and reminders while retired types st
     assert.equal(api.enabled(config,item),true);
     config[`${layer}_period_30m`]=false;
   }
-  config.trend_period_30m=true;
-  assert.equal(api.enabled(config,{render_kind:'strict_trend',structural_level:0,source_frequency:'30m'}),false);
   config.divergence_period_30m=true;
   assert.equal(api.enabled(config,{render_kind:'strict_divergence',kind:'trend',structural_level:0,source_frequency:'30m'}),false);
   config.center_L0=false;
@@ -249,15 +248,15 @@ test('physical source switches gate centers and reminders while retired types st
   assert.equal(api.enabled(config,{render_kind:'formal_center',structural_level:0,
     source_frequency:'1m',display_frequency:'1m'}),false);
   assert.equal(api.enabled(config,{render_kind:'formal_center',structural_level:0,
-    source_frequency:'30m',display_frequency:'1m'}),true);
+    source_frequency:'30m',display_frequency:'1m'}),false);
 });
 
-test('center levels and stroke observation can be switched independently', () => {
+test('the current center and stroke observation remain separately configurable', () => {
   const { api } = loadClConfigApi();
   const config = currentConfig(api, {center_L0: false, center_L1: true, center_observation: true});
   const center = (level) => ({render_kind: 'formal_center', structural_level: level});
   assert.equal(api.enabled(config, center(0)), false);
-  assert.equal(api.enabled(config, center(1)), true);
+  assert.equal(api.enabled(config, center(1)), false);
   config.center_all = false;
   assert.equal(api.enabled(config, center(1)), false);
   assert.equal(api.enabled(config, {render_kind: 'center_observation', structural_level: 0}), true);

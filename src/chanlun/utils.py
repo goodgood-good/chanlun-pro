@@ -54,16 +54,16 @@ def install_stdout_noise_filter() -> None:
 
 def config_get_proxy() -> Dict[str, str]:
     """
-    Get HTTP proxy configuration.
+    获取 HTTP 代理配置。
 
-    Priority: DB cache key `req_proxy` overrides defaults if present.
+    优先级：DB 缓存键 `req_proxy` 若存在则覆盖默认值。
 
-    Returns a dict with `host` and `port`.
+    返回包含 `host` 和 `port` 的字典。
     """
-    # A read failure must not silently change an explicit route to defaults.
+    # 读取失败时，绝不能让系统自动将默认路由设置为原来的路由。
     db_proxy = db.cache_get("req_proxy", raise_on_error=True)
     if isinstance(db_proxy, dict) and "host" in db_proxy and "port" in db_proxy:
-        # An explicitly saved empty pair means direct access, not "use defaults".
+        # 明确保存的空对表示可以直接访问该资源，而不是使用默认设置。
         return {"host": str(db_proxy.get("host") or "").strip(),
                 "port": str(db_proxy.get("port") or "").strip()}
     return {"host": config.PROXY_HOST, "port": config.PROXY_PORT}

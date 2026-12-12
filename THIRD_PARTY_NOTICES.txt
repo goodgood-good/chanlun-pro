@@ -1,0 +1,118 @@
+第三方组件署名与许可原文
+
+本项目对程序注释作了中文本地化。以下保留随包源文件中的原始版权声明及许可文字。
+项目根目录 LICENSE 收录 Apache License 2.0 全文。
+
+一、MongoDB BSON 实现（src/xtquant/xtbson/bson37）
+
+dbref.py、objectid.py
+Copyright 2009-2015 MongoDB, Inc.
+__init__.py、binary.py、code.py、errors.py、json_util.py、son.py
+Copyright 2009-present MongoDB, Inc.
+timestamp.py、tz_util.py
+Copyright 2010-2015 MongoDB, Inc.
+max_key.py、min_key.py
+Copyright 2010-present MongoDB, Inc.
+regex.py
+Copyright 2013-present MongoDB, Inc.
+int64.py
+Copyright 2014-2015 MongoDB, Inc.
+codec_options.py
+Copyright 2014-present MongoDB, Inc.
+raw_bson.py
+Copyright 2015-present MongoDB, Inc.
+decimal128.py
+Copyright 2016-present MongoDB, Inc.
+_helpers.py
+Copyright 2021-present MongoDB, Inc.
+codec_options.pyi
+Copyright 2022-present MongoDB, Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+datetime_ms.py
+Copyright 2022-present MongoDB, Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License"); you
+may not use this file except in compliance with the License.  You
+may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+implied.  See the License for the specific language governing
+permissions and limitations under the License.
+
+二、前端随包组件
+
+jQuery 3.7.0
+jQuery v3.7.0 | (c) OpenJS Foundation and other contributors | jquery.org/license
+Copyright OpenJS Foundation and other contributors, https://openjsf.org/
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+layui 2.13.2
+v2.13.2 | MIT Licensed
+The MIT License (MIT)
+
+Copyright (c) 2016-present Layui contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+xm-select
+@Title: xm-select
+@Version: 1.2.4
+@Description：基于layui的多选解决方案
+@Site: https://gitee.com/maplemei/xm-select
+@Author: maplemei
+@License：Apache License 2.0
+
+三、图表库构建标识
+
+TradingView Advanced Charts：使用项目随附的独立浏览器入口及配套资源。
+上游标识：CL v30.1.0 (internal id 7ddbc12fc55af245144286bc26bc6b9d917666c0 @ 2025-11-10T12:32:55.499Z)

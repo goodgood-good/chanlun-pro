@@ -64,14 +64,12 @@ def try_except(func):
                 exc_type.__name__,
                 exc_instance
             )
-            # raise exc_type(message)
-            # print(message)
             return None
 
     return wrapper
 
 
-### config
+# ## 配置
 
 debug_mode = 0
 
@@ -82,7 +80,7 @@ data_dir = None
 enable_hello = True
 
 
-### connection
+# ## 连接
 
 __client = None
 __client_last_spec = ('', None)
@@ -257,7 +255,7 @@ def get_field_list(metaid):
     return __meta_field_list.get(str(metaid), {})
 
 
-### utils
+# ## 工具类
 
 def create_array(shape, dtype_tuple, capsule, size):
     import numpy as np
@@ -283,7 +281,7 @@ def _BSON_call_common(interface, func, param):
     return _BSON_.BSON.decode(interface(func, _BSON_.BSON.encode(param)))
 
 
-### function
+# ## 函数
 
 def get_stock_list_in_sector(sector_name, real_timetag = -1):
     '''
@@ -324,10 +322,9 @@ def get_financial_data(stock_list, table_list=[], start_time='', end_time='', re
     :param end_time: (str)结束时间
     :param report_type: (str) 时段筛选方式 'announce_time' / 'report_time'
     :return:
-        field: list[str]
-        date: list[int]
-        stock: list[str]
-        value: list[list[float]]
+        field: list[str] 字段：列表[str] date: list[int] 日期：列表[int]
+        库存列表：列表类型的数据，每个元素都是一个字符串类型的数据。
+        值：列表[列表[浮点数]]
     '''
     client = get_client()
     all_table = {
@@ -776,12 +773,12 @@ def _validate_period(period):
 
     根据输入周期类型（元组或字符串），在预定义的周期映射中查找并返回标准化后的周期信息。
 
-    Args:
+    参数
         period (tuple | str): 需要验证的周期。
             - 如果是元组，期望格式为 (metaid, period_num)，例如 (3001, 60000)。
             - 如果是字符串，例如 '1m', 'etfiopv'。
 
-    Returns:
+    返回值
         tuple: 包含三个元素的元组 (str_period, meta_id, period_num)
             - str_period (str): 标准化的周期字符串。如果输入是元组且在 __STR_PERIODS 中找不到，则为空字符串。
                                如果输入是字符串，则为原始字符串或在 __TUPLE_PERIODS 中定义的名称。
@@ -993,19 +990,19 @@ def get_main_contract(code_market: str, start_time: str = "", end_time: str = ""
     '''
     获取主力合约/历史主力合约
     注意：获取历史主力合约需要先调用下载函数xtdata.download_history_data(symbol, 'historymaincontract', '', '')
-    Args:
+    参数
         code_market: 主力连续合约code,如"IF00.IF","AP00.ZF"
         start_time: 开始时间（可不填）,格式为"%Y%m%d",默认为""
         end_time: 结束时间（可不填）,格式为"%Y%m%d",默认为""
-    Return:
+    返回值
         str:默认取当前主力合约代码
         str:当指定start_time,不指定end_time时,返回指定日期主力合约代码
         pd.Series:当指定start_time,end_time,返回区间内主力合约组成的Series,index为时间戳
-    Example:
+    示例
         xtdata.get_main_contract("AP00.ZF") # 取当前主力合约
 
         xtdata.get_main_contract("AP00.ZF","20230101") # 取历史某一天主力合约
-        
+
         xtdata.get_main_contract("AP00.ZF","20230101","20240306") # 取某个时间段的主力合约序列
     '''
     period = 'historymaincontract'
@@ -1046,15 +1043,15 @@ def get_sec_main_contract(code_market: str, start_time: str = "", end_time: str 
     '''
     获取次主力合约/历史次主力合约
     注意：获取历史次主力合约需要先调用下载函数xtdata.download_history_data(symbol, 'historymaincontract', '', '')
-    Args:
+    参数
         code_market: 主力连续合约code,如"IF00.IF","AP00.ZF"
         start_time: 开始时间（可不填）,格式为"%Y%m%d",默认为""
         end_time: 结束时间（可不填）,格式为"%Y%m%d",默认为""
-    Return:
+    返回值
         str:默认取当前次主力合约代码
         str:当指定start_time,不指定end_time时,返回指定日期次主力合约代码
         pd.Series:当指定start_time,end_time,返回区间内次主力合约组成的Series,index为时间戳
-    Example:
+    示例
         xtdata.get_sec_main_contract("AP00.ZF") # 取当前次主力合约
 
         xtdata.get_sec_main_contract("AP00.ZF","20230101") # 取历史某一天次主力合约
@@ -1271,7 +1268,7 @@ def subscribe_l2thousand(stock_code, gear_num = None, callback = None):
         gear_num:
             int 订阅的档位数
             传 None 表示订阅全部档位
-        callback:
+        回调：
             def ondata(data):
                 print(data)
     返回:
@@ -1283,7 +1280,7 @@ def subscribe_l2thousand(stock_code, gear_num = None, callback = None):
         seq = xtdata.subscribe_l2thousand('000001.SZ', gear_num = 10, callback = on_data)
 
     数据示例:
-        data: dict
+        data: 字典类型数据结构，用于存储行情数据。
         {'002594.SZ': [{'time': 1733120580630, 'askPrice': [282.14, 282.18, 282.19, 282.2, 282.21, 282.22, 282.24, 282.25, 282.26, 282.29], 'askVolume': [4, 2, 3, 4, 5, 6, 54, 3, 1, 4], 'bidPrice': [282.08, 282.06, 282.05, 282.02, 282.01, 282.0, 281.99, 281.98, 281.95, 281.94], 'bidVolume': [3, 3, 3, 2, 5, 58, 1, 2, 1, 4], 'price': 282.14}]}
     '''
     if callback:
@@ -1308,13 +1305,13 @@ def subscribe_l2thousand_queue(
     参数:
         stock_code:
             str 股票代码 例如 '000001.SZ'
-        callback:
+        回调：
             def ondata(data):
                 print(data)
         gear_num:
             int 订阅的档位数
             传 None 表示订阅全部档位
-        price:
+        price: 价格数据。
             float 指定一个订阅价格档位
             list[float] 指定多个订阅价格档位
             tuple(2) 指定价格范围，从tuple[0]到tuple[1]，精度0.01
@@ -1339,7 +1336,7 @@ def subscribe_l2thousand_queue(
         seq4 = xtdata.subscribe_l2thousand_queue('000001.SZ', callback = ondata, price = [11.3, 11.4])
 
     数据示例:
-        data: dict
+        data: 字典类型数据结构，用于存储行情数据。
         {'000001.SZ': [{'time': 1733120970090, 'bidGear': [1, 2], 'bidPrice': [11.36, 11.35], 'bidVolume': [[91, 100, 100, 100, 20, 100, 50, 29, 3, 51, 12, 308, 8, 20, 10, 5, 1, 1, 3, 12, 100, 100, 10, 62, 2, 35, 300, 51, 9, 100, 100, 10, 131, 5, 30, 4, 20, 30, 5, 20, 20, 12, 5, 3, 19, 11, 9, 5, 10, 5], [38, 26, 7, 15, 29, 3, 6, 25, 30, 20, 100, 17, 10, 60, 3, 38, 4, 3, 119, 200, 8, 5, 78, 2, 2, 1, 10, 22, 2, 13, 50, 2, 2, 100, 5, 8, 10, 12, 5, 10, 10, 50, 40, 3, 10, 1, 16, 10, 100, 24]], 'askGear': [1, 2], 'askPrice': [11.37, 11.38], 'askVolume': [[11, 15, 18, 10, 1, 2, 2, 1, 5, 2, 1, 5, 21, 5, 1, 67, 2, 225, 1, 3, 5, 5, 104, 4, 21, 300, 3, 18, 17, 1, 102, 6, 2, 4, 2, 2, 4, 2, 4, 2, 1, 5, 2, 2, 34, 2, 1, 60, 1, 118], [12, 7, 20, 1, 10, 6, 5, 71, 1, 7, 794, 2, 100, 40, 28, 429, 13, 16, 7, 9, 130, 6, 11, 3, 4, 1, 5, 1, 167, 11, 12, 84, 56, 7, 3, 2, 10, 1, 1, 20, 10, 1, 22, 10, 2, 70, 30, 7, 3, 1]]}]}
     '''
 
@@ -1380,7 +1377,7 @@ def get_l2thousand_queue(stock_code, gear_num = None, price = None):
         gear_num:
             int 订阅的档位数
             传 None 表示订阅全部档位
-        price:
+        price: 价格数据。
             list[float] | tuple(2) 订阅的价格范围
             传 None 表示订阅全部价格
     返回:
@@ -1419,7 +1416,7 @@ def _get_index_mirror_data(code_list, period):
     参数:
         code_list:
             list[str] 市场或股票代码列表
-        period:
+        时期：
             str 指标全推支持周期
 
             hftransactioncount 大单统计
@@ -1472,13 +1469,13 @@ def subscribe_whole_quote(code_list, callback = None):
     参数:
         code_list:
             list
-                [market1, market2, ...]
+                [市场1, 市场2, ...]
                 或 [stock1, stock2, ...]
-        callback:
+        回调：
             def ondata(datas):
-                pass
-            datas:
-                {stock1 : data1, stock2 : data2, ...}
+                通过
+            数据：
+                按标的返回数据：{stock1: data1, stock2: data2, ...}。
     返回:
         int 订阅号
     示例:
@@ -1488,7 +1485,7 @@ def subscribe_whole_quote(code_list, callback = None):
         seq2 = xtdata.subscribe_whole_quote(['600000.SH', '000001.SZ'], on_data)
 
     数据示例:
-        datas: dict
+        数据：字典
             {'000001.SZ': {'time': 1733118954000, 'lastPrice': 11.39, 'open': 11.39, 'high': 11.4, 'low': 11.31, 'lastClose': 11.38, 'amount': 862127800.0, 'volume': 758613, 'pvolume': 75861284, 'stockStatus': 3, 'openInt': 13, 'transactionNum': 37062, 'lastSettlementPrice': 11.38, 'settlementPrice': 0.0, 'pe': 0.0, 'askPrice': [11.4, 11.41, 11.42, 11.43, 11.44], 'bidPrice': [11.39, 11.38, 11.370000000000001, 11.36, 11.35], 'askVol': [10929, 12401, 6671, 4555, 6708], 'bidVol': [2429, 7127, 7146, 9111, 12189], 'volRatio': 0.0, 'speed1Min': 0.0, 'speed5Min': 0.0}}
     '''
     if callback:
@@ -1838,10 +1835,10 @@ def get_instrument_detail_list(stock_list, iscomplete = False):
 
     stock_list: list
         股票代码列表 [ stock1, stock2,... ]
-    iscomplete: bool
+    iscomplete: bool  // 是否完成
         是否返回完整信息，默认False，只返回部分信息
 
-    return: dict
+    返回：字典格式
         合约信息列表 { stock1: inst1, stock2: inst2, ... }
             stock: 股票代码
             inst: 合约信息字典，格式同get_instrument_detail返回值
@@ -2424,7 +2421,7 @@ def get_option_list(undl_code, dedate, opttype = "", isavailavle = False):
             continue
         if ((len(dedate) == 6 and inst['ExpireDate'].find(dedate) < 0)):
             continue
-        if (len(dedate) == 8):  # option is trade,guosen demand
+        if (len(dedate) == 8):  # option 是交易，国寿需求
             createDate = inst['CreateDate']
             openDate = inst['OpenDate']
             if (createDate > '0'):
@@ -2799,7 +2796,6 @@ def reset_market_trading_day_list(market, datas):
         cl.custom_data_control, 'finishmarketchange'
         , {
             'cid': cid
-            #, 'abort': False
             , 'notifyupdate': True
         }
     )
@@ -2830,7 +2826,6 @@ def reset_market_stock_list(market, datas):
         cl.custom_data_control, 'finishmarketchange'
         , {
             'cid': cid
-            #, 'abort': False
             , 'notifyupdate': True
         }
     )
@@ -3014,10 +3009,8 @@ def read_feather(file_path):
         
         metadata = table.schema.metadata
         param_bin_bytes = metadata.get(b'param_bin')
-        #param_str_bytes = metadata.get(b'param_str')
 
         param_bin = _BSON_.BSON.decode(param_bin_bytes)
-        #param_str = param_str_bytes.decode('utf-8')
         df = table.to_pandas(use_threads=True)
         return param_bin, df
 
@@ -3109,13 +3102,12 @@ class QuoteServer:
         设置数据key到这个地址，后续会使用这个地址获取key对应的市场数据
 
         key_list: [key, ...]
-        key:
+        关键词：
             f'{market}_{level}'
-        market:
+        市场：
             SH, SZ, ...
-        level:
-            'L1' # level 1
-            'L2' # level 2
+        级别：
+            'L1' # 级别 1 'L2' # 级别 2
         '''
         cl = get_client()
 
@@ -3207,8 +3199,7 @@ def get_quote_server_status():
     获取当前全局连接状态
 
     result: {
-        quote_key: info
-        , ...
+        quote_key: 信息 , ...
     }
     '''
     cl = get_client()
@@ -3251,9 +3242,7 @@ def watch_quote_server_status(callback):
     监控全局连接状态变化
 
     def callback(info):
-        #info: {address : 'ip:port', status: ''}
-        #status: 'connected', 'disconnected'
-        return
+        #信息: {地址: 'ip:port', 状态: ''} #状态: 'connected', 'disconnected' 返回
     '''
     cl = get_client()
 
@@ -3448,9 +3437,7 @@ def watch_xtquant_status(callback):
     监控xtquant连接状态变化
 
     def callback(info):
-        #info: {address : 'ip:port', status: ''}
-        #status: 'connected', 'disconnected'
-        return
+        #信息: {地址: 'ip:port', 状态: ''} #状态: 'connected', 'disconnected' 返回
     '''
     if callback:
         callback = subscribe_callback_wrapper(callback)
@@ -3509,10 +3496,9 @@ def generate_index_data(
             例如 {'param1': 1.0, 'param2': 'sym'}
     stock_list:
         list 股票列表
-    period:
+    时期：
         str 周期
-            '1m' '5m' '1d'
-    dividend_type:
+            '1m' '5m' '1d' dividend_type:
         str 复权方式
             'none' - 不复权
             'front_ratio' - 等比前复权
@@ -3671,7 +3657,6 @@ def download_tabular_data(stock_list, period, start_time = '', end_time = '', in
             import time
 
             while not status.get('done', True):
-                #print(status)
                 totalcount = status.get('totalcount', 1.0)
                 finishedcount = status.get('finishedcount', 0.0)
                 percentage = finishedcount / max(totalcount, 1.0)
@@ -3694,7 +3679,7 @@ def get_trading_contract_list(stockcode, date = None):
     '''
     获取当前主力合约可交易标的列表
 
-    stockcode:
+    stockcode: 股票代码。
         str, 合约代码，需要用主力合约
     date:
         str, 查询日期， 8位日期格式，默认为最新交易日
@@ -3799,8 +3784,10 @@ def get_trading_period(stock_code):
                 -1表示边界时间点小于begin_time
                 0表示边界时间点等于begin_time
                 1表示边界时间点大于begin_time
-                例如begin_time为93000, boundary_type为1, 则开始时间为09:30:00之后，且09:30:00不在范围内
-                例如end_time为210000, boundary_type为-1, 则结束时间为21:00:00之前，且21:00:00不在范围内
+                例如begin_time为93000, boundary_type为1, 则开始时间为09:30:00之后，
+                且09:30:00不在范围内
+                例如end_time为210000, boundary_type为-1, 则结束时间为21:00:00之前，
+                且21:00:00不在范围内
     '''
     cl = get_client()
 
@@ -3880,8 +3867,10 @@ def get_kline_trading_period(stock_code):
                 -1表示边界时间点小于begin_time
                 0表示边界时间点等于begin_time
                 1表示边界时间点大于begin_time
-                例如begin_time为93000, boundary_type为1, 则开始时间为09:30:00之后，且09:30:00不在范围内
-                例如end_time为210000, boundary_type为-1, 则结束时间为21:00:00之前，且21:00:00不在范围内
+                例如begin_time为93000, boundary_type为1, 则开始时间为09:30:00之后，
+                且09:30:00不在范围内
+                例如end_time为210000, boundary_type为-1, 则结束时间为21:00:00之前，
+                且21:00:00不在范围内
     '''
     cl = get_client()
 
@@ -3974,7 +3963,7 @@ def get_tabular_formula(
         **kwargs
 ):
     def _parse_fields(fields):
-        tmp = {}  # { table: [{}] }
+        tmp = {}  # { 表格: [{}] }
         idx = 1
         for field in fields:
             if field.find('.') != -1:
@@ -4132,9 +4121,9 @@ def get_order_rank(code, order_time, order_type, order_price, order_volume, orde
     if isinstance(order_time, dt.datetime):
         timetag = int(order_time.timestamp() * 1000)
     elif isinstance(order_time, str):
-        if len(order_time) == 8:  # YYYYMMDD
+        if len(order_time) == 8:  # 日期格式：YYYYMMDD。
             timetag = int(dt.datetime.strptime(order_time, "%Y%m%d").timestamp() * 1000)
-        elif len(order_time) == 14:  # YYYYMMDDhhmmss
+        elif len(order_time) == 14:  # 日期时间格式：YYYYMMDDhhmmss。
             timetag = int(dt.datetime.strptime(order_time, "%Y%m%d%H%M%S").timestamp() * 1000)
 
     param = {}

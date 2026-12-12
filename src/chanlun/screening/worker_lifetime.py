@@ -1,15 +1,14 @@
-"""OS-enforced lifetime for the Windows coordinator's own child processes."""
+"""用 Windows 进程机制管理协调器自身创建的子进程生命周期。"""
 import ctypes
 from ctypes import wintypes
 import os
 
 
 def prefer_analysis_performance(process_handle=None):
-    """Use all suitable hybrid cores without raising process scheduling priority.
+    """使用所有合适的混合核心，不提升进程调度优先级。
 
-    Windows may infer a low QoS for hidden, BelowNormal workers and confine
-    expensive calculations to efficient cores. Explicit HighQoS only opts out
-    of execution-speed throttling; CPU affinity and priority remain unchanged.
+    Windows 可能将隐藏运行且优先级为 BelowNormal 的工作进程判定为低 QoS，使高负载计算局限于能效核。
+    显式设置 HighQoS 只退出执行速度节流，进程的 CPU 亲和性和优先级保持原值。
     https://learn.microsoft.com/windows/win32/procthread/quality-of-service
     """
     if os.name != 'nt':
@@ -22,7 +21,7 @@ def prefer_analysis_performance(process_handle=None):
         kernel.SetProcessInformation.argtypes = [wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD]
         kernel.SetProcessInformation.restype = wintypes.BOOL
         handle = kernel.GetCurrentProcess() if process_handle is None else process_handle
-        state = Power(1,1,0)  # CURRENT_VERSION, EXECUTION_SPEED control, throttling off.
+        state = Power(1,1,0)  # CURRENT_VERSION, EXECUTION_SPEED 控制，限流关闭。
         if kernel.SetProcessInformation(handle,4,ctypes.byref(state),ctypes.sizeof(state)):
             return {'state':'high_qos','priority_changed':False,'affinity_changed':False}
         return {'state':'unavailable','error':ctypes.get_last_error()}
@@ -31,10 +30,10 @@ def prefer_analysis_performance(process_handle=None):
 
 
 def process_identity(pid):
-    """Read liveness and creation identity through the same Windows handle.
+    """通过同一 Windows handle 读取存活状态和创建标识。
 
-    Unknown access/inspection failures remain unknown, rather than proving exit.
-    Creation FILETIME is stored as hex to preserve all 64 bits in JSON readers.
+    未知的访问/检查失败仍保持未知，而非证明退出。
+    Creation FILETIME 是以十六进制存储以确保所有 64 位在 JSON 读者中得以保留。
     """
     unknown = {'alive': None, 'birth': None}
     if os.name != 'nt' or type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
@@ -66,7 +65,7 @@ def process_identity(pid):
 
 
 class WindowsWorkerJob:
-    """A non-inheritable job handle; its closure kills only assigned children.
+    """一个不可继承的任务句柄；其关闭仅终止已分配的子任务。
 
     https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects
     """
@@ -98,7 +97,7 @@ class WindowsWorkerJob:
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
         limits = Extended()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        limits.basic.flags = 0x2000  # 关闭作业句柄时终止所属进程（JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE）。
         if not kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()

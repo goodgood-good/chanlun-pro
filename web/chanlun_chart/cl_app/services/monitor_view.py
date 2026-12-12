@@ -1,8 +1,11 @@
-"""Bounded monitor responses; searching always covers the whole retained list."""
+"""限制每次监听响应的大小，搜索仍覆盖完整的保留名单。"""
 
 from collections import Counter
 from copy import deepcopy
 import math
+import time
+from chanlun.screening import NOTIFICATION_LIFETIME
+from .screening_pool_recovery import BUY_POOL_POLICY, confirmed_pool_buy, symbol_key
 from .monitor_scope import independent_monitor_periods
 
 LABELS = {
@@ -55,11 +58,11 @@ ROW_FIELDS = {
     "following_segment_state",
     "following_segment_direction",
     "lower_confirmation_state",
+    "confirmation_mode",
     "lower_frequency",
     "coverage_state",
     "coverage_message",
     "coverage_reasons",
-    "minute_monitoring",
     "warning_recovery_pending",
     "warning_reactivated",
     'exit_reasons','reference_point_type','stop_price','trigger_price','reverse_point_type','reverse_price',
@@ -110,7 +113,7 @@ def _page_options(name, options):
 
 
 def validate_page_options(options):
-    """Validate response options before a control changes durable state."""
+    """验证控制在更改持久化状态前的响应选项。"""
     if options is not None:
         for name in ("signals", "events", "pool"):
             _page_options(name, options)
@@ -163,7 +166,53 @@ def period_check_state(check, revision, expected):
     return 'ready' if check['cutoff'] == expected else 'updating'
 
 
-def paged_state(raw, options, revision, source_current, *, expected_cutoffs=None, minute_scope=None):
+def pool_counts(raw, revision, stamp):
+    seed = raw.get('seed') or {}
+    symbols = seed.get('symbols', ())
+    pool = {symbol_key(row) for row in symbols}
+    held = set(raw.get('holding_symbols', ())) & pool
+    manual = held | {symbol_key(row) for row in symbols if row.get('origin') == 'watchlist'}
+    last = ({symbol_key(row) for row in seed['screening_symbols']} & pool
+            if 'screening_symbols' in seed else pool - manual)
+    incoming = set(seed.get('incremental_screening_symbols', ())) & pool
+    automatic = last | incoming
+    pending = set(seed.get('screening_rechecks', ())) & automatic
+    if seed.get('buy_pool_policy') != BUY_POOL_POLICY:
+        pending -= incoming
+    result = dict(count=len(pool), screening_count=len(automatic - pending),
+                  screening_recheck_count=len(pending), incremental_count=len(incoming - last),
+                  manual_count=len(manual), source_overlap_count=len(automatic & manual),
+                  automatic_buy_pool=seed.get('buy_pool_policy') == BUY_POOL_POLICY)
+    if 'holding_symbols' in raw:
+        result['holding_count'] = len(held)
+    from .stock_list import cached_a_instrument_types
+    mainland = {row['code'] for row in symbols if row.get('market', 'a') == 'a'}
+    types = cached_a_instrument_types(mainland)
+    stocks = {code for code, kind in types.items() if kind == 'stock_cn'}
+    result.update(a_stock_count=len(stocks), a_type_unknown_count=len(mainland - types.keys()))
+    if raw.get('holding_source_current') is not True or not revision:
+        return result
+    buys, recent = set(), set()
+    for identity, row in raw.get('signals', {}).items():
+        if not confirmed_pool_buy(row):
+            continue
+        key = symbol_key(row)
+        check = raw.get('selection_checks', {}).get(key + ':5m', {})
+        if (key not in pool or key in held or check.get('revision') != revision or check.get('error') is not False
+                or check.get('cutoff') != row.get('source_closed_at') or identity not in check.get('identities', ())):
+            continue
+        buys.add(key)
+        known = row.get('point_available_at')
+        if type(known) in (float, int) and 0 <= stamp - known < NOTIFICATION_LIFETIME:
+            recent.add(key)
+    ordinary = {code for code in mainland if 'a:' + code not in held}
+    result.update(nonholding_a_count=len(ordinary), nonholding_a_stock_count=len(ordinary & stocks),
+                  nonholding_a_type_unknown_count=len(ordinary - types.keys()),
+                  nonholding_buy_count=len(buys), recent_nonholding_buy_count=len(recent))
+    return result
+
+
+def paged_state(raw, options, revision, source_current, *, expected_cutoffs=None, stamp=None):
     state = deepcopy({k: v for k, v in raw.items() if k in STATE_FIELDS})
     checks = raw.get("selection_checks", {})
     held = set(raw.get("holding_symbols", []))
@@ -219,15 +268,11 @@ def paged_state(raw, options, revision, source_current, *, expected_cutoffs=None
     pool = []
     for symbol in symbols:
         key = f"{symbol.get('market', 'a')}:{symbol['code']}"
-        minute = (minute_scope or {}).get('per_symbol', {}).get(key, {})
+
         periods = []
         enabled_periods = independent_monitor_periods(raw, key)
         for frequency in enabled_periods:
             value = freshness(symbol.get('market','a'),symbol['code'],frequency)
-            if (frequency == '1m' and value == 'updating'
-                    and minute.get('classification') == 'background'
-                    and minute.get('due') is False and minute.get('clock_known') is True):
-                value = 'scheduled'
             periods.append(value)
         health = (
             "limited"
@@ -254,7 +299,6 @@ def paged_state(raw, options, revision, source_current, *, expected_cutoffs=None
                 '复牌后等待首根完整K线：'+'、'.join(sorted(paused)))
         coverage[health] += 1
         pool.append({**symbol, "coverage_state": health, "holding": key in held,
-                     'minute_monitoring': minute.get('classification'),
                      **({'coverage_message':paused_message} if paused_message else {}),
                      **({'coverage_reasons': sorted(coverage_reasons),
                          'coverage_message': '；'.join(label for reason, label in (
@@ -310,9 +354,7 @@ def paged_state(raw, options, revision, source_current, *, expected_cutoffs=None
                         if k
                         in ("run_id", "watchlist_count", "holding_count", "error_count")
                     },
-                    "count": len(symbols),
-                    "screening_count": len(seed.get("screening_symbols", [])) - len(seed.get('screening_rechecks', {})),
-                    "screening_recheck_count": len(seed.get('screening_rechecks', {})),
+                    **pool_counts(raw, revision, time.time() if stamp is None else stamp),
                     "symbols": items,
                 }
                 if seed

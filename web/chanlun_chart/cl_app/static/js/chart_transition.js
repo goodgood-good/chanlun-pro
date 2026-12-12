@@ -190,8 +190,7 @@
         const identity = normalizeIdentity(detail);
         if (!identity) return;
         if (!state.active && !state.failed) {
-          // An initial page has no symbol-switch transition yet. Match the
-          // live chart owner before opening feedback for its first request.
+          // 初始页面目前还没有“目标”切换的过渡效果。在打开反馈界面之前，需要先匹配到正确的图表所有者，然后再处理其第一个请求。
           const manager = Object.values(env.__cm || {}).find(cm => cm.instanceId === detail.managerId);
           let context = null;
           try { context = manager && manager.widget.symbolInterval(); } catch (_) { return; }

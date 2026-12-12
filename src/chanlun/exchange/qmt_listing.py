@@ -1,4 +1,4 @@
-"""Remove zero-volume IPO placeholders using independently supplied stock metadata."""
+"""根据独立提供的标的信息剔除上市前用于占位的零成交量记录。"""
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime
@@ -6,7 +6,7 @@ from time import monotonic
 
 
 class QmtListingBoundary:
-    """Bound metadata reads; the caller holds the QMT native API lock."""
+    """绑定元数据读取；调用者持有QMT原生API锁。"""
     def __init__(self):
         self._cache = OrderedDict()
 
@@ -25,12 +25,11 @@ class QmtListingBoundary:
                 if (isinstance(details, Mapping) and str(details.get("InstrumentID", "")).zfill(6) == symbol
                         and str(details.get("ExchangeID", "")).upper() == market):
                     value = str(details.get("OpenDate", ""))
-                    # These values describe subscription/instrument classes,
-                    # not dates: see the vendor stock-data dictionary.
+                    # 这些值描述的是订阅/证券类别，而非日期：参见供应商的股票数据字典。
                     if len(value) == 8 and value.isdigit() and value not in {f"1970010{i}" for i in range(1, 7)}:
                         listed = datetime.strptime(value, "%Y%m%d").date()
         except Exception:
-            # An absent date cannot authorize trimming any source history.
+            # 缺失日期无法授权修剪任何源历史。
             listed = None
         self._cache[code] = (now + (3600 if listed is not None else 60), listed)
         self._cache.move_to_end(code)
@@ -43,13 +42,15 @@ def normalize_stock_listing_rows(frame, listed, *, code):
     if listed is None or frame.empty:
         return frame
     before = frame.date.dt.date < listed
-    if not before.any():
-        return frame
     metadata = {"qmt_listing_date": listed.isoformat(), "qmt_listing_code": code,
                 "qmt_listing_source": "xtdata.get_instrument_detail.OpenDate"}
+    if not before.any():
+        # Listing 是独立提供证据的提供者，即使在此期间没有零成交量占位符需要移除（例如原生 30m）。
+        result = frame.copy(deep=False)
+        result.attrs.update(metadata, qmt_prelisting_rows_removed=0)
+        return result
     if (frame.loc[before, "volume"] != 0).any():
-        # Conflicting actual trades must be investigated, never discarded to
-        # make a broken history look complete.
+        # 冲突的实际交易必须调查，绝不可丢弃以使破碎的历史看起来完整。
         result = frame.copy()
         result.attrs.update(metadata, qmt_listing_history_conflict=True)
         return result

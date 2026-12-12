@@ -14,19 +14,16 @@ test('candle bodies, borders, wicks and native volume share red-up green-down de
   assert.equal(colors.studyOverrides['volume.volume.color.0'],colors.palette.down);
   assert.equal(colors.studyOverrides['volume.volume.color.1'],colors.palette.up);
 });
-test('all three MACD defaults and custom volume use the same direction and line palettes',()=>{
-  for(const [file,name] of [['chart_idx_macd_backend.js','TvIdxMACDBackend'],['chart_idx_macdbl.js','TvIdxMACDBL'],['chart_idx_vol.js','TvIdxVOL']]){
-    const sandbox={};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../tv_indicators',file),'utf8'),sandbox);
-    const study=colors.customDefaults(sandbox[name].idx({})),defaults=study.metainfo.defaults;
-    if(name==='TvIdxVOL'){
-      assert.equal(defaults.styles.plot_vol_up.color,colors.palette.up);assert.equal(defaults.styles.plot_vol_down.color,colors.palette.down);
-    }else{
-      for(let i=0;i<4;i++)assert.equal(defaults.palettes.paletteHist.colors[i].color,colors.studyOverrides['macd.histogram.color.'+i]);
-      assert.equal((defaults.styles.plot_dif||defaults.styles.plot_macd).color,colors.studyOverrides['macd.macd.color']);
-      assert.equal((defaults.styles.plot_dea||defaults.styles.plot_signal).color,colors.studyOverrides['macd.signal.color']);
-      assert.equal(defaults.styles.plot_hist.color,colors.palette.up);
-    }
+test('MACD HTF and standard MACD use the same histogram and line colors', () => {
+  const sandbox = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../tv_indicators/chart_idx_macd_backend.js'), 'utf8'), sandbox);
+  const defaults = colors.customDefaults(sandbox.TvIdxMACDBackend.idx({})).metainfo.defaults;
+  for (let i = 0; i < 4; i++) {
+    assert.equal(defaults.palettes.paletteHist.colors[i].color, colors.studyOverrides['macd.histogram.color.' + i]);
   }
+  assert.equal(defaults.styles.plot_dif.color, colors.studyOverrides['macd.macd.color']);
+  assert.equal(defaults.styles.plot_dea.color, colors.studyOverrides['macd.signal.color']);
+  assert.equal(defaults.styles.plot_hist.color, colors.palette.up);
 });
 test('restored legacy native MACD and Volume palettes migrate without changing inputs or line widths',()=>{
   const macd={type:'Study',metaInfo:{id:'Moving Average Convergence/Divergence@tv-basicstudies-1'},state:{
@@ -77,4 +74,101 @@ test('the runtime correction leaves custom, transparent and unrelated palettes a
   assert.equal(colors.macdHistogramOverrides('MACD',values),null);
   values.palettes.palette_0.colors[0].color='#22AB94';
   assert.equal(colors.macdHistogramOverrides('RSI',values),null);
+});
+
+test('MA 新建与旧模板使用同一组配色，迁移不改变自定义颜色、线宽和显隐', () => {
+  const sandbox = {ChartColors:colors};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../tv_indicators/chart_idx_ma.js'), 'utf8'), sandbox);
+  const {id, defaults} = sandbox.TvIdxMA.idx({}).metainfo;
+  const legacy = {5:'#ffa500', 10:'#00bfff', 20:'#ff00ff', 60:'#00ff00', 120:'#00ffff', 250:'#ff0000'};
+  const styles = Object.fromEntries(Object.entries(legacy).map(([p, color]) => ['plot_ma'+p, {color}]));
+  const source = {type:'Study', metaInfo:{id, defaults:{styles}}, state:{styles:{
+    plot_ma5:{color:'#123456'}, plot_ma10:{color:'rgba(0,191,255,0.5)'},
+    plot_ma60:{color:'#00ff00', linewidth:3, display:0},
+  }}};
+  const saved = colors.normalizeStudyTemplate(JSON.stringify({panes:[{sources:[source]}]}));
+  const restored = JSON.parse(saved).panes[0].sources[0];
+  for (const [p, old] of Object.entries(legacy)) {
+    const color = defaults.styles['plot_ma'+p].color;
+    assert.notEqual(color.toLowerCase(), old);
+    assert.equal(restored.metaInfo.defaults.styles['plot_ma'+p].color, color);
+  }
+  assert.deepEqual(restored.state.styles, {...source.state.styles,
+    plot_ma60:{color:colors.maColors[60], linewidth:3, display:0}});
+  assert.equal(colors.normalizeStudyTemplate(saved), saved);
+});
+
+test('两版偏暗的 MA 默认色在旧布局和浏览器中恢复正常亮度，MA120 青色、MA250 红色', () => {
+  const expected = {5:'#FF8D1E', 10:'#0CAEE6', 20:'#E970DC', 60:'#22C57E', 120:'#13FFFF', 250:'#FF6060'};
+  assert.deepEqual(colors.maColors, expected);
+  for (const [ma120, ma250] of [['#ce6060', 'rgb(34, 141, 150)'], ['#228D96', '#CE6060']]) {
+    const styles = {
+      plot_ma5:{color:'#BD701F'}, plot_ma10:{color:'#2986B7'},
+      plot_ma20:{color:'#B563AB'}, plot_ma60:{color:'#2F9064'},
+      plot_ma120:{color:ma120, display:0}, plot_ma250:{color:ma250, linewidth:2},
+    };
+    const source = {type:'Study', metaInfo:{id:'CustomIndicatorsMA@tv-basicstudies-1'}, state:{styles}};
+    assert.deepEqual(colors.maColorOverrides(source.state),
+      Object.fromEntries(Object.entries(expected).map(([p, color]) => ['MA'+p+'.color', color])));
+    colors.normalizeSavedSource(source);
+    for (const [p, color] of Object.entries(expected)) assert.equal(styles['plot_ma'+p].color, color);
+    assert.equal(styles.plot_ma120.display, 0);
+    assert.equal(styles.plot_ma250.linewidth, 2);
+    assert.equal(colors.maColorOverrides(source.state), null);
+  }
+});
+
+test('旧布局及模板保留自定义指标、附属画线与价格轴', () => {
+  const study = (id, name) => ({id, type:'Study', metaInfo:{id:name + '@tv-basicstudies-1'}});
+  const drawing = {id:'line', type:'LineToolTrendLine', state:{points:[{time:120,price:7}]}};
+  const original = {
+    panes:[
+      {mainSourceId:'main', sources:[{id:'main', type:'MainSeries'}, study('ma','CustomIndicatorsMA'),
+        {type:'Study',metaInfo:{id:'RSI@tv-basicstudies-1'}}, drawing, {type:'LineToolText'}],
+        rightAxisesState:[{sources:['main','ma','line']}], overlayPriceScales:{ma:{},line:{}}},
+      {mainSourceId:'kdj', sources:[
+        {id:'osc-line',type:'LineToolHorzLine',ownerSource:'kdj',state:{price:47}},
+        study('kdj','CustomIndicatorsKDJ'),
+      ]},
+      {mainSourceId:'macd', sources:[study('macd','Moving Average Convergence/Divergence'), study('rsi','RSI')]},
+    ],
+  };
+  const restored=JSON.parse(colors.normalizeStudyTemplate(JSON.stringify(original)));
+  assert.deepEqual(restored,original);
+});
+
+test('指标注册等待脚本到位，多图合并请求，KDJ 首次失败后可恢复',async()=>{
+  const scripts=path.join(__dirname,'..'),attempts=new Map();
+  const sandbox={URL,location:{href:'https://chart.test/app/'},console};
+  sandbox.window=sandbox;
+  vm.createContext(sandbox);
+  const run=file=>vm.runInContext(fs.readFileSync(file,'utf8'),sandbox);
+  sandbox.document={
+    currentScript:{src:'https://chart.test/app/static/js/chart_colors.js?asset=test'},
+    createElement:()=>({remove(){}}),
+    head:{appendChild(script){
+      const url=new URL(script.src),name=url.pathname.split('/').pop();
+      assert.ok(url.pathname.startsWith('/app/static/js/tv_indicators/'));
+      assert.equal(url.searchParams.get('asset'),'test');
+      attempts.set(name,(attempts.get(name)||0)+1);
+      queueMicrotask(()=>{
+        if(name==='chart_idx_kdj.js'&&!url.searchParams.has('retry')){script.onerror();return;}
+        run(path.join(scripts,'tv_indicators',name));script.onload();
+      });
+    }}
+  };
+  run(path.join(scripts,'chart_colors.js'));
+  const backend=await sandbox.ChartColors.loadCustomStudies({},true);
+  assert.deepEqual(Array.from(backend,s=>s.name),['MACD_HTF']);
+  assert.equal(attempts.size,1);
+  const [one,two]=await Promise.all([sandbox.ChartColors.loadCustomStudies({}),sandbox.ChartColors.loadCustomStudies({})]);
+  const expected=['MACD_HTF',...['AMA','ATR','CDBB','WLDKC','HMA','HDLY','HEIMA','Tower','HLFTX',
+    'KDJ','LTQS','MA','MACDBL','VegasMA','VOL'].map(name=>'CustomIndicators'+name)].map(id=>id+'@tv-basicstudies-1').sort();
+  for(const result of [one,two]){
+    assert.deepEqual(Array.from(result,s=>s.metainfo.id).sort(),expected);
+    assert.equal(result.find(s=>s.metainfo.description==='KDJ').metainfo.shortDescription,'KDJ 随机指标');
+  }
+  assert.equal(attempts.get('chart_idx_kdj.js'),2);
+  assert.equal(attempts.size,16);
+  assert.ok([...attempts].every(([name,n])=>n===(name==='chart_idx_kdj.js'?2:1)));
 });

@@ -5,13 +5,12 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.ChanlunStructureLineStates = api;
 
-  // ``ChartManager`` is a global lexical binding declared by charts.js.  The
-  // patch is loaded immediately after that file and before any page creates a
-  // chart manager, so every structure line uses the same three-state contract.
+  // ``ChartManager`` 是由 charts.js 声明的全局词法绑定。该补丁在该文件加载后立即执行，并在任何页面创建图表管理器之前运行，
+  // 因此每个结构线都使用相同的三态契约。
   try {
     if (typeof ChartManager !== 'undefined') api.install(ChartManager);
   } catch (_error) {
-    // Unit-test/partial pages may intentionally omit charts.js.
+    // Unit-test/partial 页面可能有意省略 charts.js。
   }
 })(typeof window !== 'undefined' ? window : globalThis, function buildApi() {
   function stateOf(item) {

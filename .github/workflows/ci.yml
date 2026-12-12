@@ -49,19 +49,16 @@ jobs:
         # 从 poetry.lock 导出 pip 兼容格式（不带 hash 让 pip-audit 不要求严格匹配）
         run: |
           poetry export -f requirements.txt --without-hashes --all-extras -o /tmp/req-all.txt
-          # Local Windows wheels are repository artifacts, not registry packages and
-          # cannot be resolved by pip-audit on Linux. Audit every registry dependency.
+          # 本地 Windows wheels 是仓库工件，不是注册表包，无法被 pip-audit 在 Linux 上解析。需审计所有注册表依赖。
           grep -v -E '(@ file:|package/.*\.whl)' /tmp/req-all.txt > /tmp/req.txt
       - name: Audit dependencies (CVE scan)
         # 检查当前 Web 与行情适配器的锁定依赖。
         # Poetry 在互斥 extras 中可能锁定同一包的不同版本；这里逐项审计全部已固定
         # 版本，不让 pip 再次解析并错误地把互斥画像合并安装。
         run: |
-          # `--all-extras` may legitimately export more than one locked version of
-          # a package (for example websockets from mutually exclusive transports).
-          # pip-audit rejects duplicate package names in one requirements file, so
-          # distribute the Nth occurrence of each package into the Nth audit batch.
-          # Every locked version is still audited; none is silently discarded.
+          # `--all-extras` 可能合法地导出一个包的多个已锁定版本（例如来自互斥传输的 websockets）。
+          # pip-audit会拒绝同一包在多个需求文件中出现的情况，因此每个包的第九次出现会被分配到第九个审计批次中。
+          # 每个已锁定的版本仍会进行审计；没有一个版本会被静默丢弃。
           python - <<'PY'
           from collections import defaultdict
           from pathlib import Path
@@ -73,12 +70,10 @@ jobs:
           versions_by_name: dict[str, list[str]] = defaultdict(list)
           for raw in source.read_text(encoding="utf-8").splitlines():
               line = raw.strip()
-              # Exporter options such as --index-url are pip directives, not
-              # Requirement objects.  --disable-pip does not consume them.
+              # Exporter选项如--index-url是pip指令，而非需求对象。--disable-pip不会使用它们。
               if not line or line.startswith(("#", "--")):
                   continue
-              # Audit every distinct locked version, including versions whose
-              # Python marker is false on this particular Linux runner.
+              # 审计每个唯一的已锁定版本，包括在此特定 Linux 运行器上 Python 标记为 false 的版本。
               locked = line.split(";", 1)[0].strip()
               name = canonicalize_name(Requirement(locked).name)
               if locked not in versions_by_name[name]:
@@ -109,7 +104,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.10'  # 对应 package/TA_Lib-0.4.28-cp310 wheel
+          python-version: '3.10'  # 对应项目随附的 CPython 3.10 中文构建
       - name: Prepare config from template
         # config.py 在 .gitignore 中（含用户私密配置），CI 用 demo 模板生成
         run: cp src/chanlun/config.py.demo src/chanlun/config.py
@@ -125,17 +120,7 @@ jobs:
           CHANLUN_LOGIN_USERS: '{"ci":"scrypt:32768:8:1$ci$startup-smoke"}'
         run: >-
           poetry run python -c "from cl_app import create_app; app=create_app({'TESTING': True}); assert app.extensions['runtime_status']()['status'] == 'stopped'"
-      - name: Install test profile dependencies
-        # tests/exchange/test_usmart.py 在收集阶段直接导入 Crypto，必须安装 usmart 画像。
-        run: poetry install --extras usmart
-      - name: Install Playwright browser
-        run: poetry run playwright install chromium
-      - name: Run tests
-        env:
-          # longbridge SDK 在无凭证时构建 Config 会抛异常，CI 用占位值绕过
-          LONGBRIDGE_APP_KEY: dummy_ci
-          LONGBRIDGE_APP_SECRET: dummy_ci
-          LONGBRIDGE_ACCESS_TOKEN: dummy_ci
+      - name: Run offline tests
         run: poetry run pytest tests/ -q
 
   lint:
@@ -151,10 +136,10 @@ jobs:
         run: |
           # 固定版本，避免 Ruff 新版本新增规则后让同一提交在不同日期得到不同结果。
           pip install ruff==0.15.12
-          ruff check --output-format=github src/ web/ tests/
+          ruff check --output-format=github check_env.py src/ web/ tests/ ops/
 
   js-test:
-    name: Test (node:test, 前端 charts.js/SSE/macd_stats)
+    name: Test (node:test, 图表、选股与监听)
     # 零第三方依赖，只用 Node 内置 node:test/assert/vm，无需 npm install
     runs-on: ubuntu-latest
     steps:

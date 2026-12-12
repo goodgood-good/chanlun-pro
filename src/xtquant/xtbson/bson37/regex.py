@@ -1,19 +1,9 @@
-# Copyright 2013-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2013 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for representing MongoDB regular expressions.
-"""
+"""MongoDB 正则表达式工具。"""
 
 import re
 from typing import Any, Generic, Pattern, Type, TypeVar, Union
@@ -44,7 +34,7 @@ _T = TypeVar("_T", str, bytes)
 
 
 class Regex(Generic[_T]):
-    """BSON regular expression data."""
+    """BSON 正则表达式数据。"""
 
     __slots__ = ("pattern", "flags")
 
@@ -55,11 +45,10 @@ class Regex(Generic[_T]):
 
     @classmethod
     def from_native(cls: Type["Regex"], regex: "Pattern[_T]") -> "Regex[_T]":
-        """Convert a Python regular expression into a ``Regex`` instance.
+        """将一个Python正则表达式转换为一个``Regex``实例。
 
-        Note that in Python 3, a regular expression compiled from a
-        :class:`str` has the ``re.UNICODE`` flag set. If it is undesirable
-        to store this flag in a BSON regular expression, unset it first::
+        请注意，在Python和3中，从:class:`str`编译出的正则表达式会设置``re.UNICODE``标志。
+        如果不需要将这一标志存储于BSON正则表达式中，请先将其取消设置。::
 
           >>> pattern = re.compile('.*')
           >>> regex = Regex.from_native(pattern)
@@ -67,14 +56,11 @@ class Regex(Generic[_T]):
           >>> db.collection.insert_one({'pattern': regex})
 
         :Parameters:
-          - `regex`: A regular expression object from ``re.compile()``.
+          - `regex`: 由 ``re.compile()`` 生成的正则表达式对象。
 
         .. warning::
-           Python regular expressions use a different syntax and different
-           set of flags than MongoDB, which uses `PCRE`_. A regular
-           expression retrieved from the server may not compile in
-           Python, or may match a different set of strings in Python than
-           when used in a MongoDB query.
+           MongoDB 使用 `PCRE`_，其正则语法和标志与 Python 不同。从服务器读取的表达式可能无法在 Python 中编译，
+           或产生与 MongoDB 查询不同的匹配结果。
 
         .. _PCRE: http://www.pcre.org/
         """
@@ -84,15 +70,14 @@ class Regex(Generic[_T]):
         return Regex(regex.pattern, regex.flags)
 
     def __init__(self, pattern: _T, flags: Union[str, int] = 0) -> None:
-        """BSON regular expression data.
+        """BSON 正则表达式数据。
 
-        This class is useful to store and retrieve regular expressions that are
-        incompatible with Python's regular expression dialect.
+        此类可用于存储和检索与 Python 正则表达式方言不兼容的正则表达式。
 
         :Parameters:
           - `pattern`: string
-          - `flags`: (optional) an integer bitmask, or a string of flag
-            characters like "im" for IGNORECASE and MULTILINE
+          - `flags`: (可选) 整数位掩码，或标志位字符串
+            字符如 "im" 用于 IGNORECASE 和 MULTILINE。
         """
         if not isinstance(pattern, (str, bytes)):
             raise TypeError("pattern must be a string, not %s" % type(pattern))
@@ -120,15 +105,11 @@ class Regex(Generic[_T]):
         return "Regex(%r, %r)" % (self.pattern, self.flags)
 
     def try_compile(self) -> "Pattern[_T]":
-        """Compile this :class:`Regex` as a Python regular expression.
+        """将 :class:`Regex` 编译为 Python 正则表达式。
 
         .. warning::
-           Python regular expressions use a different syntax and different
-           set of flags than MongoDB, which uses `PCRE`_. A regular
-           expression retrieved from the server may not compile in
-           Python, or may match a different set of strings in Python than
-           when used in a MongoDB query. :meth:`try_compile()` may raise
-           :exc:`re.error`.
+           MongoDB 使用 `PCRE`_，其正则语法和标志与 Python 不同。从服务器读取的表达式可能无法在 Python 中编译，
+           或产生不同的匹配结果。:meth:`try_compile()` 可能抛出 :exc:`re.error`。
 
         .. _PCRE: http://www.pcre.org/
         """

@@ -819,7 +819,7 @@ body.cp-ui {
   font-size: 0.9em;
 }
 
-/* Configuration pages */
+/* 配置页面 */
 .cp-config-form {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -906,7 +906,7 @@ body.cp-ui {
   content: "";
 }
 
-/* Login */
+/* 登录 */
 .cp-login-page {
   display: grid;
   min-height: 100vh;
@@ -1049,7 +1049,7 @@ body.cp-ui {
   font-size: 12px;
 }
 
-/* Chart workbench */
+/* 图表工作台 */
 body.cp-workbench {
   height: 100vh;
   min-height: 0;
@@ -1112,7 +1112,7 @@ body.cp-workbench {
   color: var(--cp-muted);
 }
 
-/* Standalone data filters */
+/* 独立数据过滤器 */
 .cp-filter-bar {
   display: grid;
   grid-template-columns: minmax(180px, 0.45fr) minmax(260px, 1fr) auto;

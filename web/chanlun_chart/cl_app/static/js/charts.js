@@ -21,36 +21,30 @@ function structurePeriodsForChart(resolution) {
     try {
         const query = new URLSearchParams(location.search || '');
         if (query.has('screening_source') || query.has('screening_point')) return [period];
-    } catch (_) { /* A standalone chart has no frozen screening source. */ }
+    } catch (_) { /* 独立的图表没有冻结的显示源。 */ }
     return STRUCTURE_PERIODS.slice(STRUCTURE_PERIODS.indexOf(period));
 }
 
 
-// Atomic initial history already contains the complete current snapshot. Keep
-// only a small scheduling window for TradingView's immediate boundary probe;
-// active requests are tracked independently, so a slow request still keeps the
-// chart covered without adding a fixed 400ms penalty after it has completed.
+// 原子级初始历史已包含完整的当前快照。仅保留一个小的调度窗口用于TradingView的立即边界探测；活跃请求被独立跟踪，
+// 因此慢速请求在完成之后仍能保持图表覆盖，无需添加固定的400ms惩罚。
 const CHART_HISTORY_SETTLE_QUIET_MS = 120;
 const CHART_STABLE_QUIET_MS = 50;
 const VERIFY_REBUILD_DELAY_MS = 120;
 
 const BASE_STRUCTURE_PATH_MAX_SEGMENTS = 64;
-// 各市场的 TV 显示时区，与后端 services/constants.py:market_timezone 保持一致。
-// 之前硬编码 "Asia/Shanghai" 导致美股 K 线按北京时区显示（NY 09:30 EDT → 21:30）。
-// currency/currency_spot 在后端用 get_localzone()，前端改为读取浏览器 Intl IANA tz 等价回退。
-const MARKET_TIMEZONE = {
-    a: "Asia/Shanghai",
-    hk: "Asia/Shanghai",
-    fx: "Asia/Shanghai",
-    us: "America/New_York",
-    futures: "Asia/Shanghai",
-    ny_futures: "Asia/Shanghai",
-};
+// 所有行情统一显示北京时间。symbol_info.timezone 仍描述交易所 session，
+// 用于交易日历和夏令时计算；显示时区不改变原始 Unix 时间戳。
+const CHART_DISPLAY_TIMEZONE = "Asia/Shanghai";
+// 图表 iframe 以 library_path 为基准解析样式地址，沿用 charts.js 的静态资源版本。
+const CHART_LEGEND_CSS = '../css/chart_legend.css' +
+    (globalThis.document?.currentScript?.src ? new URL(document.currentScript.src).search : '');
 // Blob 文档会继承父页面的内容安全策略，导致图表库的启动内联脚本被拦截。
 // 随包提供的 sameorigin.html 不使用该页面策略，并在下方组件选项中显式启用。
 const CHART_DISABLED_FEATURES = Object.freeze([
     "go_to_date",
     "use_blob_for_iframe_loading",
+    "timezone_menu",
 ]);
 const CHART_ENABLED_FEATURES = Object.freeze([
     "study_templates",
@@ -58,7 +52,7 @@ const CHART_ENABLED_FEATURES = Object.freeze([
     "saveload_separate_drawings_storage",
     "iframe_loading_same_origin",
 ]);
-function chartWidgetViewportOptions(interval) {
+function chartWidgetViewportOptions(interval, market) {
     const showFullOneMinuteHistory = (
         typeof window !== 'undefined'
         && lowestCenterReviewPage()
@@ -72,7 +66,7 @@ function chartWidgetViewportOptions(interval) {
     }
     return {
         enabledFeatures,
-        minBarSpacing: showFullOneMinuteHistory ? 0.01 : 0.05,
+        minBarSpacing: showFullOneMinuteHistory || market === 'us' ? 0.01 : 0.05,
     };
 }
 const USER_DRAWING_STATE_SCHEMA = "chanlun-user-drawings";
@@ -87,7 +81,7 @@ function manualDrawingOrigin(source) {
     return manualDrawingResolution(source?.state?.state?.interval ?? source?.state?.interval);
 }
 function manualDrawingVisibility(origin) {
-    if (!origin) return null; // An old shared drawing without a known origin stays shared.
+    if (!origin) return null; // 那些起源不详的老式“绘图”工具仍然被持续使用着。
     return {ticks: false, seconds: false, minutes: MANUAL_DRAWING_PERIODS.has(origin),
         minutesFrom: 1, minutesTo: MANUAL_DRAWING_PERIODS.has(origin) ? Number(origin) : 1,
         hours: false, days: false, weeks: false, months: false, ranges: false};
@@ -109,7 +103,7 @@ function manualDrawingState(source, origin, hierarchy) {
     return value;
 }
 const MAX_AUTHORITATIVE_SSE_REPLAY_BARS = 240;
-const DEFAULT_STUDY_ALLOWLIST = new Set(["MACD_HTF", "MACD"]);
+const DEFAULT_STUDY_ALLOWLIST = new Set(["MACD_HTF", "MACD", "KDJ"]);
 function lowestCenterReviewPage() {
     return typeof document !== 'undefined' && document.body?.dataset?.chartFocus === 'lowest-center';
 }
@@ -119,7 +113,7 @@ function requestedDefaultStudies(search) {
         const params = new URLSearchParams(search || "");
         const selected = lowestCenterReviewPage() ? [] : ["MACD_HTF"];
         params.getAll("default_study").forEach((value) => {
-            const name = String(value || "").trim();
+            const name = String(value || "").trim().toUpperCase();
             if (DEFAULT_STUDY_ALLOWLIST.has(name) && !selected.includes(name)) selected.push(name);
         });
         return selected;
@@ -128,18 +122,14 @@ function requestedDefaultStudies(search) {
     }
 }
 
-function _browserLocalTz() {
-    try {
-        return (Intl.DateTimeFormat().resolvedOptions().timeZone) || "Asia/Shanghai";
-    } catch (e) {
-        return "Asia/Shanghai";
-    }
+function getMarketTimezone(_market) {
+    return CHART_DISPLAY_TIMEZONE;
 }
-function getMarketTimezone(market) {
-    if (market === "currency" || market === "currency_spot") {
-        return _browserLocalTz();
+function applyChartDisplayTimezone(chart) {
+    const api = chart?.getTimezoneApi?.();
+    if (api && api.getTimezone().id !== CHART_DISPLAY_TIMEZONE) {
+        api.setTimezone(CHART_DISPLAY_TIMEZONE, {disableUndo: true});
     }
-    return MARKET_TIMEZONE[market] || "Asia/Shanghai";
 }
 
 // 高频调试日志统一走 clog：仅 window.__chanlunDebug=true 时输出，避免生产 console 刷屏。
@@ -471,7 +461,7 @@ function bindClDisplayMenuDrag(menuElement, handleElement, topWindow) {
                 Number.isFinite(pointerId)
                 && typeof handleElement.releasePointerCapture === 'function'
             ) handleElement.releasePointerCapture(pointerId);
-        } catch (e) { /* pointer capture may already be released */ }
+        } catch (e) { /* 指针捕获可能已释放 */ }
         handleElement.style.cursor = 'grab';
         restoreSelection(completedState);
     };
@@ -504,7 +494,7 @@ function bindClDisplayMenuDrag(menuElement, handleElement, topWindow) {
                 Number.isFinite(event.pointerId)
                 && typeof handleElement.setPointerCapture === 'function'
             ) handleElement.setPointerCapture(event.pointerId);
-        } catch (e) { /* pointer capture is an enhancement, not a requirement */ }
+        } catch (e) { /* 指针捕获是增强功能，而非必需项 */ }
         if (typeof event.preventDefault === 'function') event.preventDefault();
     };
     const moveWithKeyboard = (event) => {
@@ -567,8 +557,8 @@ function normalizeClShowConfig(config, interval) {
     }
     for (const key of Object.keys(source)) {
         if (key !== 'schema' && (Object.prototype.hasOwnProperty.call(CL_SHOW_DEFAULT, key)
-            || /^(center|trend|point|divergence_consolidation|divergence_trend)_L(?:[0-9]|[1-4][0-9])$/.test(key)
-            || /^(center|trend|point|divergence)_period_(1m|5m|30m)$/.test(key))) {
+            || /^(center|point|divergence_consolidation|divergence_trend)_L(?:[0-9]|[1-4][0-9])$/.test(key)
+            || /^(center|point|divergence)_period_(1m|5m|30m)$/.test(key))) {
             output[key] = source[key] !== false;
         }
     }
@@ -581,14 +571,11 @@ function strictItemEnabled(cfg, item) {
     const enabled = (key) => cfg?.[key] ?? (level === 0);
     const overlay = item?.source_frequency && item?.display_frequency
         && item.source_frequency !== item.display_frequency;
+    if (item.render_kind?.includes('center') && (level !== 0 || overlay)) return false;
     const levelEnabled = (key) => overlay || enabled(key);
     const periodEnabled = (layer) => !item?.source_frequency
         || cfg?.[`${layer}_period_${item.source_frequency}`] !== false;
     if (item.render_kind === 'segment_unresolved_range') return cfg?.xd !== false;
-    if (item.render_kind === 'user_same_level_type' || item.render_kind === 'user_center_type_region') return false;
-    if (['user_parent_center', 'user_parent_center_observation',
-        'user_fixed30m_center_window'].includes(item.render_kind))
-        return false;
     if (item.render_kind === 'user_physical_center_observation')
         return cfg?.center_all !== false && periodEnabled('center') && levelEnabled(`center_L${level}`);
     if (item.render_kind === 'user_five_segment_center')
@@ -597,8 +584,8 @@ function strictItemEnabled(cfg, item) {
         'user_forming_five_center_preview'].includes(item.render_kind))
         return cfg?.center_all !== false && periodEnabled('center') && levelEnabled(`center_L${level}`);
     if (item.render_kind === 'center_observation') return cfg?.center_observation === true;
+    if (['segment_center', 'lesson_center', 'lesson_center_preview'].includes(item.render_kind)) return cfg?.center_all !== false && periodEnabled('center') && levelEnabled(`center_L${level}`);
     if (['formal_center', 'center_preview', 'conditional_center'].includes(item.render_kind)) return cfg?.center_all !== false && periodEnabled('center') && levelEnabled(`center_L${level}`);
-    if (item.render_kind === 'strict_trend') return false;
     if (item.render_kind === 'point_confirmed' || item.render_kind === 'point_approaching') {
         return cfg?.point_all !== false && periodEnabled('point')
             && cfg?.[`point_${item.point_type}`] !== false && levelEnabled(`point_L${level}`);
@@ -640,7 +627,53 @@ function strictSameSegmentRole(left, right) {
         'start_tick', 'end_tick', 'low_tick', 'high_tick'].every(key => left[key] === right[key]);
 }
 
-function validateStrictCenterRenderContract(item, level, allowPartialPhysical) {
+function validateSourceCenterLineCore(item, snapshot) {
+    const pivot = item.native;
+    const cuts = snapshot.native_result?.overlays?.segments;
+    const quantum = Number(snapshot.structure_price_quantum);
+    if (!Array.isArray(cuts) || !Number.isFinite(quantum) || quantum <= 0
+        || !Number.isInteger(pivot.start) || !Number.isInteger(pivot.end)
+        || pivot.start < 0 || pivot.core_end !== pivot.start + 3
+        || pivot.end < pivot.core_end || pivot.end >= cuts.length
+        || pivot.formation_rule !== 'five_role'
+        || pivot.entry_index !== pivot.start - 1 || pivot.entry_index < 0
+        || pivot.establishment_leave_index !== pivot.core_end
+        || pivot.establishment_end !== pivot.establishment_leave_index + 1
+        || pivot.establishment_end >= cuts.length
+        || cuts.slice(pivot.entry_index + 1, pivot.establishment_end + 1).some(cut => cut.provisional === true)
+        || pivot.startTime !== cuts[pivot.start].time || pivot.endTime !== cuts[pivot.end].time) {
+        throw new Error('source center line core coordinates are invalid');
+    }
+    const members = cuts.slice(pivot.start, pivot.start + 4).map(cut => cut.value);
+    if (!members.every(Number.isFinite)) throw new Error('source center line core prices are invalid');
+    const low = Math.max(...members.slice(1).map((b, i) => Math.min(members[i], b)));
+    const high = Math.min(...members.slice(1).map((b, i) => Math.max(members[i], b)));
+    if (low > high || pivot.zd !== low || pivot.zg !== high
+        || item.points[0].price !== high || item.points[1].price !== low) {
+        throw new Error('source center line core band or box is inconsistent');
+    }
+    const roles = cuts.slice(pivot.entry_index, pivot.establishment_end + 1).map(cut => cut.value);
+    const up = roles[1] > roles[0];
+    if (!roles.every(Number.isFinite)
+        || roles.slice(1).some((b,i) => b === roles[i] || (b > roles[i]) !== (i % 2 === 0 ? up : !up))
+        || Math.max(...roles.slice(1).map((b,i) => Math.min(roles[i],b)))
+           > Math.min(...roles.slice(1).map((b,i) => Math.max(roles[i],b)))
+        || !(up ? roles[5] > high : roles[5] < low)) {
+        throw new Error('source center line core requires a completed five-role formation');
+    }
+    if (item.signal_certificate && (!item.signal_certificate.core
+        || item.signal_certificate.formation_rule !== 'five_role'
+        || item.signal_certificate.establishment_component_count !== 5)) {
+        throw new Error('source center line core certificate is missing');
+    }
+    for (const core of [item.core, item.signal_certificate?.core]) {
+        if (core && (core.zd_tick !== Math.round(low / quantum) || core.zg_tick !== Math.round(high / quantum))) {
+            throw new Error('source center line core certificate is inconsistent');
+        }
+    }
+}
+
+function validateStrictCenterRenderContract(item, level, allowPartialPhysical, allowThreeCore = false) {
     if (
         !item || item.schema !== 'chanlun-chart-center'
         || item.structural_level !== level
@@ -655,6 +688,9 @@ function validateStrictCenterRenderContract(item, level, allowPartialPhysical) {
     ) throw new Error('strict center core contract is invalid');
 
     if (item.source_kind === 'segment' && item.formation_rule === 'three_core') {
+        if (allowThreeCore && item.establishment_component_count === 3
+            && strictSameIds(item.establishment_segment_ids, item.core_unit_ids)
+            && item.core?.zd_tick <= item.core?.zg_tick) return;
         throw new Error('native center requires five consecutive overlapping source segments');
     }
 
@@ -737,14 +773,13 @@ function validateStrictCenterRenderContract(item, level, allowPartialPhysical) {
                     || unit.start_time !== previous.end_time || unit.start_tick !== previous.end_tick);
             })
             || !Number.isInteger(core?.zd_tick) || !Number.isInteger(core?.zg_tick)
-            || core.zd_tick !== Math.max(...roles.slice(1, 4).map(unit => unit.low_tick))
-            || core.zg_tick !== Math.min(...roles.slice(1, 4).map(unit => unit.high_tick))
+            || core.zd_tick !== Math.max(...roles.slice(1, 4).map(unit => Math.min(unit.start_tick, unit.end_tick)))
+            || core.zg_tick !== Math.min(...roles.slice(1, 4).map(unit => Math.max(unit.start_tick, unit.end_tick)))
             || !(roles[4].direction === 'up' ? roles[4].end_tick > core.zg_tick : roles[4].end_tick < core.zd_tick)
             || Math.max(...roles.map(unit => unit.low_tick)) > Math.min(...roles.map(unit => unit.high_tick))) {
             throw new Error('native center requires five consecutive overlapping source segments');
         }
-        // Establishment roles are immutable. A later opposite departure belongs
-        // to lifecycle/boundary evidence and must not replace the fifth role.
+        // 设立角色是固定不变的。后来的相反行为属于lifecycle/boundary证据，绝不能替代第五个角色的职责。
         if ((item.entering_segment !== undefined && !strictSameSegmentRole(item.entering_segment, roles[0]))
             || (item.leaving_segment !== undefined && !strictSameSegmentRole(item.leaving_segment, roles[4]))
             || (item.establishment_leaving_segment !== undefined
@@ -753,9 +788,8 @@ function validateStrictCenterRenderContract(item, level, allowPartialPhysical) {
             throw new Error('native center establishment entry/leave evidence is inconsistent');
         }
     }
-    // Older saved one-price centers counted only positive-width overlaps.
-    // Accept their declared closed-contact policy only when all five saved
-    // establishment roles independently cover the exact core tick.
+    // 那些使用旧版本代码的系统只计算正宽度重叠部分。
+    // 接受他们声明的封闭接触政策仅当所有五个保存的建立角色独立地覆盖确切的核心tick时。
     const coreTick = item.core?.zd_tick;
     const legacyClosedContact = !partial
         && Number.isInteger(coreTick) && coreTick === item.core?.zg_tick
@@ -794,8 +828,8 @@ function normalizeLegacyCenterFrameRoles(item, level, allowPartialPhysical) {
         || (item.boundary_leave_unit_id !== undefined && item.boundary_leave_unit_id !== boundaryLeave.unit_id)) {
         throw new Error('legacy native center boundary evidence is inconsistent');
     }
-    // Old snapshots used leaving_segment for the boundary/current departure.
-    // Normalize only a transient render copy; retain prices, points and revision.
+    // 旧快照使用 leaving_segment 作为边界/当前离开点。
+    // 仅对临时渲染副本进行归一化处理；保留价格、点位和修订信息。
     const normalized = {...item, leaving_segment: establishmentLeave,
         establishment_leaving_segment: establishmentLeave, frame_leave_unit_id: establishmentLeave.unit_id,
         boundary_leaving_segment: boundaryLeave, boundary_leave_unit_id: boundaryLeave.unit_id};
@@ -1014,11 +1048,6 @@ function chartSignalLabel(item) {
 
 
 
-function isInitialSegmentThirdClass(item = {}) {
-    return item.structural_level === 0 && item.source_kind === 'segment'
-        && ['3buy', '3sell'].includes(String(item.point_type || '').toLowerCase());
-}
-
 
 
 
@@ -1111,7 +1140,7 @@ const LEVEL_COLOR_CHAIN = [
 function chainColor(idx) {
     if (idx <= 0) return LEVEL_COLOR_CHAIN[0];
     if (idx < LEVEL_COLOR_CHAIN.length) return LEVEL_COLOR_CHAIN[idx];
-    const span = LEVEL_COLOR_CHAIN.length - 1; // 9
+    const span = LEVEL_COLOR_CHAIN.length - 1;
     return LEVEL_COLOR_CHAIN[1 + ((idx - 1) % span)];
 }
 
@@ -1299,9 +1328,8 @@ function shouldLoadLastChart() {
 }
 
 function prepareSavedChartLayout(content, target = null, viewport = null) {
-    // TradingView stores either native widget state or a symbol-metadata
-    // envelope with a JSON/string `content` field. Preserve both formats.
-    let hasViewport = false, hasMainSeries = false, targetChanged = false, legacyPrices = null;
+    // 旧布局直接保存图表状态，新布局把状态放在外层记录的 content 字段中。
+    let hasViewport = false, hasMainSeries = false, targetChanged = false, legacyPrices = null, savedPrices = null;
     const resetPriceRanges = (value) => {
         if (!value || typeof value !== 'object') return;
         if (Object.prototype.hasOwnProperty.call(value, 'm_priceRange')) {
@@ -1315,6 +1343,8 @@ function prepareSavedChartLayout(content, target = null, viewport = null) {
         if (Array.isArray(value.charts)) {
             if (value.charts.length === 1) legacyPrices = legacyChartPriceViewport(value.charts[0]);
             for (const chart of value.charts) {
+                if (Object.prototype.hasOwnProperty.call(chart, 'timezone')) chart.timezone = CHART_DISPLAY_TIMEZONE;
+                if (chart.chartProperties) chart.chartProperties.timezone = CHART_DISPLAY_TIMEZONE;
                 if (viewport && chart.timeScale) {
                     chart.timeScale.m_barSpacing = viewport.spacing;
                     chart.timeScale.m_rightOffset = viewport.offset;
@@ -1335,8 +1365,7 @@ function prepareSavedChartLayout(content, target = null, viewport = null) {
                         source.state.symbol = target.symbol;
                         source.state.interval = target.interval;
                     }
-                    // A different security must not inherit the old security's
-                    // absolute price bounds. Time-axis zoom and studies survive.
+                    // 不同的安全机制不得继承旧安全机制的绝对价格限制。时间轴缩放功能仍然有效，各项研究也得以保留。
                     if (changed) {
                         for (const item of chart.panes || []) resetPriceRanges(item);
                     }
@@ -1356,7 +1385,7 @@ function prepareSavedChartLayout(content, target = null, viewport = null) {
     };
     try {
         const parsed = JSON.parse(content);
-        const savedPrices = parsed.__chanlun_price_viewport;
+        savedPrices = parsed.__chanlun_price_viewport;
         delete parsed.__chanlun_price_viewport;
         const value = visit(parsed);
         const prices = savedPrices === undefined ? legacyPrices : savedPrices;
@@ -1384,9 +1413,8 @@ function legacyChartPriceViewport(chart) {
                     || range.m_minValue >= range.m_maxValue) continue;
                 const top = state.m_topMargin, bottom = state.m_bottomMargin;
                 if (![top, bottom].every(value => Number.isFinite(value) && value >= 0) || top + bottom >= 1) continue;
-                // Native normal-scale state excludes its saved top/bottom margins.
-                // Other legacy modes lack a sufficient public-price reference;
-                // a new save records their visible API ranges explicitly instead.
+                // 原生正常比例状态排除了其保存的top/bottom边距。
+                // 其他旧模式缺乏充分的公开价格参考；新的保存明确记录其可见API范围。
                 const span = (range.m_maxValue - range.m_minValue) / (1 - top - bottom);
                 const isMain = axis.sources.includes(main.id);
                 scales.push({pane: paneIndex, side, index, mode: 0, main: isMain,
@@ -1434,7 +1462,7 @@ function captureChartLayoutViewport(content, chart, identity = null) {
             if (validSavedPriceViewport(prices)) value.__chanlun_price_viewport = prices;
             return JSON.stringify(value);
         }
-    } catch (_) { /* A disposed/not-yet-ready chart keeps the native save. */ }
+    } catch (_) { /* 一个 disposed/not-yet-ready 图表保持原生保存。 */ }
     return content;
 }
 
@@ -1448,7 +1476,7 @@ function createSseStreamIdentifier(prefix) {
         if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
             entropy = crypto.randomUUID();
         }
-    } catch (e) { /* fall through to a local random id */ }
+    } catch (e) { /* 失败，改为使用本地随机ID */ }
     if (!entropy) {
         entropy = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     }
@@ -1459,7 +1487,7 @@ function resolveSseStreamChannel(chartId) {
     try {
         const supplied = new URLSearchParams(window.location.search || '').get('stream_channel');
         if (validSseStreamIdentifier(supplied)) return supplied;
-    } catch (e) { /* use the per-tab fallback */ }
+    } catch (e) { /* 使用每个标签页的后备方案 */ }
     const storageKey = `chanlun:sse-stream-channel:${chartId}`;
     try {
         const saved = window.sessionStorage.getItem(storageKey);
@@ -1603,9 +1631,9 @@ class ChartManager {
         this._strictReconcileEpoch = null;
         this._strictStructureSnapshot = null;
         this._strictStructureContextToken = null;
-        this._strictStructureStatus = { state: 'waiting', code: null };
         this._strictOverlayIdentity = null;
         this._strictOverlaySources = new Map();
+        this._strictStructureStatus = { state: 'waiting', code: null };
         this._strictRecoveryTimer = null;
         this._strictRecoveryAttempts = new Map();
     }
@@ -1719,7 +1747,7 @@ class ChartManager {
         if (!visibility) return;
         let shape;
         try { shape = this.chart.getShapeById?.(id); }
-        catch (_) { return; } // Cancelled tools can deliver a late property event.
+        catch (_) { return; } // 取消的工具可能在之后触发属性事件。
         const current = shape?.getProperties?.()?.intervalsVisibilities || {};
         if (shape?.setProperties && Object.entries(visibility).some(([name, value]) => current[name] !== value)) {
             if (!(this._configuringManualDrawings instanceof Set)) this._configuringManualDrawings = new Set();
@@ -2076,10 +2104,8 @@ class ChartManager {
             if (cacheKey && this.isTokenCurrent(token)) {
                 this.setDrawingsCache(cacheKey, state);
                 this._appliedManualDrawingCacheKey = cacheKey;
-                // Remote additions become editable only once this exact cached
-                // state reaches the canvas. Its server baseline must travel
-                // with it; adopting it at save-response time would instead
-                // treat still-unseen remote drawings as local deletions.
+                // 远程添加的内容只有在缓存状态达到画布时才能被编辑。服务器的基础设置也必须随之更新；如果在保存响应时采用这种状态，
+                // 那么那些尚未显示的远程绘图将被视为本地删除的内容。
                 const baseline = this._drawingCacheBaselines?.get(state);
                 if (baseline) this._setPersistedDrawingFingerprint(baseline.persistenceKey, baseline.fingerprint);
             }
@@ -2106,8 +2132,8 @@ class ChartManager {
         if (reason === 'interval-change' && this.usesManualDrawingHierarchy(interval)
                 && this._appliedManualDrawingCacheKey === cacheKey
                 && !this._is_switching_interval && !this.isApplyingDrawingState) {
-            // TradingView retains hidden drawings across interval changes.
-            // Reloading an older saved state here could erase a recent edit.
+            // TradingView 保留区间变化时的隐藏绘图。
+            // 在这里重新加载旧的保存状态可能会删除最近的修改内容。
             const token = this.beginContextSwitch(reason, symbol, interval);
             this.finishContextSwitch(token);
             if (options.redrawAutomatic !== false) this._requestChanlunDrawWhenReady({immediate: true});
@@ -2117,8 +2143,7 @@ class ChartManager {
         let currentAtFinish = false;
 
         try {
-            // Finish captured edits, then serialize restore with acknowledged
-            // saves. A late save response cannot roll back the visible baseline.
+            // 完成捕获的编辑后，请通过已确认的保存操作进行恢复序列化。如果保存响应延迟，则无法回滚到可见的基线状态。
             if (this._saveInFlight) await this._saveInFlight;
             await this.enqueueLatestDrawingSave(async () => {
                 if (!this.isTokenCurrent(token)) return;
@@ -2127,9 +2152,8 @@ class ChartManager {
                 const persistenceKey = this.getDrawingPersistenceKey('default', 'default', symbol, this.getDrawingStorageResolution(interval));
                 const failed = this._failedDrawingSnapshots?.get(JSON.stringify([symbol, this.getDrawingStorageResolution(interval)]));
                 if (failed) {
-                    // A failed write is a local draft, not a server baseline.
-                    // Restore it when returning to this symbol so it can be
-                    // retried without losing edits or suppressing conflicts.
+                    // 失败的写入操作实际上是一个本地草稿，而不是服务器端的基准数据。
+                    // 恢复它以便在返回此符号时可以重试，而不会丢失编辑或抑制冲突。
                     if (options.bypassCache) throw failed.error;
                     await this.applyUserDrawingsState(
                         this.deserializeUserDrawingsState(this.serializeUserDrawingsState(failed.state, failed)),
@@ -2227,9 +2251,8 @@ class ChartManager {
         this._dataReadyProbeIdentity = null;
         this._initialLoadDone = false;
         this._lastCompletedRenderSignature = null;
-        // Context changes invalidate both the visible strict entities and the
-        // prior readiness verdict. Keep charts veiled until the new
-        // symbol/resolution has consumed and validated its own atomic snapshot.
+        // 上下文的变化使得既有的可见严格实体以及之前的准备状态都不再有效。请保持图表隐藏状态，
+        // 直到新的symbol/resolution消耗并验证了自身的原子快照之后再进行操作。
         this._setStrictStructureStatus('waiting');
         return this._dataContextGeneration;
     }
@@ -2247,9 +2270,7 @@ class ChartManager {
         this._cancelInitialHistoryRetry();
         const generation = this._dataContextGeneration || 0;
         const key = this._currentDataIdentityKey();
-        // Symbol-change subscribers run before TradingView finishes switching
-        // series. Reset on the next task so a cancelled old request cannot leave
-        // the newly selected series permanently blank in its internal cache.
+        // 符号变更订阅者在TradingView完成切换系列之前运行。在下一个任务中重置，以确保取消的旧请求不会让新选系列在内部缓存中永久保持空白。
         this._initialHistoryRetryTimer = setTimeout(() => {
             this._initialHistoryRetryTimer = null;
             if (this._disposed || generation !== (this._dataContextGeneration || 0)
@@ -2602,8 +2623,7 @@ class ChartManager {
             historyParams: _historyParams,
         });
         if (screeningEvidence) {
-            // Frozen evidence uses the same renderer and settings. Never mix a
-            // subsequent live candle or SSE structure into the saved snapshot.
+            // 冻结的证据使用相同的渲染器和设置。绝不将后续的实时K线或SSE结构混入保存的快照中。
             this.udf_datafeed.subscribeBars = function () {};
             this.udf_datafeed.unsubscribeBars = function () {};
         }
@@ -2709,14 +2729,12 @@ class ChartManager {
         this._onlineHandler = () => {
             clog('[SSE] 网络恢复(online), 标记重连后补齐 + 主动重连 SSE');
             this._needResetOnNextData = true;
-            try { this._openSseStream(); } catch (e) { /* ignore */ }
+            try { this._openSseStream(); } catch (e) { /* 忽略 */ }
         };
         if (typeof window !== 'undefined') {
             window.addEventListener('online', this._onlineHandler);
-            // EventSource.close() is not enough behind every FRP/proxy: the
-            // backend half can remain established after an iframe disappears.
-            // Explicit page lifecycle cleanup prevents those ghosts from
-            // exhausting the account's realtime-stream allowance.
+            // EventSource.close() 不足以在每个 FRP/代理后方保障：后端部分可在 iframe 消失后仍保持连接。
+            // 显式页面生命周期清理可防止这些幽灵消耗账户的实时流配额。
             this._pageHideHandler = event => this._handlePageHide(event);
             this._pageShowHandler = () => {
                 if (!this._disposed) {
@@ -2747,14 +2765,14 @@ class ChartManager {
                 if (window.SseGap.computeWatchdogReset(market, viewLatestSec, nowSec, periodSec)) {
                     this._doReset(resKey, 'watchdog', viewLatestSec);
                 }
-            } catch (e) { /* ignore */ }
+            } catch (e) { /* 忽略 */ }
         }, 20000);
 
         const self = this;
         const drawing_client_id = "chanlun_pro_" + Utils.get_market() + "_" + this.id;
         const client_id = window.WorkspaceDevice?.layoutClient(drawing_client_id) || drawing_client_id;
-        // The server derives the real storage owner from the authenticated
-        // session.  This placeholder only satisfies TradingView's URL contract.
+        this._savedChartPreferenceKey = `${Utils.get_market()}_saved_chart_${this.id}`;
+        // 服务器根据认证会话确定真实存储所有者。此占位符仅满足 TradingView 的 URL 合约。
         const user_id = "session";
         const drawingManifestState = {
             loaded: false,
@@ -2801,13 +2819,26 @@ class ChartManager {
         const save_load_adapter = {
             getAllCharts: function () {
                 return fetch("/tv/1.1/charts?client=" + client_id + "&user=" + user_id)
-                    .then(res => res.json())
-                    .then(res => res.status === 'ok' ? res.data : []);
+                    .then(res => {
+                        if (!res.ok) throw new Error('chart layout list failed: HTTP ' + res.status);
+                        return res.json();
+                    })
+                    .then(res => {
+                        if (res.status !== 'ok' || !Array.isArray(res.data)) throw new Error('chart layout list was rejected');
+                        return res.data;
+                    });
             },
             removeChart: function (chartId) {
                 return fetch("/tv/1.1/charts?client=" + client_id + "&user=" + user_id + "&chart=" + chartId, { method: "DELETE" })
                     .then(res => res.json())
-                    .then(res => res.status === 'ok');
+                    .then(res => {
+                        const removed = res.status === 'ok';
+                        if (removed && self._selectedChartLayoutId() === String(chartId)) {
+                            self._chartLayoutSelectionGeneration = (self._chartLayoutSelectionGeneration || 0) + 1;
+                            self._rememberChartLayout(null);
+                        }
+                        return removed;
+                    });
             },
             saveChart: function (chartData) {
                 clog("[DEBUG-CHARTS] saveChart called", chartData);
@@ -2831,6 +2862,8 @@ class ChartManager {
                             throw new Error((res && res.message) || "chart layout save returned no id");
                         }
                         if (prepareSavedChartLayout(savedContent).hasViewport) self._hasSavedViewport = true;
+                        self._chartLayoutSelectionGeneration = (self._chartLayoutSelectionGeneration || 0) + 1;
+                        self._rememberChartLayout(res.id);
                         return res.id;
                     })
                     .catch(err => {
@@ -2840,6 +2873,13 @@ class ChartManager {
             },
             getChartContent: function (chartId) {
                 clog("[DEBUG-CHARTS] getChartContent called", chartId);
+                const startup = self._restoringChartLayout?.id === String(chartId)
+                    ? self._restoringChartLayout : null;
+                if (!startup) {
+                    self._chartLayoutSelectionGeneration = (self._chartLayoutSelectionGeneration || 0) + 1;
+                    self._startupLayoutSelectionChanged = true;
+                }
+                const request = self._chartLayoutContentRequest = (self._chartLayoutContentRequest || 0) + 1;
                 self._loadingSavedLayout = true;
                 self._pendingSavedPriceViewport = null;
                 self._savedPriceViewportAttempts = 0;
@@ -2847,16 +2887,26 @@ class ChartManager {
                 return fetch("/tv/1.1/charts?client=" + client_id + "&user=" + user_id + "&chart=" + chartId)
                     .then(res => res.json())
                     .then(res => {
-                        if (res.status !== 'ok') return null;
+                        if (res.status !== 'ok' || request !== self._chartLayoutContentRequest) return null;
                         const useWorkspace = new URLSearchParams(window.location.search || '').get('workspace_layout') === '1';
                         const current = self.chart && self.widget?.symbolInterval?.();
-                        const target = useWorkspace ? {symbol: current?.symbol || Utils.get_market() + ':' + Utils.get_code(),
-                            interval: String(current?.interval || getInitialChartInterval(self.id))} : null;
+                        const target = startup?.target || (useWorkspace ? {symbol: current?.symbol || Utils.get_market() + ':' + Utils.get_code(),
+                            interval: String(current?.interval || getInitialChartInterval(self.id))} : null);
                         const layout = prepareSavedChartLayout(res.data.content, target);
                         self._hasSavedViewport = layout.hasViewport;
                         self._pendingSavedPriceViewport = layout.priceViewport;
+                        if (layout.content === null) return null;
+                        self._rememberChartLayout(chartId);
+                        // 从服务端加载时，图表库要求 content 是序列化的原生图表状态。
+                        const value = JSON.parse(layout.content);
+                        if (Array.isArray(value.charts)) return JSON.stringify({...res.data, content:layout.content});
+                        if (value.content && typeof value.content === 'object') {
+                            return JSON.stringify({...value, content:JSON.stringify(value.content)});
+                        }
                         return layout.content;
-                    }).finally(() => { self._loadingSavedLayout = false; });
+                    }).finally(() => {
+                        if (request === self._chartLayoutContentRequest) self._loadingSavedLayout = false;
+                    });
             },
             getAllStudyTemplates: function () {
                 return fetch("/tv/1.1/study_templates?client=" + client_id + "&user=" + user_id)
@@ -2915,8 +2965,7 @@ class ChartManager {
                     resolution: String(resolution),
                 });
                 return self.enqueueDrawingStateSave(persistenceKey, processedState, function () {
-                    // Read the acknowledged baseline when this queued save
-                    // actually starts, after any preceding save has finished.
+                    // 读取已确认的基线，当此排队保存实际开始时，此前的保存已结束。
                     const baseline=self._persistedDrawingFingerprints?.get(persistenceKey);
                     const body={state:processedState,base_state:baseline!==undefined?JSON.parse(baseline)
                         :{schema:USER_DRAWING_STATE_SCHEMA,sources:{},groups:{}}};
@@ -3108,7 +3157,7 @@ class ChartManager {
         this._drawingManifestPromise = this.readOnlySnapshot === true ? Promise.resolve(null) : preloadDrawingManifest();
 
         const initialChartInterval = getInitialChartInterval(this.id);
-        const viewportOptions = chartWidgetViewportOptions(initialChartInterval);
+        const viewportOptions = chartWidgetViewportOptions(initialChartInterval, Utils.get_market());
 
         this.widget = new TradingView.widget({
             // loading_screen 让 widget 内部加载阶段显示 spinner 而非空白
@@ -3131,9 +3180,9 @@ class ChartManager {
             // 再 setVisibleRange 拉取第二批历史并把自动结构重画一遍。
             datafeed: this.udf_datafeed,
             library_path: this.readOnlySnapshot === true ? "/static/charting_library/" : "static/charting_library/",
-            // The widget contract accepts only lowercase "light" / "dark".
-            // Older account state stores "Light"; normalize it before schema
-            // validation instead of relying on TradingView's fallback.
+            custom_css_url: CHART_LEGEND_CSS,
+            // 图表组件仅接受小写 "light" / "dark"。
+            // 旧账户状态信息存储在"Light"中；请在验证模式之前将这一信息标准化，而不是依赖TradingView的备用方案。
             theme: normalizeChartTheme(Utils.get_local_data("theme")),
             overrides: {...window.ChartColors?.seriesOverrides,
                 ...(window.WorkspaceDevice?.isPhone ? {'scalesProperties.fontSize':10,
@@ -3142,18 +3191,19 @@ class ChartManager {
             numeric_formatting: { decimal_sign: "." },
             time_frames: [], timezone: getMarketTimezone(Utils.get_market()), locale: "zh",
             symbol_search_request_delay: 100, auto_save_delay: 5, study_count_limit: 100,
-            disabled_features: [...CHART_DISABLED_FEATURES,
+            disabled_features: [...CHART_DISABLED_FEATURES, 'create_volume_indicator_by_default',
                 ...(screeningEvidence ? ['header_symbol_search', 'header_compare', 'header_resolutions'] : []),
                 ...(this.readOnlySnapshot === true ? ['header_saveload', 'use_localstorage_for_settings', 'left_toolbar',
                     'header_symbol_search', 'header_compare'] : [])],
             enabled_features: viewportOptions.enabledFeatures,
             save_load_adapter: save_load_adapter,
             client_id: client_id,
-            user_id: "session", load_last_chart: this.readOnlySnapshot === true ? false : shouldLoadLastChart(),
+            // 图表在准备就绪后以保存的身份明确恢复。
+            // 显式符号覆盖库的load_last_chart。
+            user_id: "session", load_last_chart: false,
             custom_indicators_getter: this.getCustomIndicators,
             // TradingView 会在画布放不下时忽略 setVisibleRange 的 from。
-            // 1m 中枢观察页采用 0.01 最小间距，使当前完整缓存
-            // （约万根）可以在半屏卡片内一次展示；其他图保持原值控制计算量。
+            // 美股 30m 和中枢观察页 1m 需允许更小的柱间距，才能在窄图表中显示完整范围。
             time_scale: {
                 min_bar_spacing: this.exportMinBarSpacing ?? viewportOptions.minBarSpacing,
             },
@@ -3162,19 +3212,88 @@ class ChartManager {
         return this;
     }
 
-    getCustomIndicators(PineJS) {
-        if (typeof TvIdxMACDBackend === 'undefined') {
-            return Promise.resolve([]);
+    _selectedChartLayoutId() {
+        const value = Utils.get_local_data(this._savedChartPreferenceKey);
+        return /^[1-9][0-9]{0,18}$/.test(String(value)) ? String(value) : null;
+    }
+
+    _rememberChartLayout(id) {
+        const value = id === null ? null : String(id);
+        if (this._selectedChartLayoutId() === value) return;
+        if (this.readOnlySnapshot !== true && this._savedChartPreferenceKey
+            && typeof Utils.set_local_data === 'function') {
+            Utils.set_local_data(this._savedChartPreferenceKey, value);
         }
-        return Promise.resolve([
-            TvIdxMACDBackend.idx(PineJS),
-            TvIdxAMA.idx(PineJS), TvIdxATR.idx(PineJS), TvIdxCDBB.idx(PineJS),
-            TvIdxCMCM.idx(PineJS), TvIdxFCX.idx(PineJS),
-            TvIdxHDLY.idx(PineJS), TvIdxHeima.idx(PineJS), TvIdxHLBLW.idx(PineJS),
-            TvIdxHLFTX.idx(PineJS), TvIdxKDJ.idx(PineJS), TvIdxLTQS.idx(PineJS),
-            TvIdxMA.idx(PineJS), TvIdxMACDBL.idx(PineJS), TvIdxVegasMA.idx(PineJS),
-            TvIdxVOL.idx(PineJS),
-        ].map(study => window.ChartColors?.customDefaults(study) || study));
+    }
+
+    async restoreLastChartLayout() {
+        if (this._savedChartRestoreAttempted || this.readOnlySnapshot === true
+            || !this.save_load_adapter || typeof this.widget?.loadChartFromServer !== 'function') return false;
+        const query = new URLSearchParams(window.location.search || '');
+        if (query.has('screening_source') || query.has('screening_point')) return false;
+        const selected = this._selectedChartLayoutId();
+        if (!selected && !shouldLoadLastChart()) return false;
+        this._savedChartRestoreAttempted = true;
+        const widget = this.widget;
+        const generation = this._chartLayoutSelectionGeneration || 0;
+        try {
+            const layouts = await this.save_load_adapter.getAllCharts();
+            if (this._disposed || this.widget !== widget
+                || generation !== (this._chartLayoutSelectionGeneration || 0)) return false;
+            const saved = layouts.find(layout => String(layout.id) === selected) || layouts[0];
+            if (!saved) { this._rememberChartLayout(null); return false; }
+            const current = widget.symbolInterval?.();
+            const startup = {id:String(saved.id), target:{
+                symbol:current?.symbol || Utils.get_market() + ':' + Utils.get_code(),
+                interval:String(current?.interval || getInitialChartInterval(this.id))}};
+            this._restoringChartLayout = startup;
+            try {
+                await widget.loadChartFromServer({id:saved.id, name:saved.name,
+                    image_url:saved.image_url || '', modified_iso:Number(saved.timestamp) || 0,
+                    short_symbol:saved.symbol, interval:saved.resolution});
+                if (this._disposed || this.widget !== widget
+                    || generation !== (this._chartLayoutSelectionGeneration || 0)) return false;
+                this.chart = widget.activeChart();
+                applyChartDisplayTimezone(this.chart);
+                this._rememberChartLayout(saved.id);
+                return true;
+            } finally {
+                if (this._restoringChartLayout === startup) this._restoringChartLayout = null;
+            }
+        } catch (error) {
+            console.warn('[CHARTS] restore selected chart layout failed', error);
+            return false;
+        }
+    }
+
+    async restoreInitialChartState() {
+        const widget = this.widget;
+        const restored = await this.restoreLastChartLayout();
+        if (this._disposed || this.widget !== widget) return;
+        // 指标副图就绪后再恢复手工画线，图表库才能找到画线依附的指标。
+        await Promise.all([this.ensureInitialChartStudies(restored),
+            this.reloadDrawingsForCurrentContext('initial-load')]);
+    }
+
+    async ensureInitialChartStudies(restored) {
+        // 在保存后的布局加载并复制其音量研究之后，原生自动音量创建功能就可以完成了。只有在确定没有恢复之前的布局时，才需要显式添加空白图表。
+        if (!restored && !this._startupLayoutSelectionChanged) {
+            try {
+                if (typeof this.chart?.getAllStudies === 'function'
+                    && typeof this.chart.createStudy === 'function'
+                    && this.chart.symbolExt?.()?.has_no_volume !== true
+                    && !this.chart.getAllStudies().some(study => study.name === 'Volume')) {
+                    await this.chart.createStudy('Volume', true, false);
+                }
+            } catch (error) {
+                console.warn('[CHARTS] initialize default Volume failed', error);
+            }
+        }
+        return this.ensureRequestedDefaultStudies();
+    }
+
+    getCustomIndicators(PineJS) {
+        return window.ChartColors.loadCustomStudies(PineJS);
     }
 
     ensureRequestedDefaultStudies() {
@@ -3198,7 +3317,7 @@ class ChartManager {
                 console.warn("[CHARTS] read default studies failed", e);
             }
 
-            // This view has no automatic studies; saved user studies still belong to the layout.
+            // 该视图没有自动生成的研究报告；已保存的用户研究报告仍然属于布局部分。
             if (!requested.length) return [];
 
             const studyIds = [];
@@ -3240,17 +3359,21 @@ class ChartManager {
         return pending;
     }
 
-    applyMacdColors(studyId = null) {
+    applyStudyColors(studyId = null) {
         const chart=this.widget?.activeChart?.() || this.chart;
         if (!window.ChartColors || !chart?.getAllStudies) return;
         for (const item of chart.getAllStudies()) {
-            if (item.name !== 'MACD' || (studyId !== null && item.id !== studyId)) continue;
+            if (studyId !== null && item.id !== studyId) continue;
+            if (item.name !== 'MACD' && item.name !== 'MA均线') continue;
             try {
                 const study=chart.getStudyById(item.id);
-                const overrides=window.ChartColors.macdHistogramOverrides(item.name,study.getStyleValues());
+                const values=study.getStyleValues();
+                const overrides=item.name === 'MA均线'
+                    ? window.ChartColors.maColorOverrides(values)
+                    : window.ChartColors.macdHistogramOverrides(item.name,values);
                 if(overrides)study.applyOverrides(overrides);
             } catch (error) {
-                console.warn('[CHARTS] restore MACD histogram colors failed',error);
+                console.warn('[CHARTS] restore study colors failed',item.name,error);
             }
         }
     }
@@ -3352,8 +3475,9 @@ class ChartManager {
                         </div>
                         <div id="${menuId}_lvl_detail" style="display:none;font-size:13px;color:#687386;line-height:20px;
                             padding:5px 0 5px 14px;border-left:2px solid #dce3eb;margin:3px 0 5px 4px;">
-                            分型、笔和线段来自当前图的 K 线。1m、5m、30m 选项读取对应行情周期各自计算的结构并叠加到当前图。
-                            L1、L2 是同一行情周期内递归得到的结构级别，不等同于其他分钟周期。
+                            ${window.ChartStructureReconcile?.normalizeFrozenSnapshot(self._strictStructureSnapshot)?.source_engine === 'archived-segment-structure'
+                                ? '这是旧版历史结果，笔与线段使用不同来源。'
+                                : '线段由当前图中的笔构成；中枢和信号使用其中已确认的线段。'}中枢只显示当前行情周期的本级结构。
                         </div>
 
                         ${_grpTitle('基础结构')}
@@ -3367,7 +3491,7 @@ class ChartManager {
 
                         ${_grpTitle('中枢')}
                         ${_cbRow('center_all', '中枢总开关')}
-                        <div style="padding-left:14px;">${_periods.length ? _periodRows('center', '中枢') : _levelRows('center', '中枢')}</div>
+                        <div style="padding-left:14px;">${_periods.length ? _cbRow(`center_period_${_ownPeriod}`, `${_ownPeriod} 中枢`) : _cbRow('center_L0', '本级中枢')}</div>
 
                         ${_grpTitle('一、二、三类买卖点提醒')}
                         ${_cbRow('point_all', '提醒总开关')}
@@ -3548,27 +3672,25 @@ class ChartManager {
             if (sk) sk.remove();
             this.chart = this.widget.activeChart();
             if (!this.chart) return;
+            applyChartDisplayTimezone(this.chart);
             this.applyDeviceDensity();
-            this.applyMacdColors();
+            this.applyStudyColors();
             this.widget.subscribe('study_event', (id, kind) => {
                 if (kind !== 'create' && kind !== 'paste_study') return;
                 const widget=this.widget;
-                // TradingView emits creation before it finishes applying the
-                // browser's saved indicator defaults. Correct the final state.
+                // TradingView 在应用浏览器保存的指标默认值之前发出创建事件。修正最终状态。
                 setTimeout(() => {
-                    if (!this._disposed && this.widget === widget) this.applyMacdColors(id);
+                    if (!this._disposed && this.widget === widget) this.applyStudyColors(id);
                 }, 0);
             });
 
-            this.ensureRequestedDefaultStudies().catch((e) => {
-                console.warn("[CHARTS] initialize requested default studies failed", e);
-            });
             this._alignResolutionOnReady();   // 按真实周期校正显示配置(构造 _curResolution 仅为猜测)
             this.widget.subscribe('chart_loaded', () => {
-                this.applyDeviceDensity();
-                this.applyMacdColors();
-                if (!this._pendingSavedPriceViewport) return;
                 this.chart = this.widget.activeChart();
+                applyChartDisplayTimezone(this.chart);
+                this.applyDeviceDensity();
+                this.applyStudyColors();
+                if (!this._pendingSavedPriceViewport) return;
                 const restoreWhenReady = () => this._scheduleChartStableReady(
                     this._dataContextGeneration || 0, this._currentDataIdentityKey());
                 if (this.chart?.dataReady(restoreWhenReady) === true) restoreWhenReady();
@@ -3585,7 +3707,7 @@ class ChartManager {
             this.chart.onIntervalChanged().subscribe(null, (i) => this.handleIntervalChange(i));
             // 先进入人工画线恢复阶段，再消费 dataReady。否则极快的缓存命中会先画
             // 自动结构，随后 removeAllShapes 清空并二次补绘，造成首屏“先少后全”。
-            this.reloadDrawingsForCurrentContext('initial-load');
+            this.restoreInitialChartState().catch(error => console.warn('[CHARTS] 图表布局及画线初始化失败',error));
             this.chart.onDataLoaded().subscribe(
                 null,
                 () => this.handleDataReady(
@@ -3619,11 +3741,9 @@ class ChartManager {
 
             // 注入 MACD 区间统计（工具栏按钮 + 右键菜单 + 侧边面板），依赖 chart/widget 已就绪
             try {
-                if (window.MacdStats && typeof window.MacdStats.attach === 'function') {
-                    window.MacdStats.attach(this);
-                }
+                window.MacdIntervalAnalysis?.attach(this);
             } catch (e) {
-                console.warn("[DEBUG-CHARTS] MacdStats.attach failed", e);
+                console.warn("[DEBUG-CHARTS] MacdIntervalAnalysis.attach failed", e);
             }
 
             this.widget.subscribe('drawing_event', (id, eventType) => {
@@ -3713,9 +3833,8 @@ class ChartManager {
     _protectDrawingPickerFocus(select) {
         this._releaseDrawingPickerFocus();
         if (this._disposed) return;
-        // TradingView's window-level click handler blurs non-input elements
-        // inside this button toolbar, including our native select popup.
-        // Suspend that marker only while this picker owns the interaction.
+        // TradingView's 窗口级点击处理程序会模糊此按钮工具栏内非输入元素，包括我们的原生下拉选择框。
+        // 暂停该标记仅在该选择器拥有交互时。
         const attribute = 'data-mouse-click-auto-blur';
         const ancestors = [];
         for (let parent = select.parentElement; parent; parent = parent.parentElement) {
@@ -3811,7 +3930,7 @@ class ChartManager {
             });
             grp.appendChild(select);
         }
-        // Stack short action labels inside the narrow native toolbar.
+        // 在狭窄的默认工具栏中，堆栈操作标签位于较短的位置。
             const row = doc.createElement('div');
             row.style.cssText = 'display:flex; flex-direction:column; gap:5px; align-items:center;';
             const mk = (tool, isBox) => {
@@ -3960,9 +4079,8 @@ class ChartManager {
         if (!symbol?.ticker) return;
         const [marketRaw, code] = symbol.ticker.split(":");
         if (!marketRaw || !code) return;
-        // TradingView also emits this event for resetData() on the SAME
-        // symbol. During the one completed-snapshot reload, do not treat it
-        // as a user switch, clear the in-flight guard, or reopen the veil.
+        // TradingView 也在此事件中触发 resetData() 的调用，针对 SAME 符号。在一次完成快照重新加载期间，不要将其视为用户切换，
+        // 清除正在进行的保护机制，或重新打开帷幕。
         if (this._strictInitialReloadIdentity
             && this._strictInitialReloadIdentity === this._currentDataIdentityKey()
             && this._strictNormalizeSymbol(symbol.ticker)
@@ -4015,9 +4133,7 @@ class ChartManager {
         this._curResolution = newResolution;
     }
 
-    // Finding 1(审计 MED):chart 就绪后按真实周期校正 _curResolution。构造函数的 _curResolution 是猜测
-    // (localStorage 或 '1'),可能与 TV 实际显示周期(load_last_chart 存档 / TV 默认日线)不符;就绪后以
-    // chart.resolution() 为准,否则首次加载 toggle 会把显示配置存到错误周期 key。
+    // 图表就绪后按实际周期读取显示设置，兼容恢复存档时切换周期。
     _alignResolutionOnReady() {
         try {
             const realRes = (this.chart && this.chart.resolution) ? this.chart.resolution() : null;
@@ -4138,14 +4254,17 @@ class ChartManager {
             // 各周期默认视窗跨度(日历天);跨度按天数,外汇 24h 连续→根数多,A股有夜盘缺口→根数少,均显示充足缠论。
             // 白名单只列分钟~月线;未列出的周期(秒线10S/30S、季线3M、年线12M等)直接跳过不拉宽——
             // 否则 6 天 fallback 对秒线会触发拉数万根、对季/年线又过窄;且这些周期 TV 默认视窗本就够宽。
-            // 5m、30m 展开约 90 天，便于观察本周期线段与中枢。
+            // 美股 30m 和日线的显示范围与后端默认回看窗口对齐。
+            const usHistoryDays = resKey.startsWith('us:')
+                ? { '30': 730, 'D': 2190, '1D': 2190 }[String(si.interval).toUpperCase()]
+                : undefined;
             // 当前中枢页的 1m 适配已加载的全部历史，其他场景使用下方周期跨度。
             const SPAN_DAYS = { '1': 2, '2': 3, '3': 3, '5': 90, '10': 8, '15': 12, '30': 90, '60': 90, '120': 120, '180': 150, '240': 200, '1D': 800, '2D': 700, '1W': 1825, '1M': 5475 };
             const showAllLoadedBars = (
                 lowestCenterReviewPage()
                 && String(si.interval) === '1'
             );
-            const days = SPAN_DAYS[si.interval];
+            const days = usHistoryDays ?? SPAN_DAYS[si.interval];
             if (!showAllLoadedBars && !days) {
                 this._viewSetFor = key;
                 this._viewSetGeneration = contextGeneration;
@@ -4162,7 +4281,7 @@ class ChartManager {
                 !visibleOutsideLoadedBars
                 && (
                     alreadyShowsAllLoadedBars
-                    || (!showAllLoadedBars && (vr.to - vr.from) >= span * 0.7)
+                    || (!showAllLoadedBars && !usHistoryDays && (vr.to - vr.from) >= span * 0.7)
                 )
             ) {
                 this._viewSetFor = key;
@@ -4236,13 +4355,13 @@ class ChartManager {
                     ) return;
                     const v = this.chart.getVisibleRange();
                     const targetTo = Number(
-                        showAllLoadedBars || visibleOutsideLoadedBars
+                        showAllLoadedBars || usHistoryDays || visibleOutsideLoadedBars
                             ? lastBarSec
                             : v?.to
                     );
                     const targetFrom = showAllLoadedBars
                         ? firstBarSec
-                        : visibleOutsideLoadedBars
+                        : visibleOutsideLoadedBars && !usHistoryDays
                             ? Math.max(firstBarSec, targetTo - span)
                             : targetTo - span;
                     if (
@@ -4258,11 +4377,8 @@ class ChartManager {
                         from: targetFrom,
                         to: targetTo,
                     });
-                    // TradingView can reject while its series is between the old
-                    // and new symbol even though symbolInterval already reports
-                    // the new identity. Consume that rejection and retry after a
-                    // short settle window; otherwise Chrome reports an uncaught
-                    // `Value is null` and the default range remains too narrow.
+                    // TradingView 可在系列处于旧符号与新符号之间时拒绝，即使 symbolInterval 已报告新身份。消费该拒绝并短时间窗口后重试；
+                    // 否则 Chrome 会报告未捕获的 `Value is null`，默认范围仍过窄。
                     if (result != null && typeof result.then === 'function') {
                         Promise.resolve(result).then(
                             settleSuccessfulApply,
@@ -4350,8 +4466,7 @@ class ChartManager {
         if (!entityId) return Promise.resolve(false);
         if (!(this._reconcileOwnedIds instanceof Set)) this._reconcileOwnedIds = new Set();
         if (!(this._pendingRemovalIds instanceof Set)) this._pendingRemovalIds = new Set();
-        // late async create 可能尚未进入 container；先登记所有权，删除静默失败时
-        // sweep 仍能识别它是自动图形。
+        // 异步创建的图形可能尚未出现在容器中，先登记标识，便于后续清理。
         this._markAutomaticShapeId(entityId);
         this._pendingRemovalIds.add(entityId);
 
@@ -4520,7 +4635,7 @@ class ChartManager {
             && identity === this._currentDataIdentityKey()
             && !this._strictStructureReadyForCurrentContext();
         this._strictRecoveryTimer = setTimeout(async () => {
-            // Keep the timer occupied while the status request is in flight.
+            // 保持定时器在状态请求期间处于占用状态。
             if (!isCurrent()) { this._strictRecoveryTimer = null; return; }
             const context = this.widget?.symbolInterval?.();
             const hp = this.udf_datafeed?._historyProvider;
@@ -4540,7 +4655,7 @@ class ChartManager {
                     packet = await response.json();
                     state = packet.state;
                 }
-            } catch (error) { /* Temporary transport failures do not erase candles. */ }
+            } catch (error) { /* 临时传输故障不会抹去K线。 */ }
             finally { clearTimeout(timeout); }
             if (!isCurrent()) return;
             this._strictRecoveryTimer = null;
@@ -4549,8 +4664,7 @@ class ChartManager {
                     if (packet?.patch && hp?.applyStructurePatch?.(packet.patch, {
                         symbol: context.symbol, resolution: context.interval,
                     })) {
-                        // Candles and the viewport are already installed. Refresh
-                        // only the indicator study and the automatic structures.
+                        // Candles 和 viewport 已安装。仅刷新指标研究和自动结构。
                         this._refreshPatchedIndicators();
                         this.debouncedDrawChanlun?.cancel?.();
                         this._requestChanlunDrawWhenReady({ immediate: true });
@@ -4562,18 +4676,15 @@ class ChartManager {
                 state = 'invalid';
             }
             if (state === 'complete') {
-                // One cache-backed reload installs the completed atomic snapshot.
-                // Pending polls never set force_refresh or repeat the calculation.
+                // 一个基于缓存的重新加载安装完成的原子快照。
+                // 待处理的轮询从未设置 force_refresh 或重复计算。
                 this.widget?.resetCache?.();
                 this._resetDataReadyContext();
                 this._strictInitialReloadIdentity = identity;
                 this._latestAppliedBarTime = null;
                 this.chart?.resetData?.();
-                // The candle preview may draw again before the completed
-                // history response is installed. Reserve this slot throughout
-                // that reload so it cannot start another status/reset cycle.
-                // Ready/disposal/context changes cancel the timer normally;
-                // a lost response resumes the read-only status check.
+                // 蜡烛预览可能在完整历史响应安装前再次绘制。在此期间保留此槽位，以防止启动另一个状态/重置循环。
+                // 图表就绪、销毁或切换时会取消计时。若响应丢失，计时器会再次查询状态。
                 const reloadGeneration = this._dataContextGeneration || 0;
                 this._strictRecoveryTimer = setTimeout(() => {
                     this._strictRecoveryTimer = null;
@@ -4756,6 +4867,7 @@ class ChartManager {
 
     _strictRenderGroups(snapshot, context) {
         const api = this._strictApi();
+        snapshot = api.normalizeFrozenSnapshot(snapshot);
         const groups = new Map();
         const annotationSlots = new Map();
         const sourceFrequency = snapshot.source_frequency;
@@ -4774,8 +4886,7 @@ class ChartManager {
                 const key = `${anchor.time}:${anchor.price_tick ?? anchor.price}`;
                 const slot = annotationSlots.get(key) || 0;
                 annotationSlots.set(key, slot + 1);
-                // Keep the true price/time anchor. Separate coincident text rows,
-                // including hidden marks so toggles do not move other labels.
+                // 保持真实的价格/时间锚点。分离重合的文本行，包括隐藏的标记，以便切换操作不会移动其他标签。
                 item.display_label = '\n'.repeat(slot) + chartSignalLabel(item);
                 if (item.point_id) item.exit_plan = snapshot.point_exit_plans?.[item.point_id] || null;
             }
@@ -4785,6 +4896,59 @@ class ChartManager {
             groups.get(scope).push(item);
         };
         for (const [depth, level] of snapshot.levels.entries()) {
+            if (snapshot.source_engine === 'chanlun-local-lessons-v1') {
+                if (level.structural_level !== depth || level.origin !== 'local_lessons'
+                    || !Array.isArray(level.centers)) {
+                    throw new Error('local lesson level is invalid');
+                }
+                for (const item of [...level.centers, ...(level.center_previews || [])]) {
+                    if (!['lesson_center', 'lesson_center_preview'].includes(item.render_kind)
+                        || item.structural_level !== depth || !Array.isArray(item.points)
+                        || item.points.length !== 2 || item.available_at > snapshot.source_closed_at
+                        || item.points.some(p => !Number.isInteger(p.time) || !Number.isFinite(p.price))) {
+                        throw new Error('local lesson geometry is invalid');
+                    }
+                    if (item.render_kind === 'lesson_center' && !item.preview) {
+                        validateStrictCenterRenderContract(item, depth, false, true);
+                    }
+                    add(item, depth);
+                }
+                for (const item of level.points || []) {
+                    if (!['point_confirmed', 'point_approaching'].includes(item.render_kind)
+                        || item.calculation_source !== snapshot.source_engine) {
+                        throw new Error('local lesson signal is invalid');
+                    }
+                    add(item, depth);
+                }
+                continue;
+            }
+            if (['archived-segment-structure', 'shared-pen-segments-v1'].includes(snapshot.source_engine)) {
+                if (level.structural_level !== depth || level.native_level !== depth + 1
+                    || level.origin !== 'segment_decomposition' || !Array.isArray(level.centers)) {
+                    throw new Error('source engine level is invalid');
+                }
+                for (const item of level.centers) {
+                    if (item.render_kind !== 'segment_center' || item.schema !== 'chanlun-segment-center'
+                        || !item.native || typeof item.open !== 'boolean'
+                        || !Array.isArray(item.points) || item.points.length !== 2
+                        || item.points.some(p => !Number.isInteger(p.time) || !Number.isFinite(p.price))) {
+                        throw new Error('source engine geometry is invalid');
+                    }
+                    if (depth === 0 && snapshot.source_engine === 'shared-pen-segments-v1') {
+                        validateSourceCenterLineCore(item, snapshot);
+                    }
+                    add(item, depth, item.native_id || 'L' + (depth + 1));
+                }
+                for (const item of level.points || []) {
+                    if (!['point_confirmed', 'point_approaching'].includes(item.render_kind)
+                        || item.calculation_source !== (snapshot.source_engine === 'shared-pen-segments-v1'
+                            ? 'project_signal_policy_on_shared_pen_segments' : 'project_signal_policy_on_original_source_material')) {
+                        throw new Error('source signal policy is invalid');
+                    }
+                    add(item, depth);
+                }
+                continue;
+            }
             if (level.structural_level !== depth || !Array.isArray(level.centers)
                 || level.origin !== (depth === 0 ? 'native_segments' : 'completed_lower_structures')) {
                 throw new Error('chart analysis level is invalid');
@@ -4815,17 +4979,6 @@ class ChartManager {
                 if (item.draw_geometry === false) continue;
                 const label = (periodPrefix + (depth === 0 ? '' : `L${depth}`)).replace(/·$/, '');
                 add(item, depth, label);
-            }
-            for (const item of level.trend_shapes || []) {
-                if (item.schema !== 'chanlun-chart-trend' || item.render_kind !== 'strict_trend'
-                    || !item.trend_id || !['trend', 'consolidation'].includes(item.kind)
-                    || !['forming', 'complete', 'locked'].includes(item.state)
-                    || item.source_kind !== (depth === 0 ? 'segment' : 'trend_type')
-                    || !Array.isArray(item.center_ids) || !item.center_ids.length
-                    || !Array.isArray(item.points) || item.points.length !== 2) {
-                    throw new Error('chart trend type evidence is invalid');
-                }
-                add(item, depth);
             }
             for (const item of level.points || []) {
                 if (!['point_confirmed', 'point_approaching'].includes(item.render_kind)
@@ -4877,38 +5030,8 @@ class ChartManager {
         return groups;
     }
 
-
-
-
-
-
-
-
-
     _createStrictShape(item, currentInterval, bars) {
         const sourceInterval = item.source_frequency || this._strictFrequencyFromResolution(currentInterval);
-        if (item.render_kind === 'user_same_level_type') {
-            const color = item.state === 'forming' ? '#b77918'
-                : item.structural_level === 0 ? '#0e9f6e'
-                : item.qualification_pending ? '#d94a5b' : '#3276c3';
-            return ChartUtils.createLineShape(this.chart, {
-                ...item, linestyle: item.state === 'locked' && !item.qualification_pending ? 0 : 2,
-            }, {color, linewidth: 2,
-                title: item.state === 'forming'
-                    ? `${sourceInterval}·同级别${item.forming_candidate ? '走势类型候选' : '待分解走势'}·形成中，不进入上级中枢`
-                    : `${sourceInterval}·用户同级别走势类型·L${item.structural_level}·${item.state}`});
-        }
-        if (item.render_kind === 'user_center_type_region') {
-            const centerRegion = item.kind === 'center_region';
-            return ChartUtils.createLineShape(this.chart, {
-                ...item, linestyle: 2,
-            }, {
-                color: centerRegion ? '#8057bd' : '#7b9aab', linewidth: 2,
-                title: centerRegion
-                    ? `${sourceInterval}·五段固定核心中枢占有的连续线段区间；所属走势类型尚待完成证`
-                    : `${sourceInterval}·相邻中枢间连接走势；所属走势类型尚待划分`,
-            });
-        }
         if (item.render_kind === 'user_physical_center_observation') {
             return ChartUtils.createZhongshuShape(this.chart, item, {
                 color: '#7b9aab', linewidth: 1,
@@ -4971,32 +5094,29 @@ class ChartManager {
                 overrides: {transparency: 100, linestyle: 2, fillBackground: false},
             });
         }
-        if (['user_parent_center', 'user_parent_center_observation'].includes(item.render_kind)) {
-            const observation = item.render_kind === 'user_parent_center_observation';
-            return ChartUtils.createZhongshuShape(this.chart, item, {
-                color: observation ? '#a087b8' : '#8057bd', linewidth: observation ? 1 : 2,
-                title: observation
-                    ? `${sourceInterval}·三个已完成下级类型重叠，中枢结构已出现；独立离返资格待确认`
-                    : `${sourceInterval}·三个已完成用户类型构成的上级中枢；正式点位未重发`,
-                overrides: {transparency: observation ? 96 : 92, linestyle: observation ? 2 : 0},
-            });
-        }
-        if (item.render_kind === 'user_fixed30m_center_window') {
-            return ChartUtils.createZhongshuShape(this.chart, item, {
-                color: item.post_gap_observation ? '#7b9aab' : '#a26bb6',
-                linewidth: item.post_gap_observation ? 2 : 1,
-                title: item.post_gap_observation
-                    ? `${sourceInterval}·30分钟固定同级别局部中枢；前段连接待分解，不是正式30分钟走势类型`
-                    : `${sourceInterval}·三个完成5分钟类型重叠形成的30分钟局部中枢；整条路径待认证`,
-                overrides: {transparency: 96, linestyle: item.post_gap_observation ? 2 : 0},
-            });
-        }
         if (item.render_kind === 'segment_unresolved_range') {
             return ChartUtils.createZhongshuShape(this.chart, item, {
                 color: '#7c8798', linewidth: 1,
                 text: `线段待判定 · ${item.pen_count}笔`,
                 title: `${item.confirmed_pen_count}笔已完成，当前线段分界仍待判定；该区域不是线段或中枢，也不作为选股确认段。`,
                 overrides: {linestyle: 2, transparency: 96},
+            });
+        }
+        if (['segment_center', 'lesson_center', 'lesson_center_preview'].includes(item.render_kind)) {
+            if (item.point_center) {
+                return ChartUtils.createLineShape(this.chart,
+                    {...item, linestyle: (item.render_kind === 'segment_center' ? item.open : item.preview)
+                        ? CHART_CONFIG.LINE_STYLES.DASHED : CHART_CONFIG.LINE_STYLES.SOLID}, {
+                        color: chainColor(chartBiIndex(sourceInterval) + 1 + item.structural_level),
+                        linewidth: 2, title: `点中枢 · L${item.structural_level + 1}${item.preview ? ' · 形成中' : ''}`,
+                    });
+            }
+            return ChartUtils.createZhongshuShape(this.chart, item, {
+                color: chainColor(chartBiIndex(sourceInterval) + 1 + item.structural_level),
+                linewidth: 2, text: '',
+                title: `中枢 · L${item.native_level || item.structural_level + 1}${item.preview ? ' · 形成中' : item.open ? ' · 延伸中' : ''}`,
+                overrides: {linestyle: item.render_kind === 'segment_center' ? (item.open ? 2 : 0)
+                    : item.preview ? 2 : 0, transparency: 94},
             });
         }
         if (['formal_center', 'center_observation', 'center_preview', 'conditional_center'].includes(item.render_kind)) {
@@ -5006,20 +5126,8 @@ class ChartManager {
                 color: observation ? getDynamicColor(sourceInterval, 'bis')
                     : chainColor(chartBiIndex(sourceInterval) + 1 + item.structural_level),
                 linewidth: observation ? 1 : style.linewidth,
-                text: item.center_label || '', title: centerEvidenceTitle(item),
+                text: '', title: centerEvidenceTitle(item),
                 overrides: {linestyle: style.linestyle, transparency: observation ? 95 : style.transparency},
-            });
-        }
-        if (item.render_kind === 'strict_trend') {
-            const label = item.kind === 'trend'
-                ? (item.direction === 'up' ? '上涨走势' : '下跌走势') : '盘整走势';
-            return ChartUtils.createLineShape(this.chart, {
-                ...item,
-                linestyle: item.state === 'forming'
-                    ? CHART_CONFIG.LINE_STYLES.DASHED : CHART_CONFIG.LINE_STYLES.SOLID,
-            }, {
-                color: chainColor(chartBiIndex(sourceInterval) + 2 + item.structural_level),
-                linewidth: 2, title: `${sourceInterval}·${label}${item.state === 'forming' ? '·形成中' : ''}`,
             });
         }
         const isDivergence = item.render_kind === 'strict_divergence';
@@ -5095,16 +5203,16 @@ class ChartManager {
         if (typeof this.chart?.getShapeById === 'function') {
             try {
                 const shape = this.chart.getShapeById(realId);
-                const title = ['formal_center', 'center_observation', 'center_preview', 'conditional_center'].includes(item.render_kind)
+                const title = ['segment_center', 'lesson_center', 'lesson_center_preview'].includes(item.render_kind)
+                    ? `${item.point_center ? '点中枢' : '中枢'} · L${item.native_level || item.structural_level + 1}${item.preview ? ' · 形成中' : item.open ? ' · 延伸中' : ''}`
+                    : ['formal_center', 'center_observation', 'center_preview', 'conditional_center'].includes(item.render_kind)
                     ? centerEvidenceTitle(item) : chartSignalLabel(item) + (
                         item.exit_plan && globalThis.PointExitInfo ? '\n' + PointExitInfo.title(item.exit_plan) : '');
                 if (shape && typeof shape.setProperties === 'function' && title) {
-                    // TradingView may ignore title in create options. Attach
-                    // the qualification to the accepted object at every density;
-                    // changing metadata must never move its verified anchors.
+                    // TradingView 可忽略创建选项中的标题。在每个密度下将资格附加到接受的对象；更改元数据时绝不能移动其已验证的锚点。
                     shape.setProperties({ title });
                 }
-            } catch (e) { /* title metadata is optional; geometry remains authoritative */ }
+            } catch (e) { /* 标题元数据是可选的；几何信息仍具有权威性。 */ }
         }
         container.push({
             id: realId,
@@ -5240,7 +5348,7 @@ class ChartManager {
     _clearStrictScope(scope, reason = 'clear') {
         if (!(this._strictContainers instanceof Map)) return;
         if (this._strictReconcileEpoch) {
-            try { this._strictReconcileEpoch.next(scope); } catch (e) { /* disposed */ }
+            try { this._strictReconcileEpoch.next(scope); } catch (e) { /* 不情愿的/不愿意的 */ }
         }
         const container = this._strictContainers.get(scope) || [];
         for (const entry of container) this.safeRemove(entry.id);
@@ -5331,8 +5439,7 @@ class ChartManager {
 
     _strictOverlayEnabled(period) {
         const cfg = this.cl_show_config || {};
-        return (cfg.center_all !== false && cfg[`center_period_${period}`] === true)
-            || (cfg.point_all !== false && cfg[`point_period_${period}`] === true);
+        return cfg.point_all !== false && cfg[`point_period_${period}`] === true;
     }
 
     _resetStrictOverlayContext(identity) {
@@ -5356,7 +5463,7 @@ class ChartManager {
             else if (state.error === 'retry_later') messages.push(`${period} 结构暂未就绪，稍后重试`);
             else if (state.error) messages.push(`${period} 结构暂不可用（${state.error}）`);
         }
-        status.textContent = messages.join('；') || '高周期叠加使用对应周期独立计算的结构快照。';
+        status.textContent = messages.join('；') || '高周期买卖点使用对应周期独立计算的信号。';
     }
 
     _validateStrictOverlaySnapshot(snapshot, period, mainSnapshot, packet = null) {
@@ -5371,7 +5478,7 @@ class ChartManager {
             || (packet && packet.source_closed_at !== snapshot.source_closed_at)
             || !Array.isArray(snapshot.levels) || !snapshot.levels.length
             || snapshot.levels[0].structural_level !== 0
-            || snapshot.levels[0].origin !== 'native_segments') {
+            || !['native_segments', 'segment_decomposition'].includes(snapshot.levels[0].origin)) {
             throw new Error('strict_overlay_context_mismatch');
         }
     }
@@ -5483,8 +5590,7 @@ class ChartManager {
                     const lowerBarTimes = new Set(validated.loadedRange.barTimes);
                     for (const [scope, items] of this._strictRenderGroups(source, validated.context)) {
                         groups.set(scope, items.filter((item) =>
-                            ['formal_center', 'center_preview'].includes(item.render_kind)
-                            || item.points.every((point) => lowerBarTimes.has(point.time))));
+                            item.points.every((point) => lowerBarTimes.has(point.time))));
                     }
                 } catch (error) {
                     state.snapshot = null;
@@ -5532,14 +5638,9 @@ class ChartManager {
             this._strictStructureSnapshot = snapshot;
             this._strictStructureSourceTimeIsClose = validated.context.sourceTimeIsClose;
             this._strictStructureContextToken = validated.contextToken;
-            this._recMaxLevel = Math.max(
-                0,
-                ...snapshot.levels.map((level) => level.structural_level),
-            );
             for (const [scope, items] of this._strictOverlayGroups(snapshot, validated, currentInterval)) {
                 groups.set(scope, items);
             }
-
             const nextScopes = new Set(groups.keys());
             const priorScopes = new Set(this._strictScopes instanceof Set ? this._strictScopes : []);
             for (const [scope, items] of groups.entries()) {
@@ -5673,9 +5774,7 @@ class ChartManager {
         // 指纹只包含当前视窗真正会进入 reconcile 的实体。SSE 补入一整年但
         // 全部落在画外的历史不应延长切换；画内分型已先按真实 K 线坐标规整，
         // 因而停牌/节假日对齐变化仍会反映到指纹中。
-        // Flask history and SSE may serialize identical objects with different
-        // key order. Compare values canonically, retaining array order and every
-        // geometry/state field so genuine revisions still invalidate the draw.
+        // Flask 历史记录和SSE 可能会以不同的键顺序序列化相同对象。按规范比较值，保留数组顺序和每个几何/状态字段，以确保真正的修改仍能无效化绘制。
         return this.drawingStateFingerprint([
             this._currentDataIdentityKey(),
             String(currentInterval || ''),
@@ -5743,10 +5842,10 @@ class ChartManager {
             const current = this.widget?.symbolInterval?.();
             symbol = symbol || current?.symbol || '';
             interval = interval || current?.interval;
-        } catch (error) { /* chart is changing symbol */ }
+        } catch (error) { /* 图表正在切换符号 */ }
         if (!symbol) {
             try { symbol = this.chart?.symbol?.() || ''; }
-            catch (error) { /* chart is not ready */ }
+            catch (error) { /* 图表未准备好 */ }
         }
         const normalized = String(symbol).trim().toLowerCase();
         if (barTimeLabel === undefined) {
@@ -5794,9 +5893,7 @@ class ChartManager {
             && Number(left.price) === Number(right.price)
         );
         let batch = null;
-        // TradingView can snap an off-window Path anchor to the left edge
-        // without adjusting its price. Clip on trading-bar positions first,
-        // preserving the visible slope across overnight/weekend gaps.
+        // TradingView 可将窗口外的 Path 锚点截断至左侧边缘，不调整其价格。先裁剪交易棒位置，保持跨过周末/节假日缺口的可见斜率。
         const barTimes = Array.isArray(bars) ? bars.map(bar => Number(bar?.time) / 1000) : [];
         const usableTimes = barTimes.length > 1 && barTimes.every((time, index) =>
             Number.isFinite(time) && (!index || time > barTimes[index - 1]));
@@ -5855,8 +5952,7 @@ class ChartManager {
 
     _baseStructureEntitiesMatch(chartData, currentInterval) {
         if (typeof this.chart?.getAllShapes !== 'function') return true;
-        // Let in-flight creation settle before treating its missing ID as a
-        // lost entity. Reconciliation verifies it once creation completes.
+        // 让未完成的创建过程先完成，再将缺失的ID视为丢失实体。核对在创建完成后验证一次。
         if (this._automaticShapeCreateCount > 0) return true;
         let present;
         try {
@@ -5988,7 +6084,6 @@ class ChartManager {
             this.obj_charts[symbolKey][type] = [];
         }
         const container = this.obj_charts[symbolKey][type];
-        const beforeCount = container.length;
         let renderList = sourceList || [];
         const sourceCount = renderList.length;
         if (useUnique) {
@@ -6283,9 +6378,7 @@ class ChartManager {
             || this._defaultViewApplyPending === true
             || !this._strictReconcileComplete()
         ) return false;
-        // A later stable redraw has already re-read every retained entity's
-        // actual TradingView coordinates. If it introduced no new strict
-        // geometry, the older deferred verification is now fully covered.
+        // 后续稳定的重绘已重新读取了每个保留实体的实际TradingView坐标。若其未引入新的严格几何信息，较早的延迟验证现已完全覆盖。
         clearTimeout(this._verifyRebuildTimer);
         this._verifyRebuildTimer = null;
         this._verifyRebuildScheduledAt = null;
@@ -6380,8 +6473,7 @@ class ChartManager {
         // 线段比笔更粗，菜单色块与基础结构使用同一颜色函数。
         const biLineStyle = getBaseStructureStyle(currentInterval, 'bis');
         const xdLineStyle = getBaseStructureStyle(currentInterval, 'xds');
-        // Restoring a saved time scale can move an existing Path to other bars
-        // without changing its ID. Verify the actual anchors as well as existence.
+        // 恢复保存的时间尺度可能将现有路径移动到其他K线而不改变其ID。验证实际的锚点以及存在性。
         const verifyBaseEntity = (item, realId) => this._autoEntityPresence(realId) !== false
             && this._strictCreatedGeometryMatches(item, realId);
         this.reconcile('bis', cfg.bi ? biRenderItems : [], from, symbolKey, (item) => safeCreate(ChartUtils.createPathShape(this.chart, item, biLineStyle), 'bi'), false, true, verifyBaseEntity);
@@ -6399,8 +6491,7 @@ class ChartManager {
         if (this._disposed) return;
         const inUse = this._automaticShapeIdsInUse();
         const hasOrphans = Array.from(this._reconcileOwnedIds || []).some(id => !inUse.has(id));
-        // A completed verification with no unreferenced entities covers an
-        // earlier sweep. Pending creates/removals retain the deferred check.
+        // 已完成无需引用的实体验证，这标志着一次较早的扫描工作已经完成。目前仍需等待creates/removals确认是否继续延迟检查。
         if (!hasOrphans && !(this._automaticShapeCreateCount > 0)
             && !(this._strictPendingCreates?.size > 0)
             && !(this._pendingRemovalIds?.size > 0)) return;
@@ -6432,7 +6523,7 @@ class ChartManager {
         return inUseIds;
     }
 
-    /** Remove only unreferenced automatic shapes; user drawings are never owned. */
+    /** 只需移除那些未被引用的自动绘制的图形；用户“绘图”功能所创建的图形从来都不属于用户自身所有。 */
     sweepOrphanShapes() {
         if (!this.chart || !this._reconcileOwnedIds) return;
         const inUseIds = this._automaticShapeIdsInUse();
@@ -6667,7 +6758,7 @@ class ChartManager {
             if (window.navigator && typeof window.navigator.sendBeacon === 'function') {
                 queued = window.navigator.sendBeacon(url);
             }
-        } catch (e) { /* fall back to keepalive fetch */ }
+        } catch (e) { /* 回退到保持存活状态，进行数据获取 */ }
         if (!queued && typeof window.fetch === 'function') {
             try {
                 window.fetch(url, {
@@ -6675,7 +6766,7 @@ class ChartManager {
                     credentials: 'same-origin',
                     keepalive: true,
                 }).catch(() => {});
-            } catch (e) { /* page teardown is best-effort */ }
+            } catch (e) { /* 页面卸载时尽力处理。 */ }
         }
     }
 
@@ -6683,7 +6774,7 @@ class ChartManager {
         const connectionId = this._sseConnectionId;
         this._sseConnectionId = null;
         if (this._sse) {
-            try { this._sse.close(); } catch (e) { /* ignore */ }
+            try { this._sse.close(); } catch (e) { /* 忽略 */ }
             this._sse = null;
         }
         if (connectionId && options.notifyServer !== false) {
@@ -6704,7 +6795,7 @@ class ChartManager {
                 this._clearSseFallback();
                 return;
             }
-            try { dpp._updateData(); } catch (e) { /* ignore */ }
+            try { dpp._updateData(); } catch (e) { /* 忽略 */ }
         }, 6000);
     }
 
@@ -6782,7 +6873,7 @@ class ChartManager {
             try {
                 const _hp = this.udf_datafeed && this.udf_datafeed._historyProvider;
                 if (_hp) _hp._refreshIfStaleOnce = true;
-            } catch (e) { /* ignore */ }
+            } catch (e) { /* 忽略 */ }
             ch.resetData();
             this._resetState[resKey] = gate.state;  // 仅真执行 reset 后落记账
             clog(`[SSE] resetData 全量补齐 reason=${reason} resKey=${resKey} backoff=${gate.state.backoffLevel}`);
@@ -6952,17 +7043,17 @@ class ChartManager {
         if (this._clDisplayButtonA11yCleanup) {
             const cleanup = this._clDisplayButtonA11yCleanup;
             this._clDisplayButtonA11yCleanup = null;
-            try { cleanup(); } catch (e) { /* already disposed */ }
+            try { cleanup(); } catch (e) { /* 已释放 */ }
         }
         if (this._clDisplayMenuOutsideCleanup) {
             const cleanup = this._clDisplayMenuOutsideCleanup;
             this._clDisplayMenuOutsideCleanup = null;
-            try { cleanup(); } catch (e) { /* already disposed */ }
+            try { cleanup(); } catch (e) { /* 已释放 */ }
         }
         const displayMenu = document.getElementById('cl_display_menu_' + this.id);
         if (displayMenu) displayMenu.remove();
         if (this._strictReconcileEpoch) {
-            try { this._strictReconcileEpoch.dispose(); } catch (e) { /* already disposed */ }
+            try { this._strictReconcileEpoch.dispose(); } catch (e) { /* 已释放 */ }
             this._strictReconcileEpoch = null;
         }
         this._closeSseStream();
@@ -7012,7 +7103,7 @@ var Charts = (function () {
             try {
                 if (!window.__cm) window.__cm = {};
                 window.__cm[id] = chartManager;
-            } catch (e) { /* ignore */ }
+            } catch (e) { /* 忽略 */ }
             return chartManager.widget;
         },
     };

@@ -1,6 +1,5 @@
 import time
 import traceback
-import math
 from typing import Dict, List, Union
 
 import pandas as pd
@@ -13,18 +12,16 @@ from chanlun import fun
 from chanlun.market import Market
 from chanlun.persistence.db import db
 from chanlun.exchange.exchange import (
-    Exchange,
     Tick,
     convert_overseas_tdx_kline_frequency,
 )
 from chanlun.exchange.kline_precision import normalize_kline_precision
-from chanlun.exchange.quote_change import quote_change_rate, quote_price
 from chanlun.persistence.file_db import FileCacheDB
-from chanlun.tools import tdx_best_ip as best_ip
+from chanlun.exchange.tdx_extended import TDXExtendedMarket
 
 
 @fun.singleton
-class ExchangeTDXFX(Exchange):
+class ExchangeTDXFX(TDXExtendedMarket):
     """
     通达信外汇行情接口
     """
@@ -39,8 +36,7 @@ class ExchangeTDXFX(Exchange):
 
         self.fdb = FileCacheDB()
 
-        # Failed constructors propagate and are not cached by either singleton
-        # layer. The normal request backoff can retry after the provider recovers.
+        # 失败的构造函数会传播并且回退，不会被单例层缓存。正常请求回退可在提供者恢复后重试。
         self.connect_info = db.cache_get("tdxex_connect_ip")
         if self.connect_info is None:
             self.connect_info = self.reset_tdx_ip()
@@ -60,16 +56,6 @@ class ExchangeTDXFX(Exchange):
                 if attempt + 1 == self._INIT_MAX_RETRY:
                     raise
                 self.reset_tdx_ip()
-
-    def reset_tdx_ip(self):
-        """
-        重新选择tdx最优服务器
-        """
-        connect_info = best_ip.select_best_ip("future")
-        connect_info = {"ip": connect_info["ip"], "port": int(connect_info["port"])}
-        db.cache_set("tdxex_connect_ip", connect_info)
-        self.connect_info = connect_info
-        return connect_info
 
     def default_code(self):
         """返回默认外汇代码"""
@@ -130,13 +116,7 @@ class ExchangeTDXFX(Exchange):
         return self.g_all_stocks
 
     def to_tdx_code(self, code):
-        """
-        转换为 tdx 对应的代码
-        """
-        code_str = str(code)
-        code_infos = code_str.split(".")
-        market_info = self.market_maps[code_infos[0]]
-        return market_info["market"], code_infos[1]
+        return super().to_tdx_code(str(code))
 
     @retry(
         stop=stop_after_attempt(3),
@@ -290,56 +270,11 @@ class ExchangeTDXFX(Exchange):
             pass
         return None
 
-    def stock_info(self, code: str) -> Union[Dict, None]:
-        """
-        获取标的名称
-        """
-        all_stock = self.all_stocks()
-        stock = [_s for _s in all_stock if _s["code"] == code]
-        if not stock:
-            return None
-        return {"code": stock[0]["code"], "name": stock[0]["name"]}
-
     def ticks(self, codes: List[str]) -> Dict[str, Tick]:
-        """
-        如果可以使用 富途 的接口，就用 富途的，否则就用 日线的 K线计算
-        使用 富途 的接口会很快，日线则很慢
-        获取日线的k线，并返回最后一根k线的数据
-        """
-        ticks = {}
         client = TdxExHq_API(multithread=True, raise_exception=True, auto_retry=False)
         with client.connect(self.connect_info["ip"], self.connect_info["port"], time_out=self._CONNECT_TIMEOUT):
-            for _code in codes:
-                _market, _tdx_code = self.to_tdx_code(_code)
-                if _market is None:
-                    continue
-                _quote = client.get_instrument_quote(_market, _tdx_code)
-                if len(_quote) > 0:
-                    _quote = _quote[0]
-                    ticks[_code] = Tick(
-                        code=_code,
-                        last=_quote["price"],
-                        buy1=_quote["bid1"],
-                        sell1=_quote["ask1"],
-                        low=_quote["low"],
-                        high=_quote["high"],
-                        volume=_quote["zongliang"],
-                        open=_quote["open"],
-                        reference_price=quote_price(_quote.get("pre_close")),
-                        rate=self._quote_rate(_quote.get("price"), _quote.get("pre_close")),
-                    )
-        return ticks
-
-    @staticmethod
-    def _quote_rate(price, reference):
-        return quote_change_rate(price, reference)
+            return self._instrument_ticks(client, codes)
 
     def now_trading(self, market: str):
-        """No verified instrument session is available for this mixed FX feed."""
+        """无已验证的仪器会话可用于此混合 FX 数据流。"""
         return None
-
-    def stock_owner_plate(self, code: str):
-        raise Exception("交易所不支持")
-
-    def plate_stocks(self, code: str):
-        raise Exception("交易所不支持")

@@ -104,7 +104,7 @@ def _json_atom(value: object) -> str:
 
 
 def _iter_canonical_json(value: object) -> Iterator[str]:
-    """Stream typed canonical JSON into the hash without copying the full value."""
+    """将类型化的流式 canonical JSON 直接写入哈希中，不复制完整值。"""
 
     if isinstance(value, Enum):
         yield from _iter_canonical_json(value.value)

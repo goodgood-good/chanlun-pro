@@ -92,9 +92,8 @@ def extract_klines_df_from_chart_data(chart_data: dict) -> pd.DataFrame:
         chart_data.get("strict_structure_mode") == "replace"
         and isinstance(strict_structure, dict)
     ) else None
-    # Displayed bars remain usable when common-minute structure is unavailable.
-    # Their price basis comes from the displayed source frame, independently of
-    # structure success.  Never infer its provider/adjustment from a new fetch.
+    # 即使无法使用常见的分钟级结构，所显示的K线仍然可以正常使用。
+    # 他们的价格基础来自显示的源数据帧，与结构成功无关。绝不从新获取中推断其提供者/调整。
     basis = chart_data.get("price_basis", strict_basis)
     if basis is not None:
         if not isinstance(basis, dict):
@@ -131,7 +130,7 @@ def _ensure_tz_aware(df: pd.DataFrame) -> pd.DataFrame:
     dtype(每行变成带各自 tzinfo 的 Python datetime)。下游 ``KlineDataProcessor.
     _preprocess`` 用 ``is_datetime64_any_dtype`` 判断后会走 ``pd.to_datetime``
     fallback,而该调用没传 ``utc=True``,遇到混合 tz 会抛
-    ``ValueError: Tz-aware datetime.datetime cannot be converted to datetime64
+    ValueError: 时区 aware 的 datetime.datetime 无法转换为 datetime64
     unless utc=True``(2026-05-15 在用户 ``EXCHANGE_US='cq'`` 路由 QQQ.US 到长桥
     分支时复现:cached 是 UTC、new 是 Asia/Shanghai)。
 
@@ -185,8 +184,7 @@ def merge_klines_df(cached: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
     if old_label != new_label and (old_label is not None or new_label is not None):
         raise PriceBasisMismatchError("chart bar time label changed or is unknown")
 
-    # The revision authenticates the source price epoch.  Explicit metadata
-    # contradicting that epoch is still invalid, even with a copied revision.
+    # 此版本确认了源价格时代的真实性。任何与该时代不符的元数据仍然无效，即使复制了此版本也无法改变这一点。
     for name in (
         "structure_price_quantum", "price_basis_provider", "price_basis_adjustment",
     ):
@@ -274,7 +272,7 @@ def recompute_chart_data_from_klines(
     klines: pd.DataFrame,
     cache_key: Optional[str] = None,
 ) -> Optional[dict]:
-    """Recompute chart data through the single strict incremental CL."""
+    """通过单个严格递增的CL重新计算图表数据。"""
 
     if klines is None or len(klines) == 0:
         return None
@@ -335,8 +333,7 @@ def recompute_chart_data_from_klines(
     if cache_key is not None:
         with _cl_pool_lock:
             entry = _cl_pool.get(cache_key)
-        # The caller holds the per-chart lock. Hashing a large history must not
-        # hold the pool dictionary lock and delay unrelated symbols.
+        # 调用者持有每张图表的锁。对大量历史数据进行哈希处理时，不得持有池字典锁，并应避免延迟其他符号。
         if (
             entry is not None
             and entry["config_key"] == runtime_key
@@ -344,8 +341,7 @@ def recompute_chart_data_from_klines(
             and n >= entry["n"]
         ):
             unchanged = bool(n == entry["n"] and full_fp and full_fp == entry.get("full_fp"))
-            # Every retained intraday bar is closed. A revision of the old
-            # last bar must rebuild its dependent confirmations as history.
+            # 所有被保留的当日K线都已经关闭。对于旧的K线进行修正时，必须重新构建其相关的确认记录，以形成完整的历史记录。
             stable_count = entry["n"] if completed_input else entry["n"] - 1
             stable_fp = entry.get("full_fp" if completed_input else "prefix_fp")
             if unchanged or (stable_fp and _klines_prefix_fp(display_klines, stable_count) == stable_fp):
@@ -382,16 +378,11 @@ def recompute_chart_data_from_klines(
             )
             cd = strict_runtime.cd
         elif unchanged:
-            # Reprocessing unchanged bars would clear the native-center memo
-            # and repeat structure analysis during an idle refresh.
+            # 重新处理未更改的K线将清除原生中枢记忆并重复结构分析 during an idle refresh.
             strict_runtime = StrictChartRuntimeResult.success(cd)
         else:
-            # The immutable prefix was already authenticated above by its exact
-            # timestamp/OHLCV fingerprint.  Use the core's certified fast path so every
-            # higher-timeframe MACD calculator does not compare ten thousand
-            # historical rows again on each completed minute.  The path keeps
-            # K-line, inclusion, stroke, segment and strict-structure semantics
-            # identical to ``process_klines``.
+            # 不可变前缀已在上方通过精确时间戳/OHLCV指纹认证。使用核心的认证快速路径，使得每个完成分钟后的更高时间周期MACD计算器无需再次比较上万条历史数据。
+            # 该路径保持K线、包含、笔、线段及严格结构语义与``process_klines``一致。
             validated_incremental = getattr(
                 cd,
                 "process_validated_incremental_klines",
@@ -503,15 +494,14 @@ def prepend_klines_and_replace_cache(
         if cached_entry is not None:
             _cached_data = cached_entry.get("data") or {}
             cached_df = extract_klines_df_from_chart_data(_cached_data)
-            # A corrupt full cache must not be replaced by a narrow refresh.
+            # 不可用简单的刷新来替代一个完整的、被损坏的缓存。
             if _cached_data.get("t") and len(cached_df) == 0:
                 LogUtil.warning(
                     f"[prepend] cached entry 反构建失败(疑列长不一致半坏), 拒绝窄数据覆盖 {cache_key}"
                 )
                 return None
         merged = merge_klines_df(cached_df, new_klines)
-        # A range/tail merge still contains the old source prefix. It cannot
-        # renew that prefix's full-history validation deadline.
+        # A range/tail merge 仍保留旧源前缀。它无法更新该前缀的全历史验证截止时间。
         deadline_field = "_history_source_valid_until"
         deadlines = [value for value in (
             (cached_entry.get("data") or {}).get(deadline_field) if cached_entry else None,
@@ -562,8 +552,7 @@ def prepend_klines_and_replace_cache(
                 == _klines_prefix_fp(merged, len(merged) - 1)
             ):
                 _data = cached_entry.get("data")
-                # Volume-only updates preserve geometry, but must publish a new
-                # value column so in-flight readers keep their original frame.
+                # 仅对体积进行更新可以保留几何形状，但必须发布一个新的数值列，这样正在运行的读取器仍能保持原有的框架。
                 if _data and _data.get("v") and _co["volume"] != _mo["volume"]:
                     _data = {**_data, "v": [*_data["v"][:-1], float(_mo["volume"])]}
                     for field in ("_chart_payload_token", "_completed_structure_build_id",

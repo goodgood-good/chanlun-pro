@@ -1,11 +1,11 @@
-"""Bound terminal delivery history even when no provider request is made."""
+"""限量保留已终结的投递记录，即使当前无需调用通知平台也执行维护。"""
 import math
 
 INTERVAL_SECONDS = 3600
 
 
 def maintain(db, stamp):
-    """Caller owns the outbox transaction and dispatch lock."""
+    """调用方负责出箱事务和分发锁。"""
     previous = db.execute("SELECT value FROM delivery_settings WHERE key='history_maintenance_at'").fetchone()
     if previous and type(previous[0]) in (int, float) and math.isfinite(previous[0]):
         if 0 <= stamp - previous[0] < INTERVAL_SECONDS:

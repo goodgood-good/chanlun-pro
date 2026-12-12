@@ -131,8 +131,8 @@ var TvIdxAMA = (function () {
             let direction = NaN;
             let volatility = NaN;
             if (cal_type === 0) {
-              // direction = math.abs(close - close[n])
-              // volatility = math.sum(math.abs(close - close[1]), n)
+              // 方向变化取当前收盘价与前 n 根收盘价的差值绝对值。
+              // 波动量取最近 n 根收盘价逐根变动绝对值之和。
               direction = PineJS.Std.abs(c - c.get(N));
               const close_diff = this._context.new_var(
                 PineJS.Std.abs(c - c.get(1))
@@ -151,9 +151,9 @@ var TvIdxAMA = (function () {
               volatility = PineJS.Std.sum(trs, N, this._context);
             }
 
-            // ER = direction / volatility
+            // 效率比等于方向变化除以波动量。
             const er = direction / volatility;
-            // sc = math.pow(ER * (fastest - slowest) + slowest, 2)
+            // 对按效率比插值的平滑系数取平方。
             const sc = Math.pow(
               er * (2 / (fast_n + 1) - 2 / (slow_n + 1)) + 2 / (slow_n + 1),
               2
@@ -162,7 +162,7 @@ var TvIdxAMA = (function () {
             if (PineJS.Std.na(sc)) {
               this._context.amas.push(c.get(0));
             } else {
-              // ama.get(1) + sc * (c.get(0) - ama.get(1)));
+              // 用平滑系数更新上一根自适应均线。
               this._context.amas.push(
                 this._context.amas[this._context.amas.length - 1] +
                   sc *

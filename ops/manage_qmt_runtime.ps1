@@ -102,6 +102,26 @@ function Invoke-QmtLogRetention(
     }
 }
 
+function Invoke-QmtTaskLogRotation([string]$Directory) {
+    $outputDir = Join-Path $Directory 'no_console'
+    if (-not [IO.Directory]::Exists($outputDir)) { return }
+    if ((Get-Item -LiteralPath $outputDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+
+    foreach ($file in Get-ChildItem -LiteralPath $outputDir -File -Filter 'ChanlunProQmtStartup-*.log' -Force) {
+        if ($file.Length -lt 8MB -or $file.Name -notmatch '^ChanlunProQmtStartup-[0-9a-f]{12}\.(stdout|stderr)\.log$' -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+
+        # 启动器以共享删除模式打开输出。当前任务可写完原文件，下次任务自动创建新文件。
+        $previous = $file.FullName + '.1'
+        if (Test-Path -LiteralPath $previous) {
+            $backup = Get-Item -LiteralPath $previous -Force
+            if ($backup.PSIsContainer -or ($backup.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        }
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        [Microsoft.VisualBasic.FileIO.FileSystem]::MoveFile($file.FullName, $previous, $true)
+    }
+}
+
 function Resolve-QmtExecutable {
     if (-not [string]::IsNullOrWhiteSpace($QmtExe)) {
         $candidate = [IO.Path]::GetFullPath($QmtExe)
@@ -453,6 +473,7 @@ try {
                     $retention.remaining_bytes
             )
         }
+        Invoke-QmtTaskLogRotation -Directory $LogDir
     } catch {
         # 诊断清理不能导致 QMT 不可用。
         Write-QmtLog (

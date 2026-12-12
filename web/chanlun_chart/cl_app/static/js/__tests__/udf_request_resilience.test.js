@@ -6,10 +6,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const udfRoot = path.join(__dirname, '..', '..', 'datafeeds', 'udf', 'src');
+const udfSourceRoot = path.join(__dirname, '..', '..', '..', '..', 'datafeed', 'src');
+const udfBundle = path.join(__dirname, '..', '..', 'datafeeds', 'udf', 'dist', 'bundle.js');
 
 function read(name) {
-  return fs.readFileSync(path.join(udfRoot, name), 'utf8');
+  return fs.readFileSync(path.join(udfSourceRoot, name), 'utf8');
 }
 
 test('Requester aborts a stalled fetch at a bounded deadline and clears its timer', () => {
@@ -59,10 +60,7 @@ test('cold history gets a 180s deadline while incremental polling stays at 15s',
   sandbox.self = sandbox;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  const bundlePath = path.join(
-    __dirname, '..', '..', 'datafeeds', 'udf', 'dist', 'bundle.js'
-  );
-  vm.runInContext(fs.readFileSync(bundlePath, 'utf8'), sandbox, { filename: 'bundle.js' });
+  vm.runInContext(fs.readFileSync(udfBundle, 'utf8'), sandbox, { filename: 'bundle.js' });
 
   const datafeed = new sandbox.Datafeeds.UDFCompatibleDatafeed('http://test');
   const history = datafeed._historyProvider;
@@ -126,10 +124,7 @@ test('cold history retries one startup timeout and returns the recovered bars', 
   sandbox.self = sandbox;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  const bundlePath = path.join(
-    __dirname, '..', '..', 'datafeeds', 'udf', 'dist', 'bundle.js'
-  );
-  vm.runInContext(fs.readFileSync(bundlePath, 'utf8'), sandbox, { filename: 'bundle.js' });
+  vm.runInContext(fs.readFileSync(udfBundle, 'utf8'), sandbox, { filename: 'bundle.js' });
 
   const datafeed = new sandbox.Datafeeds.UDFCompatibleDatafeed('http://test');
   const result = await datafeed._historyProvider.getBars(
@@ -191,10 +186,7 @@ test('a superseded initial-history abort settles quietly', async () => {
   sandbox.self = sandbox;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  const bundlePath = path.join(
-    __dirname, '..', '..', 'datafeeds', 'udf', 'dist', 'bundle.js'
-  );
-  vm.runInContext(fs.readFileSync(bundlePath, 'utf8'), sandbox, { filename: 'bundle.js' });
+  vm.runInContext(fs.readFileSync(udfBundle, 'utf8'), sandbox, { filename: 'bundle.js' });
 
   const datafeed = new sandbox.Datafeeds.UDFCompatibleDatafeed('http://test');
   const history = datafeed._historyProvider;
@@ -280,7 +272,7 @@ function timedBundle() {
   sandbox.self = sandbox;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(path.join(udfRoot, '../dist/bundle.js'), 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync(udfBundle, 'utf8'), sandbox);
   const datafeed = new sandbox.Datafeeds.UDFCompatibleDatafeed('http://test');
   const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
   return {

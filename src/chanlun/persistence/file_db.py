@@ -64,7 +64,7 @@ def _complete_pickle_write(
 
 
 def _drain_pickle_write_queue(path_key: str) -> None:
-    """Serially execute one path queue and release its registry entry."""
+    """依次执行一个路径队列并释放其注册项。"""
     while True:
         with _PICKLE_WRITE_QUEUE_LOCK:
             state = _PICKLE_WRITE_QUEUES.get(path_key)
@@ -90,7 +90,7 @@ def pickle_write_queue_status():
 
 
 def start_pickle_writes():
-    """Recreate the writer after an application lifecycle restart."""
+    """重新创建写入器以应对应用生命周期重启。"""
     global _PICKLE_WRITE_EXECUTOR, _PICKLE_WRITES_ACCEPTING, _PICKLE_WRITES_CLOSED
     with _PICKLE_WRITE_QUEUE_LOCK:
         if not _PICKLE_WRITES_CLOSED:
@@ -106,14 +106,14 @@ def start_pickle_writes():
 
 
 def allow_lazy_pickle_writes():
-    """Allow a newly created application to start the writer on first use."""
+    """允许新创建的应用在首次使用时启动写入器。"""
     global _PICKLE_WRITES_ACCEPTING
     with _PICKLE_WRITE_QUEUE_LOCK:
         if _PICKLE_WRITES_CLOSED and not _PICKLE_WRITE_QUEUES:
             _PICKLE_WRITES_ACCEPTING = True
 
 def shutdown_pickle_writes(wait=False, cancel_pending=False):
-    """Stop the writer; optionally cancel queued work without waiting forever."""
+    """停止写入；可选地取消排队的工作而无需等待 forever。"""
     global _PICKLE_WRITE_EXECUTOR, _PICKLE_WRITES_ACCEPTING, _PICKLE_WRITES_CLOSED
     with _PICKLE_WRITE_QUEUE_LOCK:
         _PICKLE_WRITES_ACCEPTING = False
@@ -220,7 +220,7 @@ class FileCacheDB(_ChartDataCacheMixin, _KlineCacheMixin):
 
     @staticmethod
     def _replace_cache_file(source: pathlib.Path, target: pathlib.Path) -> None:
-        """Retry only brief sharing/permission conflicts, with 450 ms total backoff."""
+        """重试仅针对短暂的共享/权限冲突，总回退时间不超过450 ms。"""
         delays = (0, 0.03, 0.06, 0.12, 0.24)
         for attempt, delay in enumerate(delays):
             if delay:

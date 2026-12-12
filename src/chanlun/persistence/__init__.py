@@ -1,1 +1,1 @@
-"""Database and file-cache persistence services."""
+"""提供数据库和文件缓存持久化服务。"""

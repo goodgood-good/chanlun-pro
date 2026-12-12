@@ -1,44 +1,104 @@
-"""Notification lifetime follows market evidence, never a later recalculation.
+"""按市场证据的可知时刻计算提醒有效期，重算沿用原截止时间。
 
-The existing thirty-minute delivery allowance is a wall-clock budget, including
-market breaks. A current selection result can remain visible after that budget;
-it cannot become a new real-time alert merely because a worker found it later.
+现有的30分钟交付时限实际上是一个固定的预算限制，其中包括了市场休息时间。当前的筛选结果在达到这个预算限制后仍然可以显示；
+仅仅因为某个员工后来发现了这个结果，它就不会变成新的实时警报了。
 """
 
 import math
 
-
-NOTIFICATION_LIFETIME = 1800
+from chanlun.screening.interval_evidence import NONHOLDING_BUY
+from chanlun.screening import NOTIFICATION_LIFETIME
 
 
 def _timestamp(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def _witness_clocks(nested):
+    if nested is None:
+        return []
+    if not isinstance(nested, dict):
+        return [None]
+    records = [nested[key] for key in ('point', 'divergence') if nested.get(key) is not None]
+    if not records:
+        return []
+    return [records[0].get('available_at') if len(records) == 1 and isinstance(records[0], dict) else None]
+
+
+def point_clocks(row):
+    """同一市场时钟驱动调度优先级和实际交付。"""
+    point = row['point']
+    stage = row.get('selection_status', point['status'])
+    available = point.get('available_at')
+    joint = row.get('selection_available_at', available)
+    nested = row.get('nested_confirmation')
+    lower = _witness_clocks(nested)
+    return {'frequency': row['frequency'], 'timeframe_policy': row.get('timeframe_policy'),
+            **({'confirmation_mode': NONHOLDING_BUY} if row.get('confirmation_mode') == NONHOLDING_BUY else {}),
+            'operating_role': row.get('operating_role'), 'stage': stage, 'selection_status': stage,
+            'point_status': point['status'], 'point_available_at': available,
+            'point_confirmed_at': point.get('confirmed_at'),
+            'lower_confirmation_state': nested.get('state') if isinstance(nested, dict) else None,
+            **({'lower_available_at': lower[0]} if lower else {}),
+            'available_at': joint if row.get('timeframe_policy') else available,
+            'selection_available_at': joint, 'source_closed_at': row.get('source_closed_at')}
+
+
+def _joint_trade_clock(event):
+    main = event.get('point_confirmed_at')
+    structural = event.get('point_available_at', main)
+    joint = event.get('selection_available_at')
+    cutoff = event.get('source_closed_at')
+    if (not all(_timestamp(value) for value in (main, structural, joint, cutoff))
+            or not main <= structural <= joint <= cutoff or event.get('available_at') != joint
+            or event.get('lower_frequency') not in (None, '1m')):
+        return None
+    nested = event.get('nested_confirmation')
+    if isinstance(nested, dict) and (nested.get('frequency') not in (None, '1m')
+                                     or nested.get('state') not in (None, 'confirmed')):
+        return None
+    lower = _witness_clocks(nested)
+    if 'lower_available_at' in event:
+        lower.append(event['lower_available_at'])
+    if not lower:
+        # 一份简洁的遗产收据只能确认结构上的窗口位置。
+        return structural
+    if (not all(_timestamp(clock) and clock == lower[0] for clock in lower)
+            or max(structural, lower[0]) != joint):
+        return None
+    return joint
+
+
 def _clocks(event):
     values = [event.get(key) for key in ('recorded_at', 'source_closed_at', 'available_at')]
-    if event.get('point_status', event.get('stage')) == 'confirmed' and event.get('point_confirmed_at') is not None:
-        from chanlun.screening.timeframe_policy import POLICY
-        trade = event.get('selection_available_at')
-        main = event['point_confirmed_at']
-        # The first fully confirmed 5m trade is a different event from its
-        # earlier structural confirmation. Its frozen selection clock already
-        # includes the corresponding 1m proof; discovery/recalculation times
-        # must never rejuvenate that event.
-        two_stage = (event.get('timeframe_policy') == POLICY and event.get('frequency') == '5m'
+    if event.get('confirmation_mode') == NONHOLDING_BUY:
+        confirmed, available, cutoff = (event.get(key) for key in
+                                        ('point_confirmed_at', 'point_available_at', 'source_closed_at'))
+        valid = (all(_timestamp(t) for t in (confirmed, available, cutoff))
+                 and confirmed <= available <= cutoff
+                 and available == event.get('selection_available_at') == event.get('available_at'))
+        return [*values, available if valid else None]
+    if event.get('point_status', event.get('stage')) == 'confirmed':
+        from chanlun.screening.interval_evidence import ARCHIVED_POLICY
+        main = event.get('point_confirmed_at')
+        # 第一个完全确认的5m交易是与其早期结构确认不同的事件。其冻结的选择时钟已经包含相应的1m证明；发现/重计算时间绝不能使该事件重新激活。
+        two_stage = (event.get('timeframe_policy') == ARCHIVED_POLICY and event.get('frequency') == '5m'
                      and event.get('operating_role') == 'trade'
                      and event.get('stage') == event.get('selection_status') == 'confirmed'
                      and event.get('lower_confirmation_state') == 'confirmed')
         if two_stage:
-            values.append(trade if _timestamp(trade) and _timestamp(main)
-                          and trade >= main and event.get('available_at') == trade else None)
-        else:
+            values.append(_joint_trade_clock(event))
+            if event.get('holding') is False and event.get('point_type') in ('1buy', '2buy', '3buy'):
+                # 一个排队的双重确认可以超越持仓的变更。
+                # 普通通道始终有原始 5m 截止时间。
+                values.append(event.get('point_available_at', main))
+        elif main is not None:
             values.append(main)
     return values
 
 
 def notification_deadline(event):
-    """Keep the earliest evidence deadline, including a previously frozen one."""
+    """保持最早的证据截止时间，包括之前冻结的。"""
     values = _clocks(event)
     if not all(_timestamp(value) for value in values):
         return 0
@@ -65,7 +125,7 @@ def notification_rejection(event, stamp):
 
 
 def stamp_notification(event, stamp):
-    """Persist an honest expiry/suppression reason without hiding the result."""
+    """保存实际到期或抑制发送的原因，结果仍可查看。"""
     event['notification_expires_at'] = notification_deadline(event)
     if not notification_is_live(event, stamp):
         event['external_notifications'] = False

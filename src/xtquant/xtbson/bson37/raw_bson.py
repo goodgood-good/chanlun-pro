@@ -1,25 +1,16 @@
-# Copyright 2015-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2015 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for representing raw BSON documents.
+"""工具用于表示原始 BSON 文档。
 
-Inserting and Retrieving RawBSONDocuments
+插入和检索 RawBSONDocuments
 =========================================
 
-Example: Moving a document between different databases/collections
+示例：在不同数据库/集合间移动文档。
 
-.. doctest::
+.. 测试工具::
 
   >>> import bson
   >>> from pymongo import MongoClient
@@ -46,9 +37,7 @@ Example: Moving a document between different databases/collections
   raw document: b'...'
   decoded document: {'_id': 4, 'd': 1}
 
-For use cases like moving documents across different databases or writing binary
-blobs to disk, using raw BSON documents provides better speed and avoids the
-overhead of decoding or encoding BSON.
+跨数据库移动文档或将二进制数据写入磁盘时，可直接使用原始 BSON 文档，省去解码和重新编码的开销。
 """
 
 from typing import Any, ItemsView, Iterator, Mapping, Optional
@@ -63,42 +52,32 @@ from .son import SON
 def _inflate_bson(
     bson_bytes: bytes, codec_options: CodecOptions, raw_array: bool = False
 ) -> Mapping[Any, Any]:
-    """Inflates the top level fields of a BSON document.
+    """解码 BSON 文档的顶层字段。
 
     :Parameters:
-      - `bson_bytes`: the BSON bytes that compose this document
-      - `codec_options`: An instance of
-        :class:`~bson.codec_options.CodecOptions` whose ``document_class``
-        must be :class:`RawBSONDocument`.
+      - `bson_bytes`: 该文档所由的 BSON 字节
+      - `codec_options`: 一个 codec_options 实例。
+        :class:`~bson.codec_options.CodecOptions`，其``document_class``必须等于:class:`RawBSONDocument`。
     """
-    # Use SON to preserve ordering of elements.
+    # 使用 SON 保持元素顺序。
     return _raw_to_dict(
         bson_bytes, 4, len(bson_bytes) - 1, codec_options, SON(), raw_array=raw_array
     )
 
 
 class RawBSONDocument(Mapping[str, Any]):
-    """Representation for a MongoDB document that provides access to the raw
-    BSON bytes that compose it.
+    """MongoDB 文档的表示形式，提供对其组成原始 BSON 字节的访问。
 
-    Only when a field is accessed or modified within the document does
-    RawBSONDocument decode its bytes.
+    只有在文档中访问或修改字段时，RawBSONDocument才会解码其字节。
     """
 
     __slots__ = ("__raw", "__inflated_doc", "__codec_options")
     _type_marker = _RAW_BSON_DOCUMENT_MARKER
 
     def __init__(self, bson_bytes: bytes, codec_options: Optional[CodecOptions] = None) -> None:
-        """Create a new :class:`RawBSONDocument`
+        """创建 :class:`RawBSONDocument`，并保留可直接读取的原始 BSON 字节。仅在访问或修改字段时解码。
 
-        :class:`RawBSONDocument` is a representation of a BSON document that
-        provides access to the underlying raw BSON bytes. Only when a field is
-        accessed or modified within the document does RawBSONDocument decode
-        its bytes.
-
-        :class:`RawBSONDocument` implements the ``Mapping`` abstract base
-        class from the standard library so it can be used like a read-only
-        ``dict``::
+        本类型实现标准库的 ``Mapping`` 抽象基类，可按只读 ``dict`` 使用：
 
             >>> from . import encode
             >>> raw_doc = RawBSONDocument(encode({'_id': 'my_doc'}))
@@ -107,25 +86,22 @@ class RawBSONDocument(Mapping[str, Any]):
             >>> raw_doc['_id']
             'my_doc'
 
-        :Parameters:
-          - `bson_bytes`: the BSON bytes that compose this document
-          - `codec_options` (optional): An instance of
-            :class:`~bson.codec_options.CodecOptions` whose ``document_class``
-            must be :class:`RawBSONDocument`. The default is
-            :attr:`DEFAULT_RAW_BSON_OPTIONS`.
+        参数：
+          - `bson_bytes`：组成该文档的 BSON 字节。
+          - `codec_options`：可选的 :class:`~bson.codec_options.CodecOptions`，
+          其 ``document_class`` 须为 :class:`RawBSONDocument`。
+          默认使用 :attr:`DEFAULT_RAW_BSON_OPTIONS`。
 
         .. versionchanged:: 3.8
-          :class:`RawBSONDocument` now validates that the ``bson_bytes``
-          passed in represent a single bson document.
+           核验传入的 ``bson_bytes`` 恰好表示一份 BSON 文档。
 
         .. versionchanged:: 3.5
-          If a :class:`~bson.codec_options.CodecOptions` is passed in, its
-          `document_class` must be :class:`RawBSONDocument`.
+           显式传入编解码选项时，其 ``document_class`` 须为 :class:`RawBSONDocument`。
         """
         self.__raw = bson_bytes
         self.__inflated_doc: Optional[Mapping[str, Any]] = None
-        # Can't default codec_options to DEFAULT_RAW_BSON_OPTIONS in signature,
-        # it refers to this class RawBSONDocument.
+        # 无法在签名中将 codec_options 默认设置为 DEFAULT_RAW_BSON_OPTIONS，
+        # 因为它引用了此类 RawBSONDocument。
         if codec_options is None:
             codec_options = DEFAULT_RAW_BSON_OPTIONS
         elif not issubclass(codec_options.document_class, RawBSONDocument):
@@ -134,24 +110,23 @@ class RawBSONDocument(Mapping[str, Any]):
                 "class %s" % (codec_options.document_class,)
             )
         self.__codec_options = codec_options
-        # Validate the bson object size.
+        # 验证 bson 对象大小。
         _get_object_size(bson_bytes, 0, len(bson_bytes))
 
     @property
     def raw(self) -> bytes:
-        """The raw BSON bytes composing this document."""
+        """此文档的原始 BSON 字节。"""
         return self.__raw
 
     def items(self) -> ItemsView[str, Any]:
-        """Lazily decode and iterate elements in this document."""
+        """悠闲地解码并迭代文档中的各个元素。"""
         return self.__inflated.items()
 
     @property
     def __inflated(self) -> Mapping[str, Any]:
         if self.__inflated_doc is None:
-            # We already validated the object's size when this document was
-            # created, so no need to do that again.
-            # Use SON to preserve ordering of elements.
+            # 我们已在文档创建时验证过对象的大小，因此无需再次验证。
+            # 使用 SON 保持元素顺序。
             self.__inflated_doc = self._inflate_bson(self.__raw, self.__codec_options)
         return self.__inflated_doc
 
@@ -182,7 +157,7 @@ class RawBSONDocument(Mapping[str, Any]):
 
 
 class _RawArrayBSONDocument(RawBSONDocument):
-    """A RawBSONDocument that only expands sub-documents and arrays when accessed."""
+    """一个仅在访问时展开子文档和数组的 RawBSONDocument。"""
 
     @staticmethod
     def _inflate_bson(bson_bytes: bytes, codec_options: CodecOptions) -> Mapping[Any, Any]:
@@ -191,6 +166,6 @@ class _RawArrayBSONDocument(RawBSONDocument):
 
 DEFAULT_RAW_BSON_OPTIONS: CodecOptions = DEFAULT.with_options(document_class=RawBSONDocument)
 _RAW_ARRAY_BSON_OPTIONS: CodecOptions = DEFAULT.with_options(document_class=_RawArrayBSONDocument)
-"""The default :class:`~bson.codec_options.CodecOptions` for
+"""默认 :class:`~bson.codec_options.CodecOptions` 为
 :class:`RawBSONDocument`.
 """

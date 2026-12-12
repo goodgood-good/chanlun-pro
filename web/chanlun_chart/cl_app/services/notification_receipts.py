@@ -1,7 +1,6 @@
-"""A small durable journal for known provider acceptance before SQLite commit.
+"""在 SQLite 提交前，先用持久化回执记录通知平台已确认的接收结果。
 
-The outbox dispatch lock owns both copies. This records responses actually
-observed by the sender; it never infers acceptance from an in-flight request.
+该邮件的发送锁拥有这两份副本。它记录了发送者实际观察到的响应信息；它从不从“在途请求”中推断出接收方的接受情况。
 """
 import hashlib
 import json
@@ -10,7 +9,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from chanlun.screening.runner import write_json
+from chanlun.persistence.state_snapshot import write_json
 
 SCHEMA = 'notification-accepted-receipt-v1'
 FIELDS = {'id', 'kind', 'created', 'send_started', 'request_started', 'finished',
@@ -19,7 +18,7 @@ MAX_BYTES = 64 * 1024
 
 
 class ReceiptJournalError(OSError):
-    """An unverified journal must block another send, not silently disappear."""
+    """未验证的日记必须阻止另一个发送，而不是静默消失。"""
 
 
 def paths(database):
@@ -108,7 +107,7 @@ def check_attempt(db, receipt):
 
 
 def committed(db, receipt):
-    """A peer may have committed this receipt and moved to another attempt."""
+    """一个节点可能已提交此回执并转移到另一个尝试。"""
     validate(receipt)
     store = db.execute("SELECT value FROM delivery_settings WHERE key='receipt_store_id'").fetchone()
     row = db.execute('SELECT kind,created,send_started,status,sent FROM outbox WHERE id=?', (receipt['id'],)).fetchone()
@@ -118,7 +117,7 @@ def committed(db, receipt):
 
 
 def apply(db, receipt):
-    """Idempotent under the caller's database transaction and dispatch lock."""
+    """幂等性在调用者的数据库事务和分发锁下保持。"""
     row = check_attempt(db, receipt)
     db.execute("INSERT INTO delivery_settings VALUES ('next_request_at',?) "
                "ON CONFLICT(key) DO UPDATE SET value=MAX(value,excluded.value)", (receipt['finished'] + 4,))

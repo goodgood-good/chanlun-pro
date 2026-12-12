@@ -1,8 +1,7 @@
-"""One fair history queue across processes: at most 60 calls per 30 seconds.
+"""各进程共用公平的历史行情队列，每 30 秒最多调用 60 次。
 
-Contract: https://open.longbridge.cn/zh-CN/docs/quote/pull/history-candlestick
-Reuse the tested FIFO/priority admission engine, with separate provider state.
-No credentials or symbols are persisted; each actual retry needs a new permit.
+Contract: https://open.longbridge.cn/zh-CN/docs/quote/pull/history-candlestick 重用已验证的FIFO/优先级准入引擎，采用独立的提供者状态。
+没有任何凭证或“目标”被持久保存；每次实际的重试操作都需要获得新的许可。
 """
 
 from pathlib import Path

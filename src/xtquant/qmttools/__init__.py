@@ -1,6 +1,1 @@
-
-from . import functions
-from . import contextinfo
-from . import stgframe
-
-from .stgentry import run_file as run_strategy_file
+"""QMT 市场数据辅助工具。"""

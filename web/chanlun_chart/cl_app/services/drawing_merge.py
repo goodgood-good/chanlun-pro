@@ -1,4 +1,4 @@
-"""Merge explicit user changes, preserving drawings created in other windows."""
+"""仅合并用户明确编辑的内容，保留其他窗口创建的画线。"""
 
 from copy import deepcopy
 import hashlib
@@ -19,7 +19,7 @@ def _zorder(source):
 
 
 def _renumbered_only(key, base, local):
-    """TV renumbers zorder on insertion without the user reordering old shapes."""
+    """TV 重新编号zorder在插入时无需用户重新排序旧的形状。"""
     before, wanted = base["sources"].get(key), local["sources"].get(key)
     old_z, new_z = _zorder(before), _zorder(wanted)
     if old_z is None or new_z is None:
@@ -53,8 +53,7 @@ def merge(base, local, current):
         if wanted == before:
             continue
         if _renumbered_only(key, base, local):
-            # Preserve remote edits/deletions. Locally renumbered shapes which
-            # are otherwise unchanged can still accompany a newly added shape.
+            # 保留远程的edits/deletions.地址。那些在本地被重新编号的形状，如果保持不变的话，仍然可以伴随新添加的形状存在。
             if actual == before:
                 output["sources"][key] = deepcopy(wanted)
             continue

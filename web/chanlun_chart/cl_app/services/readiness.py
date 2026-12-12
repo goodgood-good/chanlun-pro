@@ -1,11 +1,11 @@
-"""Thread-safe in-process readiness state."""
+"""在线程之间安全共享进程内的就绪状态。"""
 
 import threading
 import time
 
 
 class WarmupHandle:
-    """Small stoppable thread handle used by dependency warmups."""
+    """一种可暂停使用的线程把手，用于依赖关系的预热阶段。"""
 
     def __init__(self, stop_event, thread):
         self._stop_event = stop_event
@@ -55,12 +55,9 @@ def _wait_attempt(attempt, stop_event, timeout):
 
 
 def _wait_for_late_attempt(attempt, stop_event, retry_seconds):
-    # ``retry_seconds`` controls the delay before a *new* dependency attempt.
-    # It must not also delay observing the current attempt after its owner
-    # timeout.  A quote call that finishes at 5.1s used to stay invisible for
-    # the whole 30s retry interval, making /readyz look down for ~35s.  Poll the
-    # attempt completion event at a short bounded cadence while still allowing
-    # shutdown to interrupt promptly.
+    # ``retry_seconds`` 控制在尝试新依赖前的延迟时间。
+    # 它不应在主人超时后延迟观察当前尝试。一个在5.1s完成的报价调用曾在整个30s重试间隔内保持不可见，使/readyz在~35s内向下查看。
+    # 在允许关闭中断的同时，以短时间范围有限的节奏轮询尝试完成事件。
     poll_seconds = min(0.05, max(0.01, float(retry_seconds)))
     while not attempt["done"].is_set():
         if stop_event.is_set():
@@ -75,7 +72,7 @@ def start_metadata_warmup(
     retry_seconds: float = 30.0,
     attempt_timeout: float = 6.0,
 ):
-    """Warm metadata with bounded owner attempts and a stoppable handle."""
+    """具有有限所有者权限的温暖元数据，以及可停止的句柄。"""
     stop_event = threading.Event()
 
     def _mapping_ready(mapping):
@@ -138,7 +135,7 @@ def start_ticks_warmup(
     attempt_timeout: float = 5.0,
     initial_retry_seconds: float = 1.0,
 ):
-    """Probe ticks until valid data arrives, without blocking shutdown."""
+    """探测ticks直到有效数据到达，不阻塞关闭。"""
     stop_event = threading.Event()
     interval = max(0.0, float(retry_seconds))
     initial_retry = min(interval, max(0.01, float(initial_retry_seconds)))
@@ -179,10 +176,8 @@ def start_ticks_warmup(
                     "empty_ticks",
                     "ticks warmup returned no data",
                 )
-            # Metadata loading and quote probing start concurrently. Recover
-            # promptly from an initial empty/default-code race, then back off
-            # during sustained failures. Successful refreshes keep their usual
-            # interval; a hung probe still owns its single in-flight attempt.
+            # 元数据加载和行情探测同时启动。尽快从初始empty/default-code竞争中恢复，然后在持续失败期间退避。成功刷新保持原有间隔；
+            # 滞留的探测仍保留其单次飞行尝试。
             delay = interval if successful else failure_delay
             failure_delay = initial_retry if successful else min(interval, failure_delay * 2)
             if stop_event.wait(delay):
@@ -197,7 +192,7 @@ def start_ticks_warmup(
     return WarmupHandle(stop_event, thread)
 
 class ReadinessRegistry:
-    """Track the latest dependency result without performing readiness I/O."""
+    """跟踪最新的依赖项结果，无需进行准备状态检查 I/O."""
 
     def __init__(
         self,

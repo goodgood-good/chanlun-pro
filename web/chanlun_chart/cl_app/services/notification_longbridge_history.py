@@ -1,4 +1,4 @@
-"""Bounded native Longbridge pages for frozen notification display context."""
+"""按页限量读取长桥原始行情，作为冻结通知图的显示背景。"""
 from functools import lru_cache
 import threading
 import time
@@ -58,9 +58,7 @@ class LongbridgePageSource:
             frame = drop_unclosed_last_bar(frame,frequency,time_label='start',as_of=cursor)
             frame = normalize_completed_bar_labels(frame,frequency,time_label='start')
             if frame.empty:
-                # The SDK cursor is an opening label. A response can contain
-                # only the already-read boundary candle. Walk past its opening
-                # in another bounded page; this is not proof of source origin.
+                # SDK游标是一个开启标签。响应中只能包含已读边界K线。在另一个有上限的页面中走过的开启点；这不能作为来源的证明。
                 payload.update(source_boundary='opening_overlap_only',
                                next_cursor=(oldest_open-pd.Timedelta(milliseconds=1)).isoformat())
                 return payload

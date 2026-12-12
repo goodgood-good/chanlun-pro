@@ -15,11 +15,11 @@ UNKNOWN_OR_EXPANDING_STOCK_INFO = "UNKNOWN_OR_EXPANDING_STOCK_INFO"
 
 
 class UnsafeStockInfoCapabilityError(RuntimeError):
-    """Raised before an adapter with unknown/catalog-expanding lookup can run."""
+    """在具有 unknown/catalog-expanding lookup 的适配器运行之前引发。"""
 
 
 def supports_bounded_stock_info(exchange) -> bool:
-    """Return true only for adapters explicitly declaring per-code lookup."""
+    """仅对明确声明按代码查找的适配器返回 true。"""
 
     return (
         getattr(exchange, "stock_info_query_scope", None)
@@ -35,12 +35,10 @@ def resolve_bounded_stock_info(
     allow_code_fallback: bool = False,
     fallback_when_missing: bool = False,
 ) -> dict | None:
-    """Resolve one identity without ever invoking a catalog-expanding adapter.
+    """无需使用任何扩展目录的适配器，就能解决一个恒等式问题。
 
-    Unknown adapters fail before ``stock_info`` unless the caller explicitly
-    permits a local name/code fallback.  A declared single-symbol adapter may
-    be queried once; a missing provider result is only replaced when the caller
-    separately opts into ``fallback_when_missing``.
+    未知适配器在``stock_info``之前失败，除非调用方明确允许本地名称/代码回退。声明的单符号适配器只能被查询一次；
+    缺失的提供者结果仅在调用方单独启用``fallback_when_missing``时才会被替换。
     """
 
     normalized_code = str(code or "").strip()
@@ -91,15 +89,14 @@ class Tick:
     open: float
     volume: float
     rate: float | None = None
-    # Exact provider basis used for the quoted percentage (close/settlement).
+    # 用于计算报价百分比（收盘/结算）的精确提供基础。
     reference_price: float | None = None
 
 
 class Exchange(ABC):
-    """行情适配器的抽象基类，统一 K 线、报价、标的和板块查询。"""
+    """行情适配器的抽象基类，统一 K 线、报价及标的查询。"""
 
-    # Secure default: an adapter must explicitly prove that ``stock_info`` is
-    # one-code I/O.  Legacy implementations often call ``all_stocks`` inside.
+    # 安全默认：适配器必须明确证明 ``stock_info`` 是单码输入输出。传统实现常在内部调用 ``all_stocks``。
     stock_info_query_scope = UNKNOWN_OR_EXPANDING_STOCK_INFO
 
     @abstractmethod
@@ -146,21 +143,6 @@ class Exchange(ABC):
     @abstractmethod
     def stock_info(self, code: str) -> Union[Dict, None]:
         """获取标的基本信息（名称、精度等），不存在时返回 None。"""
-
-    @abstractmethod
-    def stock_owner_plate(self, code: str):
-        """获取标的所属行业/概念板块。
-
-        返回格式：
-        {'HY': [{'code': '行业名', 'name': '行业名'}], 'GN': [...]}
-        """
-
-    @abstractmethod
-    def plate_stocks(self, code: str):
-        """获取板块内的成分股列表。
-
-        返回格式：[{'code': 'SH.000001', 'name': '上证指数'}]
-        """
 
 def convert_stock_kline_frequency(klines: pd.DataFrame, to_f: str) -> pd.DataFrame:
     """将沪深 A 股 K 线合成到指定周期，时间戳向后对齐（bar 结束时刻）。
@@ -312,69 +294,20 @@ def convert_currency_kline_frequency(klines: pd.DataFrame, to_f: str) -> pd.Data
     if len(klines) == 0:
         return klines
 
-    code = klines.iloc[0]["code"]
-
+    aggregates = {"open": "first", "close": "last", "high": "max", "low": "min", "volume": "sum"}
     if to_f == "d":
-        # 数字货币日线以 08:00 为换日点，凌晨 00:00-07:59 归属前一自然日
-        mask = (klines["date"].dt.time >= pd.to_datetime("08:00:00").time()) | (
-            klines["date"].dt.time < pd.to_datetime("08:00:00").time()
-        )
-        klines = klines.assign(
-            trade_day=lambda x: pd.to_datetime(x["date"].dt.date)
-            - pd.to_timedelta((x["date"].dt.hour < 8).astype(int), unit="D")
-        )
-        grouped = klines[mask].groupby("trade_day")
-        period_klines = pd.DataFrame(
-            {
-                "date": grouped["trade_day"]
-                .first()
-                .apply(lambda x: x.replace(hour=8, minute=0, second=0, tzinfo=__tz)),
-                "frequency": to_f,
-                "code": grouped["code"].first(),
-                "open": grouped["open"].first(),
-                "close": grouped["close"].last(),
-                "high": grouped["high"].max(),
-                "low": grouped["low"].min(),
-                "volume": grouped["volume"].sum(),
-            }
-        )
-        period_klines = period_klines.reset_index(drop=True)
-        return period_klines[
-            ["date", "frequency", "code", "high", "low", "open", "close", "volume"]
-        ]
-
-    # 数字货币行情偶有成交量为 0 的空 bar，合并前过滤避免干扰 OHLC 聚合
-    klines = klines[klines["volume"] != 0]
-
-    klines.insert(0, column="date_index", value=klines["date"])
-    klines.set_index("date_index", inplace=True)
-    period_type = period_maps[to_f]
-
-    agg_dict = {
-        "date": "first",
-        "open": "first",
-        "close": "last",
-        "high": "max",
-        "low": "min",
-        "volume": "sum",
-    }
-
-    period_klines = klines.resample(period_type, label="right", closed="left").agg(
-        agg_dict
-    )
-
-    period_klines.loc[:, "date"] = period_klines.index
-    period_klines["date"] = period_klines["date"] - pd.to_timedelta(period_maps[to_f])
-    period_klines.loc[:, "code"] = code
-    period_klines.loc[:, "frequency"] = to_f
-
-    period_klines.dropna(inplace=True)
-    period_klines.reset_index(inplace=True)
-    period_klines.drop("date_index", axis=1, inplace=True)
-
-    return period_klines[
-        ["date", "frequency", "code", "high", "low", "open", "close", "volume"]
-    ]
+        dates = klines["date"]
+        local = dates.dt.tz_localize(__tz) if dates.dt.tz is None else dates.dt.tz_convert(__tz)
+        # 08：在上海，00标志着UTC交易日的开始。
+        opening = local.dt.tz_convert("UTC").dt.normalize().dt.tz_convert(__tz)
+        result = klines.groupby(opening).agg({**aggregates, "code": "first"})
+    else:
+        traded = klines.loc[klines["volume"] != 0]
+        result = traded.resample(period_maps[to_f], on="date", label="left", closed="left").agg(aggregates)
+        result["code"] = klines.iloc[0]["code"]
+        result = result.dropna()
+    result["frequency"] = to_f
+    return result.reset_index()[["date", "frequency", "code", "high", "low", "open", "close", "volume"]]
 
 
 def convert_tdx_futures_kline_frequency(

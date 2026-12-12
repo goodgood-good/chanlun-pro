@@ -1,18 +1,10 @@
-"""在未接通的笔范围内继续计算条件观察，禁止混入全图确认信号。
-
-L069 正文 151–184 区分临时取舍与完成图形。本模块是据此设计的
-工程隔离层，不把局部计算成功视为原文的全图完成证明。
-来源：D:/缠论/chanlun_lesson_corpus/L069_月线分段与上海大走势分析、预判(2007-08-09.md。
-"""
+"""对未接通的笔链单独计算线段，供图表展示局部观察。"""
 
 from copy import copy
 from dataclasses import dataclass
 from datetime import timezone
 
-from chanlun.core.strict_structure.center_machine import calculate_centers
-from chanlun.core.strict_structure.identity import stable_structure_id
-from chanlun.core.strict_structure.models import SourceKind
-from chanlun.core.strict_structure.unit_adapter import UnitLockRegistry, adapt_lines
+from chanlun.core.types.structure import stable_structure_id
 from chanlun.core.types import BI, XD
 from chanlun.core.xd_calculator import XdCalculator
 
@@ -98,24 +90,3 @@ class StrokeComponentObservations:
         self._scopes = scopes
         self.observations = tuple(observations)
         return self.observations
-
-    def centers(self, *, price_quantum, as_of, price_basis_revision, market_scope):
-        """结果必须随所属观察范围消费，不能拼接后送入递归/信号算法。"""
-        results = []
-        for observation, projected, local_segments in self._scopes.values():
-            registry = UnitLockRegistry(
-                price_basis_revision,
-                scope=(*market_scope, observation.scope_id),
-            )
-            units = adapt_lines(
-                local_segments,
-                0,
-                SourceKind.SEGMENT,
-                price_quantum,
-                as_of,
-                registry,
-                constituent_lines=projected,
-            )
-            result = calculate_centers(units, 0, SourceKind.SEGMENT)
-            results.append((observation, result))
-        return tuple(results)

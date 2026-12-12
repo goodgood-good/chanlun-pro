@@ -1,4 +1,4 @@
-"""Repair monitor bookkeeping without creating a trading conclusion."""
+"""修复监听记录的状态，不据此生成交易结论。"""
 
 
 def prune_diagnostics(state):
@@ -10,15 +10,18 @@ def prune_diagnostics(state):
     waiting=state.get('source_waiting_periods',{})
     current={key:value for key,value in waiting.items() if key.rsplit(':',1)[0] in pool}
     if current!=waiting:
-        state['source_waiting_periods']=current;changed=True
+        state['source_waiting_periods']=current
+        changed=True
     previous=state.get('priority_slice_yields',{})
     current={key:value for key,value in previous.items() if key.rsplit(':',1)[0] in pool}
     if current!=previous:
-        state['priority_slice_yields']=current;changed=True
+        state['priority_slice_yields']=current
+        changed=True
     previous=state.get('live_priority_rescues',{})
     current={key:value for key,value in previous.items() if key in pool}
     if current!=previous:
-        state['live_priority_rescues']=current;changed=True
+        state['live_priority_rescues']=current
+        changed=True
     for field in ('errors', 'schedule_errors'):
         previous = state.get(field, [])
         current = [row for row in previous
@@ -33,10 +36,9 @@ def prune_diagnostics(state):
 
 
 def recover_warning_rechecks(state, clear_retries):
-    """Give legacy suspended warnings one check with the repaired lifecycle.
+    """给遗留的停用项一个检查，使用修复后的生命周期。
 
-    This is a versioned, targeted request. It cannot reset a failing clock's
-    retry budget on each poll or force a replay of the entire selection pool.
+    这是一个具有版本控制的、有针对性的请求。它无法在每个轮询时重置失败时钟的重试次数，也无法强制对整个选择池进行“重新排序”。
     """
     if state.get('warning_recovery_version', 0) >= 1:
         return False
@@ -48,7 +50,7 @@ def recover_warning_rechecks(state, clear_retries):
         if key not in pool or item.get('signal_type') not in {'native_point_preview', 'consolidation_divergence'}:
             continue
         frequency = item.get('frequency')
-        if frequency not in {'1m', '5m', '30m'}:
+        if frequency not in {'5m', '30m'}:
             continue
         clear_retries(state, key, {frequency})
         periods = state.setdefault('deferred_monitor_periods', {}).setdefault(key, [])
@@ -61,10 +63,9 @@ def recover_warning_rechecks(state, clear_retries):
 
 
 def basis_change_exit(previous, assessment, run_id, stamp):
-    """End tracking an obsolete price basis; preserve its original evidence.
+    """结束跟踪一个过时的价格基础；保留其原始证据。
 
-    Only a verified lifecycle assessment can take this path. This records a
-    data revision, never a market invalidation, and never authorizes delivery.
+    仅经验证的生命周期评估方可走此路径。此记录为数据修订，而非市场无效，且 never 授权交付。
     """
     if assessment.get('state') != 'pending' or assessment.get('reason_code') != 'PRICE_BASIS_CHANGED':
         return None
@@ -74,19 +75,24 @@ def basis_change_exit(previous, assessment, run_id, stamp):
             'external_notifications': False, 'notification_suppressed_reason': 'PRICE_BASIS_CHANGED'}
 
 
-def notification_priority_periods(state):
-    """Order same-deadline work by currently enabled signals; never skip work."""
+def notification_priority_periods(state, *, now=None):
+    """按当前启用的信号排序相同截止时间的任务；从不跳过任务。"""
     from .notification_policy import point_notification_decision, trade_notification_rejection
-    from chanlun.screening.timeframe_policy import enabled
+    from chanlun.screening import enabled
     if state.get('dingtalk_enabled') is False:
         return []
     holdings = set(state.get('holding_symbols', [])) if state.get('holding_source_current') is True else None
-    return sorted({f"{item.get('market', 'a')}:{item['code']}:{item['frequency']}"
-                   for item in state.get('signals', {}).values()
-                   if item.get('stage') in {'approaching', 'warning', 'confirmed'}
-                   and not trade_notification_rejection(item,
-                       policy_enabled=enabled((state.get('seed') or {}).get('settings', {})))
-                   and item.get('point_type') and point_notification_decision(state, item, holdings) == 'allow'})
+    policy = enabled((state.get('seed') or {}).get('settings', {}))
+    periods = set()
+    for item in state.get('signals', {}).values():
+        # 将一个新的检查任务排在调度时钟的合适位置。后续的交付将基于记录的事件以及实际的偏好窗口来进行。
+        notice = item if now is None else {**item, 'recorded_at': now}
+        if (item.get('stage') not in {'approaching', 'warning', 'confirmed'} or not item.get('point_type')
+                or point_notification_decision(state, notice, holdings) != 'allow'):
+            continue
+        if not trade_notification_rejection(item, policy_enabled=policy):
+            periods.add(f"{item.get('market', 'a')}:{item['code']}:{item['frequency']}")
+    return sorted(periods)
 
 
 def warning_recheck_symbols(state):
@@ -104,7 +110,6 @@ def warning_recheck_symbols(state):
             continue
         failures = retry.get('failures', 0)
         if key in pool and type(failures) is int and failures > 0:
-            # Scheduling still owns retry deadlines and caps. Only prioritize
-            # recovery of already-unverified evidence, without resetting them.
+            # Scheduling 仍保留重试截止时间和上限。仅优先恢复已未验证的证据，不重置它们。
             urgent.add(key)
     return urgent

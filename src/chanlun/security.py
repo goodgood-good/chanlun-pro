@@ -25,12 +25,9 @@ _PASSWORD_HASH_PREFIXES = ("pbkdf2:", "scrypt:")
 
 
 def normalize_login_username(value: object) -> str:
-    """Return the canonical, case-insensitive Web account name.
+    """返回标准化的、不区分大小写的网络账号名称。
 
-    Usernames are intentionally kept human-readable at the login boundary while
-    control characters and ambiguous surrounding whitespace are rejected by
-    returning an empty value.  NFKC makes full-width names behave consistently
-    across browsers and operating systems.
+    用户名在登录边界处故意保留人类可读性，同时控制字符和模糊的周围空格会被拒绝，并通过返回空值处理。NFKC使全角名称在浏览器和操作系统间行为一致。
     """
 
     if not isinstance(value, str):
@@ -45,7 +42,7 @@ def normalize_login_username(value: object) -> str:
 
 @dataclass(frozen=True)
 class WebLoginAccount:
-    """Validated login account configuration."""
+    """验证登录账户配置。"""
 
     username: str
     password_hash: str
@@ -58,7 +55,7 @@ def _configured_login_users_value():
 
 
 def _parse_login_users(value: object) -> tuple[WebLoginAccount, ...]:
-    """Parse a username-to-hash mapping and fail closed on invalid input."""
+    """解析用户名到哈希的映射，并在无效输入时关闭失败。"""
 
     if value is None or value == "":
         return ()
@@ -91,25 +88,24 @@ def _parse_login_users(value: object) -> tuple[WebLoginAccount, ...]:
 
 
 def get_login_accounts() -> tuple[WebLoginAccount, ...]:
-    """Return the configured named Web accounts.
+    """返回配置的命名Web账户。
 
-    ``CHANLUN_LOGIN_USERS`` takes precedence over ``config.LOGIN_USERS`` and
-    must be a JSON object such as
-    ``{"alice": "scrypt:...", "bob": "scrypt:..."}``.
+    ``CHANLUN_LOGIN_USERS`` 优先于 ``config.LOGIN_USERS`` 且必须为 JSON 类型对象，
+    例如 ``{"alice": "scrypt:...", "bob": "scrypt:..."}``。
     """
 
     return _parse_login_users(_configured_login_users_value())
 
 
 def get_web_host() -> str:
-    """Resolve the listener host with environment-first precedence."""
+    """以环境优先的方式解决监听器主机的相关问题。"""
     return os.environ.get("CHANLUN_WEB_HOST") or str(
         getattr(config, "WEB_HOST", "127.0.0.1") or "127.0.0.1"
     )
 
 
 def is_https_enabled() -> bool:
-    """Return whether HTTPS reverse-proxy mode was explicitly enabled."""
+    """返回 HTTPS 逆向代理模式是否被显式启用。"""
     return os.environ.get("CHANLUN_HTTPS", "0").strip().lower() in {
         "1",
         "true",
@@ -132,7 +128,7 @@ def validate_web_security_config(
     host: str,
     accounts: tuple[WebLoginAccount, ...],
 ) -> None:
-    """Require hashed login credentials; external listeners also require HTTPS."""
+    """需使用哈希登录凭证；外部监听器也需HTTPS。"""
 
     configured_passwords = [account.password_hash for account in accounts]
     if not configured_passwords or any(not value for value in configured_passwords):
@@ -160,7 +156,7 @@ def _is_valid_persisted_secret(value: str) -> bool:
 
 @contextmanager
 def _secret_file_lock(path, timeout=10.0):
-    """Use an OS lock so process crashes cannot leave a stale logical lock."""
+    """使用 OS 锁以确保进程崩溃时不会留下逻辑锁的残留。"""
     lock_path = path.with_name(f"{path.name}.lock")
     stream = open(lock_path, "a+b")
     locked = False

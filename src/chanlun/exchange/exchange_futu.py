@@ -253,31 +253,3 @@ class ExchangeFutu(Exchange):
                 }:
                     return True
         return False
-
-    def stock_owner_plate(self, code: str):
-        plate_infos = {"HY": [], "GN": []}
-        ret, data = CTX().get_owner_plate([code])
-        if ret == RET_OK:
-            for p in data.iterrows():
-                if p[1]["plate_type"] == "INDUSTRY":
-                    plate_infos["HY"].append(
-                        {"code": p[1]["plate_code"], "name": p[1]["plate_name"]}
-                    )
-                if p[1]["plate_type"] == "CONCEPT":
-                    plate_infos["GN"].append(
-                        {"code": p[1]["plate_code"], "name": p[1]["plate_name"]}
-                    )
-        return plate_infos
-
-    def plate_stocks(self, code: str):
-        stocks = []
-        ret, data = CTX().get_plate_stock(
-            code, sort_field=SortField.CHANGE_RATE, ascend=False
-        )
-        if ret == RET_OK:
-            stocks.extend(
-                {"code": s[1]["code"], "name": s[1]["stock_name"]}
-                for s in data.iterrows()
-            )
-
-        return stocks

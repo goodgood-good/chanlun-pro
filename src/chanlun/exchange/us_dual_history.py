@@ -1,4 +1,4 @@
-"""Provider-complete US history windows; prices are never spliced across feeds."""
+"""每个美股历史窗口使用同一行情源的完整数据，价格不得跨源拼接。"""
 
 from pathlib import Path
 import json
@@ -11,6 +11,7 @@ from uuid import uuid4
 import pandas as pd
 import numpy as np
 
+from chanlun.exchange._lookback import get_lookback_timedelta
 from chanlun.exchange.quote_capacity import (
     worker_quote_cancelled,
     QuoteConnectionCancelled,
@@ -28,6 +29,9 @@ from .errors import (
 )
 from .longbridge_history_limit import LongbridgeHistoryBusy
 from .usmart_rate_limit import USmartRateLimitTimeout, USmartRateLimitCancelled
+
+_HISTORY_30M_SHORT = "us_30m_history_short"
+US_30M_HISTORY_UNAVAILABLE = "us_30m_history_unavailable"
 
 
 class USDualSourcePending(SourcePreparationPending):
@@ -180,10 +184,34 @@ class DualUSHistory:
             return now
         stamp = pd.Timestamp(value)
         if stamp.tzinfo is None:
-            stamp = stamp.tz_localize("America/New_York")
+            if len(str(value).strip()) == 10:
+                stamp = stamp.tz_localize("America/New_York") + pd.DateOffset(days=1)
+                stamp -= pd.Timedelta(microseconds=1)
+            else:
+                stamp = stamp.tz_localize("Asia/Shanghai")
         return min(now, stamp)
 
-    def _read(self, name, code, frequency, start_date, end_date, args):
+    @staticmethod
+    def _verify_30m_start(source, code, start, first):
+        import exchange_calendars as xcals
+
+        start = start.tz_convert("America/New_York")
+        first = first.tz_convert("America/New_York").normalize()
+        if start.date() >= first.date():
+            return
+        calendar = xcals.get_calendar("XNYS", start=start.date(), end=first.date())
+        earlier_sessions = calendar.schedule.loc[calendar.schedule["close"] < first, "close"]
+        if not (earlier_sessions >= start).any():
+            return
+        # 日线可区分分钟线来源截断与标的尚未交易，不要求新上市标的提供上市前的 K 线。
+        preceding = source.klines(
+            code, "d", start_date=start.normalize().isoformat(),
+            end_date=(first - pd.Timedelta(seconds=1)).isoformat(),
+        )
+        if preceding is None or preceding.attrs.get("fetch_incomplete") or not preceding.empty:
+            raise USmartAPIError("美股 30m 行情源未覆盖请求起点", code=_HISTORY_30M_SHORT)
+
+    def _read(self, name, code, frequency, start_date, end_date, args, *, full_30m=False):
         source = self._provider(name)
         cutoff = self._cutoff(end_date)
         start = None if start_date is None else pd.Timestamp(start_date)
@@ -202,6 +230,9 @@ class DualUSHistory:
             if start is not None and label == "start" and minutes
             else start
         )
+        if full_30m and name == "longbridge":
+            # 长桥返回开盘标签。请求最早一根收盘 K 线时，需要包含其开盘时刻。
+            args = {**args, "allow_long_history": True, "_screening_completed": True}
         frame = source.klines(
             code,
             frequency,
@@ -251,10 +282,8 @@ class DualUSHistory:
             ]
             actual = int(frame.date.max().timestamp())
             if actual < expected and 0 <= self.now() - expected < minutes * 60:
-                # The latest completed bar can still be arriving. Keep the
-                # whole-window fallback, but do not classify a fresh missing
-                # tail as a permanent provider failure. Historical omissions
-                # and clocks ahead of the requested market cutoff stay errors.
+                # 最新的K线数据仍有可能被更新。请保持整个窗口的显示功能，但不要将那些暂时缺失的数据视为永久性的供应失败。历史上出现过的数据遗漏情况，
+                # 以及那些早于指定市场“截止时间”的数据错误，仍然会持续存在。
                 facts = {"provider": name, "code": code, "frequency": frequency,
                          "expected_cutoff": expected, "observed_cutoff": actual}
                 token = hashlib.sha256(json.dumps(
@@ -267,6 +296,8 @@ class DualUSHistory:
                 )
             if actual != expected:
                 raise ValueError("Source did not reach the completed market clock")
+        if full_30m:
+            self._verify_30m_start(source, code, start, frame.date.iloc[0])
         frame.attrs["bar_time_label"] = "end" if minutes else label
         frame.attrs["_screening_us_route"] = {
             "provider": name,
@@ -281,6 +312,17 @@ class DualUSHistory:
             raise ValueError("Unknown pinned US history provider")
         if worker_quote_cancelled():
             raise QuoteConnectionCancelled("US source request cancelled")
+        full_30m = (
+            frequency == "30m" and start_date is None and not query.get("_screening_completed")
+            and not {"count", "pages"}.intersection(query)
+        )
+        if full_30m:
+            from chanlun.screening.markets import closed_bar_cutoff
+
+            cutoff = closed_bar_cutoff("us", code, self._cutoff(end_date).to_pydatetime(), frequency)
+            close = pd.Timestamp(cutoff, unit="s", tz="UTC")
+            start_date = (close - get_lookback_timedelta(frequency, market="us")).isoformat()
+            end_date = close.isoformat()
         try:
             selected = pinned or self._selected(code)
         except InterprocessLockTimeout as exc:
@@ -297,7 +339,7 @@ class DualUSHistory:
                 raise QuoteConnectionCancelled("US source request cancelled")
             began = time.monotonic()
             try:
-                frame = self._read(name, code, frequency, start_date, end_date, query)
+                frame = self._read(name, code, frequency, start_date, end_date, query, full_30m=full_30m)
             except Exception as exc:
                 if worker_quote_cancelled():
                     raise QuoteConnectionCancelled(
@@ -328,8 +370,7 @@ class DualUSHistory:
                         seconds=time.monotonic() - began,
                     )
                 except InterprocessLockTimeout as busy:
-                    # Shared routing metadata contention is a capacity wait,
-                    # not a new provider failure or permission to fetch more.
+                    # 共享路由元数据竞争是一种容量等待，而非新的提供者失败或获取更多数据的权限。
                     self._wait_for_route_book(busy)
             else:
                 try:
@@ -338,15 +379,19 @@ class DualUSHistory:
                         promote=pinned is None,
                     )
                 except InterprocessLockTimeout:
-                    # The book is a preference/health hint. Actual window and
-                    # peer identity are bound by the validated frame metadata.
-                    # Do not discard a successful window or fetch another one.
+                    # 书籍是一个偏好/健康提示。实际窗口和对等身份由验证的数据帧元数据绑定。
+                    # 不要丢弃成功的窗口或获取另一个窗口。
                     pass
                 if worker_quote_cancelled():
                     raise QuoteConnectionCancelled("US source request cancelled")
                 return frame
         if transient:
             raise USDualSourcePending(reasons)
+        if full_30m and any(reason["code"] == _HISTORY_30M_SHORT for reason in reasons.values()):
+            raise USmartAPIError(
+                "当前行情源无法提供美股 30m 所需的完整历史，请检查长桥行情连接。",
+                code=US_30M_HISTORY_UNAVAILABLE,
+            )
         raise USmartAPIError(
             "两条美股数据链路均未提供可验证窗口，请查看来源状态",
             code="us_dual_sources_unavailable",

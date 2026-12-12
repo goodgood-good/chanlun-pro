@@ -24,9 +24,8 @@ class TableByTVCharts(Base):
     chart_type = Column(String(20), comment="布局类型")
     symbol = Column(String(50), comment="标的")
     resolution = Column(String(20), comment="周期")
-    # TradingView layouts and drawing states can legitimately exceed MySQL
-    # TEXT's 64 KiB ceiling.  SQLite keeps the portable Text type while MySQL
-    # and MariaDB create LONGTEXT columns.
+    # TradingView 可以合理地超出 MySQL TEXT 的 64 KiB 限制。SQLite 保持便携的文本类型，
+    # 而 MySQL 和 MariaDB 创建 LONGTEXT 字段。
     content = Column(TV_CHART_CONTENT_TYPE, comment="布局内容")
     timestamp = Column(Integer, comment="时间戳")
     name = Column(String(TV_CHART_NAME_MAX_LENGTH), comment="布局名称")

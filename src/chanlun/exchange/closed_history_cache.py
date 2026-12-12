@@ -1,8 +1,7 @@
-"""Bounded reuse of complete Longbridge intraday history between US sessions.
+"""在相邻美股交易时段之间，限量复用长桥已完整获取的日内历史行情。
 
-This is a display-history cache with a one-hour full-validation deadline, not
-proof that forward-adjusted historical prices can never be revised. Active
-sessions, historical range queries and forced refreshes always use the provider.
+这是一个显示历史数据的缓存机制，其完整验证的截止时间为一小时。不过，这并不表示经过调整的历史价格永远不会改变。
+活跃的会话、历史价格范围查询以及强制更新操作始终会使用该提供程序来获取数据。
 """
 
 from datetime import timedelta
@@ -29,10 +28,9 @@ _locks = weakref.WeakValueDictionary()
 
 
 def closed_us_session(observed):
-    """Conservative regular-session boundary, with publication/opening grace.
+    """保守的常规交易日边界，带有发布/开盘宽限期。
 
-    The caller exclusively requests TradeSessions.Intraday. Holidays may cause
-    unnecessary misses, never an extension of reuse across a possible session.
+    调用方仅请求TradeSessions.Intraday。节假日可能导致未命中，绝不会跨可能的交易时段延长复用。
     """
     local = pd.Timestamp(observed).tz_convert("America/New_York")
     minutes = local.hour * 60 + local.minute
@@ -74,7 +72,7 @@ def _chart_frame(frame, valid_until=None):
 
 
 def load_closed_us_history(*, code, frequency, observed, end, canonical, loader, storage=None, force=False):
-    """Reuse only a recent complete frame from this exact closed-session epoch."""
+    """仅重用来自此 exact closed-session epoch 的最近完整 frame。"""
     session = closed_us_session(observed)
     if (session is None or abs((observed - end).total_seconds()) > 600
             or closed_us_session(end) != session):
@@ -92,12 +90,10 @@ def load_closed_us_history(*, code, frequency, observed, end, canonical, loader,
             lock = threading.RLock()
             _locks[lock_path] = lock
     started = time.perf_counter()
-    # Hold one shared-file transaction through fetch and publication. Atomic
-    # replacement alone cannot stop an earlier process publishing last.
+    # 持有一次共享文件事务通过获取和发布完成。仅凭原子替换无法阻止先前进程发布最后的。
     with lock, interprocess_file_lock(lock_path):
         revision = _source_revision()
-        # A manual validation must also replace/invalidate the durable source,
-        # otherwise a later algorithm rebuild could resurrect the old prices.
+        # 人工核验时还须替换或作废持久化的行情来源，以免以后重算时重新读出旧价格。
         if force:
             invalidated = storage.save_klines_parquet(_NAMESPACE, *key, pd.DataFrame())
             if invalidated is not True:
@@ -117,9 +113,7 @@ def load_closed_us_history(*, code, frequency, observed, end, canonical, loader,
                 )
                 if valid:
                     if not canonical:
-                        # Wall-clock lookbacks move their left edge even while
-                        # closed; a canonical minute window is anchored to its
-                        # actual last completed candle instead.
+                        # 在关闭状态下，时间回溯功能仍然会移动其左边缘；而标准的分钟窗口则会根据实际最后一个完成的蜡烛线来定位。
                         start = end - get_lookback_timedelta(frequency, market="us")
                         if start.timestamp() < meta["requested_start"]:
                             valid = False

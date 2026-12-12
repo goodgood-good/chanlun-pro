@@ -1,20 +1,20 @@
-"""Persist a stopped worker's terminal state before applying run retention."""
+"""先保存已停止工作进程的终态，再执行批次保留策略。"""
 
 import math
 import os
 import time
 
 from chanlun.persistence.file_lock import interprocess_file_lock, InterprocessLockTimeout
-from chanlun.screening.state_io import read_state_json
+from chanlun.persistence.state_snapshot import read_state_json
 from chanlun.screening.worker_lifetime import process_identity
 
 def transition_lock(directory, *, timeout_seconds=15):
-    """Serialize interruption decisions with admission of a replacement owner."""
+    """序列化中断决策，承认替换所有者。"""
     return interprocess_file_lock(directory / 'lifecycle.lock', timeout_seconds=timeout_seconds)
 
 
 def pid_alive(pid):
-    """Return None when permissions/platform errors prevent a reliable answer."""
+    """返回 None 当权限/平台错误阻止提供可靠答案时。"""
     if type(pid) is not int or pid <= 0:
         return None
     if os.name == "nt":
@@ -86,8 +86,8 @@ def reconcile_interrupted(directory, state, *, now=None, alive=None):
                 return current
             if owner_alive() is not False:
                 return current
-            # The process probe may itself overlap a final completion receipt.
-            # Re-read after it; a new owner also needs the same transition lock.
+            # 进程探测可能本身会与最终完成回执重叠。
+            # 重新读取后；新拥有者也需要相同的过渡锁。
             current = read_state_json(path)
             if current != state:
                 return current
@@ -97,10 +97,9 @@ def reconcile_interrupted(directory, state, *, now=None, alive=None):
                 'interruption_detected_at': stamp,
                 'error': '选股工作进程已退出，可重新运行',
             }
-            from chanlun.screening.runner import write_json
+            from chanlun.persistence.state_snapshot import write_json
             write_json(path, interrupted, durable=True)
             return interrupted
     except InterprocessLockTimeout:
-        # Another transition owns the task. A status read must not bypass it
-        # or infer an interruption from contention alone.
+        # 另一个过渡拥有该任务。状态读取不得绕过它，或仅从竞争中推断出中断。
         return read_state_json(path)

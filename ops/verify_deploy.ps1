@@ -7,8 +7,7 @@ param(
     [string]$ExpectedRevision = '',
     [string]$ExpectedSourceRevision = '',
     [int]$ExpectedProcessId = 0,
-    # A start-time requirement must come from the requested deployment, not
-    # the wall-clock hour. Healthy services may run across trading days.
+    # 启动时刻要求由本次部署指定。健康服务可跨交易日运行，不能仅按当前钟点判断其是否需要重启。
     [datetime]$NotStartedBefore = [datetime]::MinValue,
     [switch]$SkipProcessCheck,
     [switch]$SkipFreshnessCheck,

@@ -1,4 +1,4 @@
-"""Authenticated manual stock-screening page and progress endpoints."""
+"""提供需登录的手动选股页面和进度查询接口。"""
 
 import gzip
 
@@ -13,9 +13,8 @@ screening_bp = Blueprint("screening", __name__)
 
 @screening_bp.after_request
 def compress_result_json(response):
-    # Candidate lists include all rows so local filters and counts stay exact.
-    # Compress that read-only payload, including partial (202) results. Keep the
-    # normal identity representation for clients that do not accept gzip.
+    # 候选列表包含所有行，因此本地过滤和计数保持精确。
+    # 压缩只读数据载荷，包括部分（202）结果。保留普通标识表示，以便不接受gzip的客户端使用。
     if request.endpoint != "screening.dashboard":
         return response
     response.vary.add("Accept-Encoding")
@@ -102,7 +101,6 @@ def candidate():
 @login_required
 def status():
     state = manager.status()
-    state["higher_context_version"] = workbench.higher_context.status_version(manager, state.get("run_id"))
     state["live_recheck_version"] = workbench.live_recheck_version(state.get("run_id"), state.get("current_source_revision"))
     return jsonify(state)
 
@@ -116,7 +114,7 @@ def results():
 @screening_bp.get("/screening/evidence")
 @login_required
 def evidence_page():
-    # One chart component, with a frozen history source for saved evidence.
+    # 一个图表组件，带有冻结的历史源用于保存证据。
     frequency = request.args.get("frequency", "")
     interval = {"1m": "1", "5m": "5", "30m": "30"}.get(frequency)
     fields = {"source", "code", "frequency", "point"}

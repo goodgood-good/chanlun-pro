@@ -56,24 +56,24 @@ var TvIdxCDBB = (function () {
             const l = this._context.new_var(PineJS.Std.low(this._context));
             const c = this._context.new_var(PineJS.Std.close(this._context));
 
-            // YAOD1: ((MA(C,30)-L)/MA(C,60))*200
+            // 原公式 YAOD1: ((MA(C,30)-L)/MA(C,60))*200
             const ma_c_30 = PineJS.Std.sma(c, 30, this._context);
             const ma_c_60 = PineJS.Std.sma(c, 60, this._context);
             const yaod1 = this._context.new_var(
               ma_c_60 !== 0 ? ((ma_c_30 - l.get(0)) / ma_c_60) * 200 : 0
             );
 
-            // YAOD2: REF(CLOSE,1)
+            // 原公式 YAOD2: REF(CLOSE,1)
             const yaod2 = this._context.new_var(c.get(1));
 
-            // YAOD3: SMA(MAX(CLOSE-YAOD2,0),7,1)/SMA(ABS(CLOSE-YAOD2),7,1)*100
+            // 原公式 YAOD3: SMA(MAX(CLOSE-YAOD2,0),7,1)/SMA(ABS(CLOSE-YAOD2),7,1)*100
             const max_close_yaod2 = this._context.new_var(
               Math.max(c.get(0) - yaod2.get(0), 0)
             );
             const abs_close_yaod2 = this._context.new_var(
               Math.abs(c.get(0) - yaod2.get(0))
             );
-            // SMA(X,N,M) = EMA with weight M/N, using EMA(X, 2*N/M-1)
+            // 权重为 M/N 的 SMA 对应周期为 2*N/M-1 的 EMA。
             const sma_max = this._context.new_var(
               PineJS.Std.ema(max_close_yaod2, (2 * 7) / 1 - 1, this._context)
             );
@@ -84,7 +84,7 @@ var TvIdxCDBB = (function () {
               sma_abs.get(0) !== 0 ? (sma_max.get(0) / sma_abs.get(0)) * 100 : 0
             );
 
-            // YAOD4: FILTER(REF(YAOD3,1)<20 AND YAOD3>REF(YAOD3,1),5)
+            // 原公式 YAOD4: FILTER(REF(YAOD3,1)<20 AND YAOD3>REF(YAOD3,1),5)
             const yaod3_ref1 = yaod3.get(1);
             const yaod4_condition =
               yaod3_ref1 < 20 && yaod3.get(0) > yaod3_ref1;
@@ -97,50 +97,50 @@ var TvIdxCDBB = (function () {
               this._context.yaod4_filter_last = this._context.bar_count;
             }
 
-            // YAOD5: C/MA(C,40)<0.74
+            // 原公式 YAOD5: C/MA(C,40)<0.74
             const ma_c_40 = PineJS.Std.sma(c, 40, this._context);
             const yaod5 = c.get(0) / ma_c_40 < 0.74;
 
-            // YAOD6: =5
+            // 原公式 YAOD6: =5
             const yaod6 = 5;
 
-            // YAOD7: EMA(C,YAOD6)
+            // 原公式 YAOD7: EMA(C,YAOD6)
             const yaod7 = this._context.new_var(
               PineJS.Std.ema(c, yaod6, this._context)
             );
 
-            // YAOD8: EMA(YAOD7,YAOD6)
+            // 原公式 YAOD8: EMA(YAOD7,YAOD6)
             const yaod8 = this._context.new_var(
               PineJS.Std.ema(yaod7, yaod6, this._context)
             );
 
-            // YAOD9: YAOD7 - REF(YAOD7,1)
+            // 原公式 YAOD9: YAOD7 - REF(YAOD7,1)
             const yaod9 = this._context.new_var(yaod7.get(0) - yaod7.get(1));
 
-            // YAOD10: YAOD8 - REF(YAOD8,1)
+            // 原公式 YAOD10: YAOD8 - REF(YAOD8,1)
             const yaod10 = this._context.new_var(yaod8.get(0) - yaod8.get(1));
 
-            // YAOD11: ABS(YAOD7 - YAOD8)
+            // 原公式 YAOD11: ABS(YAOD7 - YAOD8)
             const yaod11 = this._context.new_var(
               Math.abs(yaod7.get(0) - yaod8.get(0))
             );
 
-            // YAOD12: (H-L)/REF(C,1)>0.05
+            // 原公式 YAOD12: (H-L)/REF(C,1)>0.05
             const c_ref1 = c.get(1);
             const yaod12 =
               c_ref1 !== 0 ? (h.get(0) - l.get(0)) / c_ref1 > 0.05 : false;
 
-            // YAOD13: (YAOD9+YAOD10)/2
+            // 原公式 YAOD13: (YAOD9+YAOD10)/2
             const yaod13 = this._context.new_var(
               (yaod9.get(0) + yaod10.get(0)) / 2
             );
 
-            // YAOD14: POW(YAOD11,1)*POW(YAOD13,3)
+            // 原公式 YAOD14: POW(YAOD11,1)*POW(YAOD13,3)
             const yaod14 = this._context.new_var(
               Math.pow(yaod11.get(0), 1) * Math.pow(yaod13.get(0), 3)
             );
 
-            // YAOD15: YAOD14/HHV(ABS(YAOD14),YAOD6*3)
+            // 原公式 YAOD15: YAOD14/HHV(ABS(YAOD14),YAOD6*3)
             const abs_yaod14 = this._context.new_var(Math.abs(yaod14.get(0)));
             const hhv_abs_yaod14 = PineJS.Std.highest(
               abs_yaod14,
@@ -151,7 +151,7 @@ var TvIdxCDBB = (function () {
               hhv_abs_yaod14 !== 0 ? yaod14.get(0) / hhv_abs_yaod14 : 0
             );
 
-            // YAOD16: COUNT(YAOD12,5)>1
+            // 原公式 YAOD16: COUNT(YAOD12,5)>1
             let count_yaod12 = 0;
             for (let i = 0; i < 5; i++) {
               const c_ref_i = c.get(i + 1);
@@ -162,7 +162,7 @@ var TvIdxCDBB = (function () {
             }
             const yaod16 = count_yaod12 > 1;
 
-            // YAOD17: YAOD5 AND YAOD12 AND YAOD16
+            // 原公式 YAOD17: YAOD5 AND YAOD12 AND YAOD16
             const yaod17 = yaod5 && yaod12 && yaod16;
 
             this._context.yaod17_history.push(yaod17);
@@ -170,7 +170,7 @@ var TvIdxCDBB = (function () {
               this._context.yaod17_history.shift();
             }
 
-            // YAOD18: CROSS(YAOD15,-0.9)
+            // 原公式 YAOD18: CROSS(YAOD15,-0.9)
             const yaod15_ref1 = yaod15.get(1);
             const yaod18 = yaod15_ref1 < -0.9 && yaod15.get(0) >= -0.9;
 
@@ -198,7 +198,7 @@ var TvIdxCDBB = (function () {
                   ]
                 : false;
 
-            // YAOD19: FILTER((YAOD4 AND YAOD1>20 OR C>REF(C,1)) AND REF(YAOD17,1),10)
+            // 原公式 YAOD19: FILTER((YAOD4 AND YAOD1>20 OR C>REF(C,1)) AND REF(YAOD17,1),10)
             const yaod19_condition =
               ((yaod4 && yaod1.get(0) > 20) || c.get(0) > c.get(1)) &&
               yaod17_ref1;
@@ -216,7 +216,7 @@ var TvIdxCDBB = (function () {
               this._context.yaod19_history.shift();
             }
 
-            // YAOD20: FILTER(REF(YAOD17,1) AND (YAOD18 OR C>REF(C,1)) AND "MACD.MACD">-1.5,10)
+            // 原公式 YAOD20: FILTER(REF(YAOD17,1) AND (YAOD18 OR C>REF(C,1)) AND "MACD.MACD">-1.5,10)
             const yaod20_condition =
               yaod17_ref1 &&
               (yaod18 || c.get(0) > c.get(1)) &&

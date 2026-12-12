@@ -1,8 +1,6 @@
-"""Account-scoped chart persistence helpers.
+"""按账号隔离保存和读取图表配置。
 
-This module creates a deterministic server-side storage namespace from the
-authenticated username and stores the small pieces of workspace UI state that
-TradingView itself does not persist.
+按已登录的用户名生成确定的服务端存储空间，用于保存 TradingView 自身未持久化的少量工作区界面状态。
 """
 
 from __future__ import annotations
@@ -83,7 +81,7 @@ _PREFERENCE_SAVE_LOCK = RLock()
 
 
 class InvalidAccountPreferences(ValueError):
-    """Raised when a client preference document violates the storage contract."""
+    """当客户偏好文档违反存储协议时，会触发此操作。"""
 
 
 def storage_scope_for_username(username: object) -> str:
@@ -96,10 +94,9 @@ def storage_scope_for_username(username: object) -> str:
 
 
 def storage_user_id_for_username(username: object) -> int:
-    """Return a positive signed-INT id for the existing ``user_id`` column.
+    """返回一个正号的INT ID，用于现有的``user_id``列。
 
-    The full account digest is also embedded in ``client_id`` below, so even the
-    theoretical 31-bit numeric collision cannot merge two users' records.
+    账户摘要也嵌入在``client_id``中，因此即使理论上的31位数值碰撞也无法合并两个用户的记录。
     """
 
     digest = bytes.fromhex(storage_scope_for_username(username))
@@ -114,7 +111,7 @@ def scoped_client_id(account_scope: str, requested_client: object) -> str:
     if not raw or len(raw) > 128:
         raise ValueError("client must be a non-empty string of at most 128 characters")
     client_digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    # 2 + 16 + 1 + 24 = 43, within the database VARCHAR(50) column.
+    # 2 + 16 + 1 + 24 = 43, 在数据库 VARCHAR(50) 列中。
     return f"u_{account_scope[:16]}_{client_digest[:24]}"
 
 
@@ -191,6 +188,10 @@ def _normalize_tv_chart(raw: object) -> str:
             interval = parsed.get(interval_key)
             if interval in _INTERVALS:
                 normalized[interval_key] = interval
+            saved_chart_key = f"{selected_market}_saved_chart_{chart_id}"
+            saved_chart = parsed.get(saved_chart_key)
+            if type(saved_chart) in (str, int) and re.fullmatch(r"[1-9][0-9]{0,18}", str(saved_chart)):
+                normalized[saved_chart_key] = str(saved_chart)
     return json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -216,12 +217,15 @@ def _normalize_display_config(key: str, raw: object) -> str:
         raise InvalidAccountPreferences(f"{key} has an unsupported display schema")
     normalized = {"schema": "chanlun-chart-config-v9"}
     basic_keys = {
-        "fx", "bi", "xd", "center_all", "center_observation", "trend_all",
+        "fx", "bi", "xd", "center_all", "center_observation", "center_L0",
         "point_all", "divergence_all",
         "point_1buy", "point_2buy", "point_3buy", "point_1sell", "point_2sell", "point_3sell",
     }
-    level_key = re.compile(r"^(center|trend|point|divergence_consolidation|divergence_trend)_L([0-9]|[1-4][0-9])$")
-    period_key = re.compile(r"^(center|trend|point|divergence)_period_(1m|5m|30m)$")
+    interval = key.rsplit("_", 1)[-1].lower().removesuffix("m")
+    if interval in {"1", "5", "30"}:
+        basic_keys.add(f"center_period_{interval}m")
+    level_key = re.compile(r"^(point|divergence_consolidation|divergence_trend)_L([0-9]|[1-4][0-9])$")
+    period_key = re.compile(r"^(point|divergence)_period_(1m|5m|30m)$")
     normalized.update({name: value for name, value in parsed.items()
                        if name in basic_keys or level_key.fullmatch(name)
                        or period_key.fullmatch(name)})
@@ -330,9 +334,7 @@ def save_preferences_for_user(user: object, payload: object) -> dict[str, Any]:
             raise InvalidAccountPreferences("changed_keys must be unique supported keys")
         changed_keys = tuple(raw_changed_keys)
 
-    # The existing storage API has no compare-and-swap primitive. Serialize the
-    # tiny read/merge/write section so two browser tabs changing different keys
-    # cannot both read the same revision and lose the first completed update.
+    # 现有存储API没有比较并交换原语。序列化微小的读/合并/写部分，使得两个浏览器标签修改不同键时，不能同时读取同一版本并丢失第一个完成的更新。
     with _PREFERENCE_SAVE_LOCK:
         if merge:
             current, _exists, _updated_at = load_preferences_for_user(user)

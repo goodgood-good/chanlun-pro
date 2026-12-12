@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-按原始笔与特征序列证据构建线段。
-
-原文定位、项目规则和工程约定见 docs/segment_rules.md。
-"""
+"""按原始笔与特征序列证据构建线段。"""
 
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -38,8 +34,7 @@ _TYPE2_INVALIDATED = "invalidated"
 
 
 def _is_finite_price(value) -> bool:
-    # math.isfinite converts exact numeric types to float. A finite Decimal,
-    # integer or Fraction can exceed float's range without being infinite.
+    # math.isfinite 会先转为浮点数。有限的 Decimal、整数或 Fraction 也可能超出浮点数的取值范围。
     if isinstance(value, Decimal):
         return value.is_finite()
     if isinstance(value, Rational):
@@ -69,7 +64,7 @@ class _CandidateExtension:
 
 @dataclass(frozen=True)
 class _FeatureTail:
-    """A normalized suffix result, independent of its incoming price sources."""
+    """保存后缀归一化的结果，传入价格的具体来源另行处理。"""
 
     status: str
     stop: int | None
@@ -81,7 +76,7 @@ class _FeatureTail:
 
 @dataclass(frozen=True)
 class _FeaturePens:
-    """Transient strided view; final public evidence still owns an index tuple."""
+    """临时使用带步长的视图，最终公开证据仍保存索引元组。"""
 
     values: object
     start: int
@@ -122,15 +117,7 @@ def _overlap(a, b) -> bool:
 
 
 def _classify_first_feature_gap(left: dict, first: BI, middle: dict, direction: str):
-    """L067 standard gap, with the scoped L071/L078 boundary exception.
-
-    A covering first reversal must not have its strength erased by inclusion
-    across the assumed boundary. It is different from a merely overlapping
-    reversal whose standard middle later becomes gapped. The former retains
-    the reviewed figure-01 classification; the latter needs a second fractal.
-    A shared far edge is still containment (L075), but the turning extreme
-    must be strict. This is a documented deduction, not a verbatim source rule.
-    """
+    """比较标准化区间判断缺口，单独处理首根反向笔覆盖左参照的边界情形。"""
     covers_reference = (
         first.high > left["high"] and first.low <= left["low"]
         if direction == "up"
@@ -175,11 +162,7 @@ def _merge_two(prev: dict, cur: dict, direction: str) -> dict:
 
 
 def _process_inclusion(elems: List[dict], direction: str) -> List[dict]:
-    """特征序列包含处理 → 标准特征序列。
-
-    按第65课的顺序，用同语境中最近非包含元素的方向处理下一次包含。
-    缺少该前项时使用调用方提供的方向种子；种子选择是工程约定。
-    """
+    """按时间顺序合并互相包含的特征元素，方向取最近的非包含关系，缺少前项时使用传入的初始方向。"""
     result = []
     for elem in elems:
         _append_feature(result, elem, direction)
@@ -187,12 +170,7 @@ def _process_inclusion(elems: List[dict], direction: str) -> List[dict]:
 
 
 def _append_feature(result, element, initial_direction):
-    """L065 chronological inclusion, in one eligible feature context.
-
-    The last non-contained pair supplies direction. Seeding a context with
-    only one element uses the examined segment direction as a convention.
-    Do not back-merge a previously resolved pair using a different direction.
-    """
+    """用最近一对非包含元素的方向处理新元素，已处理的区间保持原来的合并方向。"""
     if not result or not _has_inclusion(result[-1], element):
         result.append(element.copy())
         return
@@ -215,11 +193,11 @@ def _resolve_pivot_bi(elem: dict, seg_type: str):
           * down 段（反向 CS 是 up 笔）→ 取 low 最小的 up 笔
             原因：up 笔的起点 = 上一根 down 笔的终点；low 越小 → 上一根 down 笔跌得越低
 
-    Args:
+    参数
         elem: CS 元素 dict，含 'bi'（首根反向笔）和可选 'merged_bis'（合并的反向笔列表）
         seg_type: 原线段方向（'up' 或 'down'）
 
-    Returns:
+    返回值
         枢轴反向笔（BI 对象）。其前一根同向笔即为原线段终点候选。
     """
     if elem.get("_pivot_direction") == seg_type:
@@ -236,13 +214,7 @@ def _resolve_pivot_bi(elem: dict, seg_type: str):
 
 
 def _contained_pivot_origins(all_bis):
-    """Index nested same-direction stems once, preserving physical pen indices.
-
-    Only a later pen lying inside the immediately previous same-direction
-    pen continues this stem. An outward pen starts a new context. This is
-    narrower than arbitrary/transitive inclusion; it is the L079 lower
-    figure's still-unbroken 7-8 / 9-10 candidate, extended recursively.
-    """
+    """为连续嵌套的同向笔记录起点。同向笔向外伸展时另起一条链。"""
     origins = list(range(len(all_bis)))
     for i in range(2, len(all_bis)):
         previous, current = all_bis[i - 2], all_bis[i]
@@ -252,11 +224,9 @@ def _contained_pivot_origins(all_bis):
 
 
 def _next_strict_pen_extensions(values):
-    """Next same-direction end beyond each physical end, in linear work.
+    """以线性复杂度查找每个原始笔端点之后首次越过它的同向端点。
 
-    A reversal's origin is the preceding pen's end. Reuse that price-order
-    fact when bounding independent probes; long equal-price containment must
-    not rescan the entire remaining history for every candidate.
+    反向笔起点即前一笔终点。用已知的价格次序限制独立核验范围，避免长串同价包含让每个候选都重扫全部后缀。
     """
     following = [None] * len(values)
     stacks = {'up': [], 'down': []}
@@ -273,12 +243,10 @@ def _next_strict_pen_extensions(values):
 
 
 def _next_feature_progress(values):
-    """Next strict far-edge progression between adjacent same-direction pens.
+    """查找相邻同向笔中远端首次严格向外推进的位置。
 
-    Any standalone first fractal needs an outward right element. If all of an
-    up segment's down-feature lows are nondecreasing (or a down segment's up-
-    feature highs nonincreasing), neither inclusion nor a protected first break
-    can produce that right element. This is only a negative filter, not a proof.
+    独立成立的第一特征序列分型需要向外的右侧元素。如果向上线段的向下特征元素低点从未降低，或向下线段的向上特征元素高点从未升高，
+    包含处理和受保护的首笔破坏都无法产生该右侧元素。此条件只用于排除。
     """
     following = [None] * len(values)
     next_at = {'up': None, 'down': None}
@@ -292,12 +260,10 @@ def _next_feature_progress(values):
 
 
 def _next_feature_turn(values):
-    """Necessary entering edge of a standalone first fractal, without a parent.
+    """不借用前段证明时，独立第一特征序列分型必须具备的进入侧边界。
 
-    Down features must have a higher later start for a top, and up features a
-    lower later start for a bottom. A monotone sequence of starts cannot supply
-    such a strict pivot through inclusion either. A predecessor-dependent
-    nonordinary break is deliberately unavailable to standalone probes.
+    顶分型要求后续向下特征元素的起点更高，底分型要求后续向上特征元素的起点更低。若起点始终没有这样的变化，包含处理也无法产生严格转折。
+    独立核验不得借用依赖前段成立的特殊破坏路径。
     """
     following = [None] * len(values)
     next_at = {'up': None, 'down': None}
@@ -311,16 +277,7 @@ def _next_feature_turn(values):
 
 
 def _advance_left_reference(reference, candidate, direction):
-    """Advance the standard element of the eligible pre-boundary records.
-
-    This is the pre-boundary reference role inferred from L081 (12, 56, 78).
-    It does not filter the post-boundary or second feature sequences.
-    Inclusion contributes to the existing standard element before deciding
-    whether there is a new reference pivot. A lower top inside that element
-    is not a new pivot, but can still raise its low and supply provenance.
-    This also preserves a candidate's already processed included stem when
-    a later extension returns it to the original segment (L065/L071).
-    """
+    """只用边界之前的笔推进左侧标准元素。先处理包含，再判断新的参照转折。"""
     previous = reference if isinstance(reference, dict) else _bi_to_cs_elem(reference)
     following = candidate if isinstance(candidate, dict) else _bi_to_cs_elem(candidate)
     if _has_inclusion(previous, following):
@@ -336,7 +293,7 @@ def _advance_left_reference(reference, candidate, direction):
 
 
 class XdCalculator:
-    """Build segments from original pens; retain proofs separately from previews."""
+    """由原始笔构建线段，分别保存已成立的证据与待确认的预览。"""
 
     def __init__(self):
         self.xds: List[XD] = []
@@ -344,21 +301,19 @@ class XdCalculator:
         self._proofs: dict[tuple, SegmentEvidence] = {}
         self.evidence: tuple[SegmentEvidence, ...] = ()
         self.tail_state = SegmentTail(None, None, "insufficient-pens")
-        # Reuse suffix calculations only within one validated input replay.
+        # 后缀计算只在同一次已核验输入回放中复用。
         self._feature_scan_cache = None
         self._origin_recovery = None
 
     def __getstate__(self):
         state = dict(self.__dict__)
-        # Object ids are process-local and cannot validate deserialized or
-        # deep-copied pen bindings. Keep geometry, invalidate only the cache.
+        # 对象标识只在本进程有效，不能证明反序列化或深复制后仍对应同一来源笔。保留几何，仅使复用缓存失效。
         state["_input_snapshot"] = None
         return state
 
     @staticmethod
     def _snapshot(bis):
-        # No monotone identity-prefix assumption: direct callers may append,
-        # replace history, or revise a pen's confirmation in the same list.
+        # 调用方可能在同一列表中追加笔、替换历史或修改确认状态，不能仅凭列表身份推断前缀未变。
         return tuple(
             (
                 id(b),
@@ -384,8 +339,7 @@ class XdCalculator:
             raise ValueError(
                 "segment input indices must match continuous scope positions"
             )
-        # Validate before comparing cached values: Decimal sNaN can raise
-        # during equality itself, including after an in-place historical edit.
+        # 比较缓存值前先验证数值。历史数据被原地修改时，即使只做相等比较，Decimal sNaN 也可能抛异常。
         for i, pen in enumerate(bis):
             if not all(
                 _is_finite_price(v)
@@ -409,8 +363,7 @@ class XdCalculator:
         snapshot = self._snapshot(bis)
         if snapshot == self._input_snapshot:
             return self.xds
-        # Assign a new output list so a later calculation cannot mutate a
-        # previously returned result by clearing/appending to the same list.
+        # 每次计算创建新的输出列表，避免清空或追加列表时改动先前已返回的结果。
         self.xds = []
         self._proofs = {}
         self.evidence = ()
@@ -430,16 +383,11 @@ class XdCalculator:
         return self.xds
 
     def _scan_first_feature(self, values, first_index, direction, extreme):
-        """Normalize a protected middle through its first independent right.
+        """从受保护的中间元素开始，按包含关系处理到首个独立的右侧元素。
 
-        Both ordinary and local candidates consume the same chronological
-        suffix. The invalidation extreme remains explicit because their
-        eligibility contexts can differ. A cache key includes the physical
-        cursor, interval, direction and extreme, not the candidate's identity.
+        常规候选和局部候选使用同一按时序排列的后缀，但各自的成立条件可能不同，因此显式传入失效极值。缓存键由原始笔游标、区间、方向及极值组成。
 
-        Cached equal prices inherit the CURRENT incoming source; only a strict
-        change can borrow a future source. This preserves the earlier-source
-        convention without moving one candidate's boundary to another's.
+        价格相等时保留本次传入的来源笔，只有严格变化才可采用后续来源，避免把一个候选的边界移到另一个候选上。
         """
         first = values[first_index]
         low, high = first.low, first.high
@@ -454,8 +402,8 @@ class XdCalculator:
                 try:
                     cached = cache.get(key)
                 except TypeError:
-                    # Valid custom numeric objects need not be hashable.
-                    # They keep the same scanner, without memoization.
+                    # 有效的自定义数值对象不一定支持哈希。
+                    # 无法作为缓存键时仍使用同一扫描逻辑，只跳过记忆化复用。
                     cache = None
                     visited = []
                 else:
@@ -463,8 +411,7 @@ class XdCalculator:
                         if cached.status == "ready":
                             low_source = low_source if cached.low == low else cached.low_source
                             high_source = high_source if cached.high == high else cached.high_source
-                            # Equal numbers may have different exact numeric
-                            # types. Keep the current supplier's actual value.
+                            # 数值相等时类型仍可能不同，保留本次来源提供的精确值。
                             low, high = values[low_source].low, values[high_source].high
                         outcome = _FeatureTail(cached.status, cached.stop, low, high,
                                                low_source, high_source)
@@ -506,15 +453,8 @@ class XdCalculator:
             middle["merged_bis"] = _FeaturePens(values, first_index, outcome.stop)
         return middle, _bi_to_cs_elem(values[outcome.stop])
 
-    # ----------------------------------------------------------
     def _find_strict_start(self, all_bis: List[BI]) -> int:
-        """在所给历史窗口内选最早的局部方向起点，随后独立识别线段。
-
-        初始三笔须重叠，且首笔起点是这三笔的方向起始极值。第 78 课允许
-        先选观察高低点；这里选最早满足条件者属于工程约定，不声明窗口之前
-        已有完整走势。第 81 课的 0—9 图允许 3 低于 1，不能再附加首笔终点
-        低于后两根同向笔的五笔单调条件。后继段仍须通过原段破坏规则识别。
-        """
+        """从观察窗口中选取最早符合方向的起点，要求起始三笔重叠且首笔起点是该方向极值。"""
         self._origin_recovery = None
         for i in range(len(all_bis) - 2):
             bi_i = all_bis[i]
@@ -529,16 +469,7 @@ class XdCalculator:
         return -1
 
     def _resolve_observation_origin(self, all_bis, start):
-        """Recover only an unestablished origin at the observation-window edge.
-
-        L078 permits choosing an observed high/low, without inventing history
-        before that point. The earliest overlapping triple is provisional:
-        if it never advances beyond its first pen, and its origin is crossed
-        before a viable boundary hypothesis exists, use that first pen's
-        opposite extreme. Directional extension, a proof, or an eligible
-        pending boundary by that same event preserves it.
-        This is an observation policy, not a new interior segment-break rule.
-        """
+        """初始三笔尚未确立方向时可改取首笔另一端的极值。已有同向延伸或合格边界时保留原起点。"""
         first = all_bis[start]
         up = first.type == "up"
         for index in range(start + 2, len(all_bis)):
@@ -547,8 +478,7 @@ class XdCalculator:
                 if pen.end.val > first.end.val if up else pen.end.val < first.end.val:
                     return start
             elif pen.end.val < first.start.val if up else pen.end.val > first.start.val:
-                # Never discard an already established boundary, including a
-                # valid non-extreme boundary completed by this very crossing.
+                # 已成立的边界必须保留，包括恰由本次越过起点而确认的有效非极值边界。
                 prefix = XdCalculator()
                 prefix._feature_scan_cache = {}
                 prefix._build_segments(all_bis[:index + 1], start)
@@ -561,12 +491,9 @@ class XdCalculator:
 
     @staticmethod
     def _has_local_boundary_at_origin_cross(values, start, crossing):
-        """Preserve an eligible strong turn even before its right pen arrives.
+        """即使右笔尚未出现，也保留已经具备条件的强转折候选。
 
-        At the first origin crossing, the reverse pen already passes every
-        earlier shoulder's far edge. Only its turning extreme and any retained
-        same-direction contained stem remain to be checked. No future pen is
-        fabricated to make the ordinary three-pen scanner run.
+        首次越过起点时，反向笔已经越过此前各肩部的远端。只需检查转折极值及保留的同向包含笔链，不为满足常规三笔扫描而虚构后续笔。
         """
         first = values[crossing]
         def turns(left):
@@ -587,11 +514,9 @@ class XdCalculator:
     def _build_segments(self, all_bis: List[BI], start: int, *, first_proof_only=False,
                         pivot_origins=None, next_extensions=None, feature_progress=None,
                         feature_turns=None):
-        """Accept complete geometric proofs in order, then project one tail.
+        """按顺序接纳完整的几何证据，最后只投影一个待确认尾段。
 
-        There is no post-hoc extreme relocation, historical pen skipping, or
-        cascade absorption of already proven boundaries. A revised input is
-        replayed from its observation origin through this same code path.
+        不事后移动极值、不跳过历史笔，也不连锁吞并已证实的边界。历史修订后从观察起点沿同一路径重放。
         """
         segs = []
         locked_candidates = {}
@@ -645,9 +570,7 @@ class XdCalculator:
                 else None
             )
             if inherited is not None:
-                # L077: the same second fractal completes B as well as A.
-                # Re-scanning B independently would lose the strict second-
-                # sequence context, or improperly require a third sequence.
+                # 父段的第二特征序列分型也证明后继段结束，保留原始证据上下文。
                 accept(inherited)
                 pos = inherited.end_index + 1
                 continue
@@ -662,10 +585,7 @@ class XdCalculator:
             result = None
             minimum_end = self._successor_formation_end(accepted[-1]) if accepted else None
             if minimum_end is not None:
-                # The same-side pens used as the predecessor's completed
-                # continuation belong to this newly formed segment. Starting
-                # another boundary inside that span would split the element
-                # whose inclusion was just used to establish the predecessor.
+                # 用于证明前段完成延续的同侧笔属于新成立的线段。若在其中另设边界，就会拆开刚刚用于证明前段的包含元素。
                 while seg_end < minimum_end:
                     extreme = (max(extreme, all_bis[seg_end].end.val) if seg_type == 'up'
                                else min(extreme, all_bis[seg_end].end.val))
@@ -704,7 +624,7 @@ class XdCalculator:
                     )
                     if result is None:
                         search_context = "local"
-                        result = self._try_end_r34(
+                        result = self._try_first_pen_break_chain(
                             all_bis, seg_start, seg_type, seg_high, seg_low, check,
                             max(seg_start, pivot_origins[check - 1]),
                         )
@@ -736,10 +656,7 @@ class XdCalculator:
                         extension = result.witness_index
                         if extension is None:
                             raise ValueError("candidate extension requires a witness")
-                        # L078: without the second fractal, the original-
-                        # direction extension absorbs the provisional pieces.
-                        # Advancing just the clock would wrongly resurrect
-                        # interior turns from this now-closed context.
+                        # 第二特征序列分型形成前，原方向延伸会吸收临时片段。重新选取时须同步更新其上下文。
                         for i in range(check, extension, 2):
                             left_reference = _advance_left_reference(
                                 left_reference, all_bis[i], seg_type
@@ -774,9 +691,7 @@ class XdCalculator:
         self.evidence = tuple(accepted)
         self._proofs = {p.key: p for p in accepted}
         if first_proof_only:
-            # A certificate probe needs no display tail or XD objects. Apart
-            # from wasting work, materializing a whole future tail here made
-            # repeated small independent probes quadratic.
+            # 仅核验证据时无需构造显示尾段或 XD 对象，否则多次小范围独立核验会因反复构造整个后续尾段而退化为平方复杂度。
             return
         tail = (pos, all_bis[pos].type) if pos < len(all_bis) else None
         self.tail_state = SegmentTail(
@@ -791,11 +706,9 @@ class XdCalculator:
 
     @staticmethod
     def _successor_formation_end(parent):
-        """Keep a direct first-case continuation intact in the output chain.
+        """在输出线段链中完整保留第一种情况的直接延续。
 
-        Return certificates are internal witnesses, not the next segment's
-        formation span. F2 and explicit reverse certificates inherit their
-        exact successor through the separate existing path.
+        返回段的证明仅作为内部见证，不能直接充当下一线段的成立跨度。第二特征序列及显式反向证明沿原路径继承各自已经核验的后继段。
         """
         if parent.parent_key is not None or parent.second_sequence or parent.reverse_segment or parent.return_segment:
             return None
@@ -809,12 +722,7 @@ class XdCalculator:
 
     @staticmethod
     def _successor_from_second_sequence(parent, all_bis):
-        """L067/L077: a resolved second fractal also fixes its own segment end.
-
-        The standard middle's directional extreme supplies the actual pivot.
-        Its first-two-element gap does not request a third sequence. Formal
-        confirmation still depends on the parent's entire closed evidence.
-        """
+        """用已确认的第二特征序列分型核验紧接的后继段，沿用同一组原始笔及确认时钟。"""
         direction = "down" if parent.direction == "up" else "up"
         left, middle, _ = parent.second_sequence
         pivot = (
@@ -846,22 +754,11 @@ class XdCalculator:
         )
 
     def _try_end_standard_local(self, all_bis, start, direction, check, standard, allow_type2=True):
-        """L065/L067 first or second case in the chronological standard sequence.
-
-        The caller first resolves the protected and record-reference contexts;
-        a pending earlier hypothesis never reaches this fallback (L078).
-        The left shoulder must survive full chronological inclusion, and the
-        post-boundary elements must independently form the first fractal.
-        A gap then requires the same strict second-sequence proof as any other
-        L067 second case. A one-pen initial extreme is not an extra veto on an
-        otherwise qualified non-extreme endpoint (L078, lines 280-313).
-        """
+        """先核对保留下来的标准左肩和第一特征序列分型。有缺口时继续核验第二特征序列。"""
         if len(standard) < 2:
             return None
         left, first = standard[-1], all_bis[check]
-        # A covering reversal may only cover the NORMALIZED left element;
-        # its raw predecessor can have a different far edge. Let _try_end
-        # validate this protected case as well as an ordinary standard turn.
+        # 完全覆盖的反向笔可能只覆盖归一后的左元素，原始前笔的远端可能不同。由 _try_end 同时核验此受保护情况及普通标准转折。
         turns = first.high > left["high"] if direction == "up" else first.low < left["low"]
         if not turns:
             return None
@@ -876,13 +773,10 @@ class XdCalculator:
     def _resolve_first_search_outcome(self, values, start, direction, first, result,
                                       standard, context, reference, pivot_origins=None,
                                       predecessor=None):
-        """Compare the current standard context as well as later candidates.
+        """除后续候选外，也要比较当前的标准特征上下文。
 
-        A local origin-retest can be pending while this same candidate already
-        completes against its surviving standard reference (L067/L071). The
-        later-candidate search starts two pens ahead and cannot find it. Keep
-        the earlier F2-fractal/origin-return deadline, and preserve the actual
-        winning proof when both contexts address the same physical boundary.
+        局部起点回试可能仍在等待，而同一候选已相对于有效标准参照完成。向后跳两笔搜索会漏掉这次完成。两个上下文对应同一原始边界时，
+        按第二分型或返回起点的较早时限比较，保留真正胜出的证据。
         """
         chosen = self._resolve_later_first_search_outcome(
             values, start, direction, first, result, standard, context, reference,
@@ -904,9 +798,8 @@ class XdCalculator:
                 limit = max(retained.first_sequence[-1].source_indices) - 1
             else:
                 cert = retained.first_pen_continuation
-                # A later origin-retest hypothesis must not replace the
-                # current standard boundary at the same completion event.
-                # Keep the established standard proof on this new-route tie.
+                # 同一完成事件中，后出现的起点回试假设不能替换已经成立的标准边界。
+                # 新旧路径见证时刻相同时，沿用已成立的标准证明。
                 origin_fallback = cert is not None and cert.reference_context == 'origin-retest'
                 limit = retained.witness_index - (0 if origin_fallback else 1)
         else:
@@ -927,24 +820,14 @@ class XdCalculator:
     def _resolve_later_first_search_outcome(self, values, start, direction, first, result,
                                             standard, context, reference, pivot_origins=None,
                                             predecessor=None):
-        """L071: an unfinished first break cannot hide a completed later turn.
-
-        Earlier complete gapped fractals retain L067/L078's F2 priority.
-        Only a still-incomplete FIRST-case continuation opens this search;
-        candidates use the surviving chronological standard left element.
-        A first-pen completion delayed beyond its right element also waits
-        long enough for a later candidate to finish earlier, so compare the
-        actual witness, not the first candidate's position alone.
-        """
+        """早先的首次破坏尚未完成时，比较后续转折的实际确认时刻，保留已取得优先权的第二特征序列。"""
         if isinstance(result, PendingBoundary) and result.reason == "waiting-first-feature":
             last = len(values) - 1
         elif (isinstance(result, PendingBoundary) and result.reason == "waiting-second-feature"
               or isinstance(result, _GapConfirmationInvalidated)):
             if not result.first_sequence:
                 return result
-            # L06764-118: a second-case hypothesis first requires a first
-            # fractal. It cannot retroactively suppress a completion that
-            # already existed before that fractal's right element arrived.
+            # 第二种结束情形以第一特征序列分型为前提，保留其右元素出现前已经完成的证据。
             last = max(result.first_sequence[-1].source_indices) - 1
         elif isinstance(result, _CandidateExtension):
             last = result.witness_index - 1
@@ -952,11 +835,8 @@ class XdCalculator:
             proof = self._proofs[(start, result[0], direction)]
             if proof.second_sequence:
                 last = max(proof.first_sequence[-1].source_indices) - 1
-            # A delayed ordinary F1 can also hide an earlier completed local
-            # continuation. Restricting this comparison to explicit raw-break
-            # receipts makes a later right shoulder replace an already locked
-            # boundary. Every first-case proof competes by its actual witness;
-            # a completed or unresolved F2 retains its separate priority.
+            # 延迟的普通 F1 也可能遮蔽更早完成的局部延续。如果只比较显式原始破坏，后到右肩可能替换已锁定边界。因此第一种情况均按实际见证比较，
+            # 已完成或尚待判定的 F2 另有优先级。
             else:
                 if proof.witness_index <= first + 2:
                     return result
@@ -978,11 +858,9 @@ class XdCalculator:
             candidate = self._try_end_standard_local(
                 values, start, direction, check, refs, allow_type2=False,
             )
-            # L079's contained original-direction stem can retain its own
-            # outside reference, which is different from a fabricated raw
-            # replacement for an absorbed ordinary left element.
+            # 同向包含链保留链外参照，普通左元素经包含合并后仍按标准元素参与比较。
             if not isinstance(candidate, tuple):
-                local = self._try_end_r34(
+                local = self._try_first_pen_break_chain(
                     values, start, direction, body_high, body_low, check,
                     max(start, pivot_origins[check - 1]), False,
                 )
@@ -1012,15 +890,7 @@ class XdCalculator:
 
     def _try_first_case_completions(self, values, start, direction, first,
                                     result, predecessor, *, latest_witness=None):
-        """Compare all established-predecessor first-case completion routes.
-
-        L071 100-124 supplies the first-break continuation; L078 208-220
-        requires the established predecessor and preserves F2 priority.
-        Both the main scan and the interior candidate search must consider
-        this existing route. A pending first hypothesis or a later independent
-        reverse proof must not hide its earlier completion. Equal witnesses
-        retain the already selected proof.
-        """
+        """对已成立的前段比较第一种结束条件，选择最早得到完整证据的候选。"""
         original = result
         result = self._try_completed_reverse_segment(
             values, start, direction, first, result, predecessor,
@@ -1039,8 +909,8 @@ class XdCalculator:
                 return result
             limit = min(limit, current.witness_index - 1)
 
-        # The candidate can share its key with the selected reverse proof.
-        # Restore the latter if the candidate loses the witness comparison.
+        # 候选与已选反向证明可能使用同一键。
+        # 若候选在实际见证比较中落后，恢复先前选定的反向证明。
         saved_proofs = dict(self._proofs)
         try:
             candidate = self._try_established_reverse_break(
@@ -1057,15 +927,7 @@ class XdCalculator:
 
     def _try_completed_reverse_segment(self, values, start, direction, first,
                                        result, predecessor, *, latest_witness=None):
-        """Transmit an independently complete FIRST-case reverse proof (L078).
-
-        L071's raw-first-end extension is sufficient, not the only route once
-        the reverse segment has its own complete break. Preserve L078's prior
-        established segment and origin-return order. A pending/invalidated F2
-        retains its separate priority. Never let the child assume its parent:
-        probe its fixed origin with an empty accepted chain, then inherit that
-        exact proof instead of rescanning with the newly confirmed parent.
-        """
+        """从固定起点独立核验反向线段，再用它的结束证据确认前段。"""
         if predecessor is None or predecessor.end_index + 1 != start:
             return result
         if first < start + 3 or first + 5 >= len(values):
@@ -1081,8 +943,7 @@ class XdCalculator:
             current = self._proofs[(start, result[0], direction)]
             if current.second_sequence or current.parent_key is not None:
                 return result
-            # An already complete native proof wins a tie; there is no need
-            # to inspect data arriving at or after its actual witness.
+            # 见证时刻相同时，已完成的原有证明优先，无需再检查该见证时刻及其后的数据。
             limit = min(limit, current.witness_index - 1)
         reversal, reference = values[first], values[first - 2]
         strong = reversal.low < reference.low if direction == 'up' else reversal.high > reference.high
@@ -1110,7 +971,7 @@ class XdCalculator:
         return first - 1, first, proof.witness_index, confirmation_time(values, start, proof.witness_index)
 
     def _standalone_first_proof(self, values, first, limit):
-        """Independent fixed-origin proof; no established parent is supplied."""
+        """核验固定起点的独立证明，不提供已成立的父段。"""
         if limit < first + 5:
             return None
         progress = self._reverse_feature_progress[first + 3]
@@ -1132,16 +993,7 @@ class XdCalculator:
 
     def _try_completed_return_segment(self, values, start, direction, first,
                                       result, predecessor, *, latest_witness=None):
-        """L078 160-211: the completed return remains inside the break origin.
-
-        The return begins immediately AFTER the first breaking pen, in the
-        original direction. Prove it independently, including its own break;
-        three alternating pens alone do not prove that the return has ended.
-        It is an internal witness, so do not inherit it as the actual successor.
-        Actual successor proofs may use this now-established parent, with their
-        clocks bounded by the entire parent's proof. This route can finish
-        before the reverse segment itself has an independently completed end.
-        """
+        """从破坏笔之后核验同向返回段。返回结束且未越过破坏笔起点时，可作为前段结束的证据。"""
         if predecessor is None or predecessor.end_index + 1 != start:
             return result
         if first < start + 3 or first + 6 >= len(values):
@@ -1184,20 +1036,12 @@ class XdCalculator:
         return first - 1, first, proof.witness_index, confirmation_time(values, start, proof.witness_index)
 
     def _try_established_reverse_break(self, values, start, direction, check, predecessor):
-        """L071 raw first-break continuation with L078's established predecessor.
-
-        A strong reverse pen can start above/below a contained internal price
-        source, so a new local extremum against that source is not mandatory.
-        The effective first-ending edge follows same-side inclusion under
-        the user-selected rule. Its first exit must precede an origin return.
-        The complete predecessor is indispensable;
-        an unproved initial observation does not receive this shortcut.
-        """
+        """对已成立的线段，核对首根反向笔的有效边界是否在回到起点前被突破。"""
         if predecessor.end_index + 1 != start or check < start + 3 or check + 2 >= len(values):
             return None
         first, left = values[check], values[check - 2]
         strong = first.low < left.low if direction == 'up' else first.high > left.high
-        # Ordinary strict-turn cases remain with their feature-sequence rules.
+        # 普通严格转折仍按自身的特征序列规则处理。
         turns = first.high > left.high if direction == 'up' else first.low < left.low
         if not strong or turns or not _overlap(first, values[check + 2]):
             return None
@@ -1240,7 +1084,7 @@ class XdCalculator:
         self._proofs[proof.key] = proof
         return check - 1, check, witness, confirmation_time(values, start, witness)
 
-    def _try_end_r34(
+    def _try_first_pen_break_chain(
         self, all_bis, seg_start, seg_type, seg_high, seg_low, check,
         pivot_start=None, allow_type2=True,
     ) -> (
@@ -1250,26 +1094,7 @@ class XdCalculator:
         | _GapConfirmationInvalidated
         | None
     ):
-        """L071 first-pen break followed by its own developing reverse stem.
-
-        L077/L079 allow a non-extreme turn: the local first reverse pen must
-        break the preceding feature's end, not the whole segment origin.
-        The reviewed equal-origin case is separate: an initial one-pen high/
-        low could not be a segment end. A later qualified return to that price
-        can use a strictly lower/higher local shoulder and an overlapping first
-        reversal. This does not relax the L079 internal-extreme stem rule.
-        Contained following elements remain in this same stem. They cannot
-        be skipped to seek a distant, unrelated break. A return beyond this
-        turn invalidates it; a non-contained outward element completes it.
-        If all following elements remain contained, preserve the pending
-        context instead of retrying every interior turn. If the first escape
-        is an original-direction extension, resume at that physical witness.
-
-        A still-unbroken same-direction contained stem can move the candidate
-        inside its old extreme (L079 lower figure). Its outside left reference
-        remains eligible; an intervening interior pen cannot replace it. The
-        stem is retained as explicit source evidence, with no physical edits.
-        """
+        """沿连续的反向笔链核验首次破坏，保留包含链的左侧参照和真实转折笔。"""
         if check < seg_start + 3 or check >= len(all_bis):
             return None
         left, first = all_bis[check - 2], all_bis[check]
@@ -1284,16 +1109,12 @@ class XdCalculator:
             return strong or (origin_retest and _overlap(first, reference))
 
         breaks = breaks_reference(left)
-        # Boundary protection (L071) preserves a strong reversal's inclusion;
-        # it does not waive the directional extremum of the fractal (L067).
-        # L079 permits an endpoint below an earlier INTERNAL high, while the
-        # local middle must still be strictly above its left/right shoulders.
+        # 保留强反向笔的包含关系。即使段内另有极值，局部中间元素的方向极值仍须严格越过两肩。
         turns = first.high > left.high if seg_type == "up" else first.low < left.low
         stem_start = None
         if not turns or not breaks:
             if pivot_start is None:
-                # Private callers may omit the precomputed index. Production
-                # supplies it, so deeply nested candidates do not rescan it.
+                # 私有调用可省略预计算索引，生产路径显式传入，以免深层嵌套候选重复扫描。
                 pivot_start = check - 1
                 while pivot_start - 2 >= seg_start:
                     before, after = all_bis[pivot_start - 2], all_bis[pivot_start]
@@ -1302,10 +1123,8 @@ class XdCalculator:
                     pivot_start -= 2
             if pivot_start <= seg_start or pivot_start == check - 1:
                 return None
-            # This stem explains the left reference, not the actual boundary.
-            # Its earliest price supplier may precede this newly valid break
-            # context. The post-boundary middle feature supplies the endpoint;
-            # equality with an interior stem high/low cannot veto that proof.
+            # 这条笔链用于解释左参照，线段的实际边界另有证据。
+            # 最早提供该价格的笔可能早于本次有效破坏。边界后的中间特征元素决定端点，不能因其与内部包含链的高低点同价而否决证明。
             left = all_bis[pivot_start - 1]
             turns = first.high > left.high if seg_type == "up" else first.low < left.low
             breaks = breaks_reference(left)
@@ -1317,10 +1136,7 @@ class XdCalculator:
         if not (endpoint > anchor if seg_type == "up" else endpoint < anchor):
             return None
         if check + 2 >= len(all_bis):
-            # A qualified first break is a named hypothesis while its right
-            # evidence is absent (L071 76-124 / L079 286-295). It is not a
-            # completed fractal. An already observed return beyond its origin
-            # invalidates it even before the third pen can arrive.
+            # 缺少右侧证据时只保留首笔破坏假设。若价格已越过起点返回，则撤销该假设。
             if check + 1 < len(all_bis):
                 next_same = all_bis[check + 1]
                 if (next_same.high > first.high if seg_type == "up" else next_same.low < first.low):
@@ -1409,7 +1225,7 @@ class XdCalculator:
     def _freeze_confirmed_candidate(self, segs, locked_candidates) -> None:
         """完整破坏证据出现即冻结，不能另加固定数量的后继段延迟。
 
-        _try_end 检查两种特征分型；_try_end_r34 检查第一笔破坏后沿
+        _try_end 检查两种特征分型；_try_first_pen_break_chain 检查第一笔破坏后沿
         同一候选的包含与后续破坏。formed_at 为 None 时仍有待定证据。
         """
         if not segs:
@@ -1466,16 +1282,13 @@ class XdCalculator:
     # 尝试结束线段。
     # ----------------------------------------------------------
     def _first_pen_break_completion(self, all_bis, first, direction):
-        """First exit from the evolving effective interval, in observed order.
+        """按实际观察顺序确定首次越出动态有效区间的见证。
 
-        User-selected interpretation, 2026-09-21: subsequent same-side
-        inclusion updates the end used for continuation. Inspect an incoming
-        pen against the interval that existed before it; a witnessed exit
-        cannot be erased by including that very pen afterward. The candidate
-        origin remains protected until an earlier completion or strict return.
+        按 2026-09-21 选定的解释，同侧包含更新后续突破所参照的端点。先用来笔出现前的有效区间检查它，不能再用来笔本身做包含处理而抹掉已观察到的突破。
+        候选起点持续受到保护，直至更早完成或严格返回。
 
-        Reuse suffix states only within the current input, like feature scans.
-        The separate key tag prevents mixing first-break and fractal scans.
+        后缀状态与特征扫描一样，只在当前这份输入内复用。
+        使用独立键标识，区分首笔破坏扫描和分型扫描。
         """
         up = direction == 'up'
         low, high = first.low, first.high
@@ -1509,9 +1322,7 @@ class XdCalculator:
             if item.end.val < low if up else item.end.val > high:
                 outcome = _FeatureTail('completed', i, low, high, low_source, high_source)
                 break
-            # Prior to this first escape, the incoming interval is contained
-            # in the protected same-side element. Equal prices retain the
-            # earlier physical supplier and its exact numeric representation.
+            # 首次越出之前，来笔区间包含在受保护的同侧元素内。价格相等时保留更早的原始来源及其精确数值类型。
             if item.low > low if up else item.low < low:
                 low, low_source = item.low, i
             if item.high > high if up else item.high < high:
@@ -1534,15 +1345,7 @@ class XdCalculator:
         )
 
     def _complete_first_fractal(self, all_bis, left, middle, right, direction):
-        """Distinguish a full fractal from L071's covering-first-pen break.
-
-        A protected covering reversal can have only the turning coordinate
-        of an ordinary fractal. In that exceptional case, it must actually
-        continue beyond its effective first element under the user's selected
-        interpretation. Containment alone is not completion. Full-coordinate
-        fractals keep their own proof; local reference qualification is not
-        broadened, preserving L079's unfinished lower figure.
-        """
+        """区分普通完整分型和首笔覆盖左参照的反转。后者还须延续并越过有效首元素。"""
         up = direction == "up"
         full = (middle['low'] > max(left['low'], right['low']) if up
                 else middle['high'] < min(left['high'], right['high']))
@@ -1560,12 +1363,10 @@ class XdCalculator:
         return completion
 
     def _origin_context_before(self, values, start, first, direction):
-        """Price-only standard prefix before a qualified origin retest.
+        """核验合格的起点回试前，仅根据价格构造标准前缀。
 
-        A surviving standard shoulder owns its ordinary/F2 classification;
-        an absorbed raw shoulder must not bypass that gap. Prefix summaries
-        also avoid rescanning a long equal-price body for every local turn.
-        No future outcome or completed proof is cached here.
+        保留下来的标准肩部决定走普通分型还是 F2。已被吸收的原始肩部不能绕过缺口。保存前缀摘要可避免为每个局部转折重扫长串同价数据。
+        此处不缓存后续才可知的结果或完成证明。
         """
         cache = getattr(self, '_origin_context_prefixes', None)
         if cache is None:
@@ -1604,17 +1405,7 @@ class XdCalculator:
     def _first_continuation_proof(self, values, start, direction, first, reference,
                                       *, reference_context='record', predecessor=None,
                                       pivot_start=None):
-        """Effective first-break completion, independent of a separate right.
-
-        A retrace exactly to the breaking pen's origin can make an extending
-        pen contain the previous effective interval. Including that witness
-        afterward must not erase an already completed FIRST-case break.
-        L065 226-244 includes contact with the near edge in stroke destruction;
-        it does not require crossing the reference's far edge. For an already
-        qualified ordinary reference, retain that case as well. L067 49-118
-        still requires the normalized first feature to be ungapped. Local and
-        established reference qualification stays with the caller's context.
-        """
+        """按笔出现的顺序核验无缺口的首笔破坏，保留突破当时的边界。"""
         if first < start + 3 or first + 2 >= len(values):
             return None
         raw = values[first]
@@ -1634,9 +1425,8 @@ class XdCalculator:
         elif reference_context != 'record' and not strong:
             if reference_context != 'local' or predecessor is not None:
                 return None
-            # _try_end_r34 already admits a retest of the initial extreme.
-            # Its completed continuation must also survive an equal-origin
-            # retrace; do not apply this to arbitrary contained local turns.
+            # _try_first_pen_break_chain 已允许对初始极值进行回试。
+            # 其已完成的延续在回到同价起点时仍须保留。此例外不适用于其他任意的局部包含转折。
             origin_retest = raw.high == values[start].high if up else raw.low == values[start].low
             if not origin_retest:
                 return None
@@ -1649,9 +1439,7 @@ class XdCalculator:
             if body_extreme > raw.high if up else body_extreme < raw.low:
                 return None
             if count >= 2 and (raw.high > standard_left[1] if up else raw.low < standard_left[0]):
-                # The normal standard route already handles its completed F1
-                # or waits for its required F2. This local fallback cannot
-                # replace that reference, including after inclusion opens a gap.
+                # 常规标准路径已处理自身完成的 F1，或等待必需的 F2。局部备用路径不能替代该参照，即使包含处理后来打开了缺口。
                 return None
         if reference_context in {'record', 'origin-retest'}:
             middle = {'low': receipt.effective_first.low, 'high': receipt.effective_first.high}
@@ -1706,9 +1494,8 @@ class XdCalculator:
         cs_bi_type = "down" if seg_type == "up" else "up"
         frac_name = "顶分型" if seg_type == "up" else "底分型"
 
-        # The caller advances this one reference as it consumes original pens.
-        # Accept older private callers' lists too, without building an unused
-        # standard prefix. Only the last strict record supplies the left role.
+        # 调用方在逐笔读取原始数据时推进这一参照。
+        # 兼容旧私有调用传入的列表，无需额外构建完整标准前缀。左侧角色只取最后一条严格记录。
         if not seg_cs_bis_cache:
             _log.debug(lambda: "    _try_end: 段内无CS笔 → 跳过")
             return None
@@ -1717,19 +1504,13 @@ class XdCalculator:
             reference = _advance_left_reference(reference, bi, seg_type)
         if check_pos >= len(all_bis) or all_bis[check_pos].type != cs_bi_type:
             return None
-        # L071 protects the hypothesized boundary: the left reference cannot
-        # merge with the first post-boundary element. Those on the same side
-        # remain subject to chronological inclusion.
+        # 边界两侧分别处理包含，左侧参照保持独立。
         first_elem = (
             reference.copy()
             if isinstance(reference, dict)
             else _bi_to_cs_elem(reference)
         )
-        # This candidate cannot become an ordinary fractal. Any later source
-        # improving the middle beyond this left reference would first cross
-        # seg_high/seg_low and extend the candidate. Let the chronological
-        # caller examine local contexts instead of repeatedly normalizing a
-        # long contained tail whose middle is already ineligible (L081).
+        # 继续同向延伸会先触及段内新极值，此处可停止反复合并已经不合格的尾部。
         first = all_bis[check_pos]
         if (
             first.high <= first_elem["high"] and seg_high <= first_elem["high"]
@@ -1832,8 +1613,7 @@ class XdCalculator:
             )
             return None
 
-        # L077-L079: use the actual proven boundary, even if an internal
-        # extremum is more extreme. Never move it to a different price witness.
+        # 段端点取已确认的边界。段内的真实高低价另行保存。
         seg_anchor_val = all_bis[seg_start].start.val
         seg_end_val = all_bis[end_bi_idx].end.val
         if seg_type == "up" and not (seg_end_val > seg_anchor_val):
@@ -1909,18 +1689,7 @@ class XdCalculator:
     # ----------------------------------------------------------
     @staticmethod
     def _second_fractal_has_reverse_triple(all_bis, middle, original_direction, witness):
-        """Keep C's physical three-pen proof without another extension wait.
-
-        D:\\缠论\\chanlun_lesson_corpus: L067 85-109 and L077 388-418
-        explicitly stop at the second standard feature fractal. They do not
-        require C to extend past the end of its first physical pen afterwards.
-        L078 40-67 and 208-220 still require a directional, connected reverse
-        structure. Check that local geometry using only the observed prefix;
-        confirmation_time separately requires every supporting pen to lock.
-
-        The interval checks below formalize those prerequisites. They are not
-        an author-specified boolean formula or a third feature-sequence test.
-        """
+        """用已观察到的三根相连反向笔核验第二特征序列分型，确认时刻等待所有支撑笔锁定。"""
         successor_direction = "down" if original_direction == "up" else "up"
         first = _resolve_pivot_bi(middle, successor_direction)
         if first.index + 2 > witness or (witness - first.index) % 2:
@@ -1987,7 +1756,7 @@ class XdCalculator:
             # 检查这些证据的 locked_at，缺失时输出待确认线段。
 
             # 原线段严格创新高/低检查（> / <，等价不算创新极值）。
-            # 直接 return False 会让"等价新高 + 跨段后续创新高"误判为段延伸，
+            # 若直接返回 False，会把“同价新高后跨段再创新高”误判为原段延伸。
             # 故先把创新高/低的笔收进 cs2_elems 再判定分型，分型成立才认反向段。
             is_strict_new_extreme = (
                 seg_type == "up" and bi.type == "up" and bi.high > target_bi.high
@@ -2036,8 +1805,7 @@ class XdCalculator:
                 lambda: f"      _check_type2: cs2_elems仅{len(cs2_elems)}个<3 → False"
             )
             return _TYPE2_PENDING, None
-        # Every appended feature was checked above, including the raw first-
-        # break outcome. A bare final fractal must not bypass that decision.
+        # 末端分型须与已经核验的特征元素和首笔破坏结果一致。
         return _TYPE2_PENDING, None
 
     # ----------------------------------------------------------
@@ -2051,19 +1819,7 @@ class XdCalculator:
         locked_at=None,
         formed_at=None,
     ) -> XD:
-        """构造并追加 XD 对象（_emit_segment 与 _emit_pending 的公共逻辑）。
-
-        Args:
-            seg_bis: 组成该线段的笔列表（首笔=段起点，末笔=段终点）
-            seg_type: 'up' / 'down'
-            done: 是否为已完成段
-
-        第 78 课要求后续分析关心实际区间。兼容字段 zs_high/zs_low 与
-        high/low 都保留全部组成笔的极值；确认状态不能把区间缩成端点价。
-
-        Returns:
-            构造好的 XD 对象（已 append 到 self.xds）
-        """
+        """由组成笔构造线段。端点取首尾分型，实际高低价取全部成员笔。"""
         xd = XD(
             start=seg_bis[0].start,
             end=seg_bis[-1].end,
@@ -2090,14 +1846,7 @@ class XdCalculator:
         return xd
 
     def _emit_pending(self, all_bis, start, seg_type):
-        """Preview a directional extreme or the current same-direction tail.
-
-        L079's unfinished lower figure can have a non-extreme live endpoint.
-        Preserve that preview when its current endpoint has the right direction.
-        If it crosses the origin, do not search backwards for a historical
-        endpoint merely to emit a line. Keep an explicit unresolved interval
-        outside XD units instead. This adds no new segment-end rule.
-        """
+        """保留仍可修订的尾段。尾段越过起点时记录未决区间，避免用更早的极值回填端点。"""
         state = self.tail_state
         if state.start_index != start or state.direction != seg_type:
             state = SegmentTail(start, seg_type, "forming")
@@ -2137,9 +1886,7 @@ class XdCalculator:
         pending_bis = candidates[:best_idx + 1]
         origin, endpoint = pending_bis[0].start.val, pending_bis[-1].end.val
         if not (endpoint > origin if seg_type == "up" else endpoint < origin):
-            # The search may already be waiting at a specific qualified
-            # boundary (L071/L079). Preserve that hypothesis, not an arbitrary
-            # old price found by a backwards scan through the tail.
+            # 保留扫描中的边界假设，以免尾部回扫选中无关的旧端点。
             candidate = state.candidate_index
             if (state.reason in {"waiting-first-feature", "waiting-second-feature"}
                     and candidate is not None and start + minimum_offset <= candidate < len(all_bis)

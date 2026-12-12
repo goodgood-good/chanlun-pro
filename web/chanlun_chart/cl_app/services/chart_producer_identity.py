@@ -1,4 +1,4 @@
-"""Chart-data-only producer identity, separate from global CL object caches."""
+"""单独计算图表数据生成端的版本标识，与全局 CL 对象缓存区分。"""
 
 from functools import lru_cache
 import hashlib

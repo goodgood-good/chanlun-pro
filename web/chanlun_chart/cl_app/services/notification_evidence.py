@@ -1,4 +1,4 @@
-"""Small, content-addressed frozen evidence for recent notification audits."""
+"""按内容摘要保存精简的冻结证据，供近期通知审计使用。"""
 
 from copy import deepcopy
 from contextlib import contextmanager
@@ -17,7 +17,7 @@ from .dingtalk_notifications import signal_key
 
 
 def same_notification_event(event, saved):
-    """Match the occurrence and frozen inputs, allowing presentation hints."""
+    """匹配发生时间和冻结输入，允许呈现提示。"""
     fields = ('id', 'stage', 'point_type', 'code', 'market', 'frequency',
               'recorded_at', 'source_closed_at', 'anchor_at', 'anchor_price',
               'lifecycle_cycle', 'point_id', 'hypothesis_id', 'signal_type',
@@ -72,8 +72,7 @@ class NotificationEvidence:
         else:
             temporary = folder / f".{uuid4().hex}.tmp"
             try:
-                # Independent bytes keep the archive immutable if a source is
-                # later edited, and do not change its polling timestamps.
+                # 独立字节在源码后续被修改时保持归档不变，且不更改其轮询时间戳。
                 shutil.copyfile(source, temporary)
                 if hashlib.sha256(temporary.read_bytes()).hexdigest() != digest:
                     raise ValueError("notification evidence source checksum mismatch")
@@ -134,8 +133,12 @@ class NotificationEvidence:
                 try:
                     objects[kind] = self._object(candidate,digest,suffix)
                 except FileNotFoundError:
-                    if not allow_partial or source_index==0:raise
-                    unavailable=True;partial=True;objects={};break
+                    if not allow_partial or source_index==0:
+                        raise
+                    unavailable=True
+                    partial=True
+                    objects={}
+                    break
             revision = None
             try:
                 status = json.loads(
@@ -199,7 +202,7 @@ class NotificationEvidence:
 
     @contextmanager
     def materialized_runs(self, event):
-        """Mount checksum-verified originals without relocating display caches."""
+        """对经过校验和处理的原始文件进行挂载，无需重新定位显示缓存。"""
         from chanlun.screening.evidence import evidence_paths
         identity = hashlib.sha256(signal_key(event).encode()).hexdigest()
         saved = self.read(identity)

@@ -1,4 +1,4 @@
-"""Authenticated, read-only chart views of saved notification evidence."""
+"""以需登录的只读图表展示已保存的通知证据。"""
 from collections import OrderedDict
 from copy import deepcopy
 import hashlib
@@ -9,6 +9,8 @@ import re
 import threading
 import time
 from urllib.parse import urlencode
+
+from chanlun.cl_utils.point_exits import display_frozen_structure
 
 from .dingtalk_notifications import signal_key
 from .notification_evidence import NotificationEvidence
@@ -32,7 +34,7 @@ def current_chart_url(event):
 
 
 def current_chart_settings(signal, notification):
-    """Live candles with annotations from this receipt, independent of archives."""
+    """带有注释的实时蜡烛图，这些注释来自该收据文件，与档案系统独立运行。"""
     from .constants import frequency_maps
     from .monitor_view import LABELS
     if current_chart_url(signal) is None:
@@ -111,8 +113,7 @@ class NotificationViewer:
 
     @staticmethod
     def _same_event(event, saved):
-        # A matching symbol or lifecycle alone is not an original chart. Its
-        # saved point, prices and cutoff must also identify the same occurrence.
+        # 仅仅有一个匹配的“目标”或生命周期图表并不能构成一个完整的图表。该图表中的各个数据点、价格以及“截止时间”也必须能够体现出相同的事件特征。
         return all(event.get(k) == saved.get(k) for k in ('id', 'stage', 'point_type', 'code', 'market',
             'frequency', 'recorded_at', 'source_closed_at', 'anchor_at', 'anchor_price', 'lifecycle_cycle',
             'point_id', 'hypothesis_id', 'signal_type'))
@@ -141,16 +142,18 @@ class NotificationViewer:
             payload, expires = self._archived_panel(event)
         except (OSError, ValueError, KeyError, TypeError):
             try:
-                self._live_paths(event)  # Validate the root before loading.
+                self._live_paths(event)  # 验证根节点后再加载。
                 payload, expires = prepare(event, self.root / 'runs'), self.now() + 30
             except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
                 raise ChartUnavailable('该次通知的图表证据未保存、已过期或校验未通过；可查看已保存附图或打开当前行情。') from exc
         payload = deepcopy(payload)
-        times = payload['history']['t']
+        history = payload['history']
+        if isinstance(history.get('strict_structure'), dict):
+            history['strict_structure'] = display_frozen_structure(history['strict_structure'])
+        times = history['t']
         anchor = payload['settings']['anchor_at']
         index = times.index(anchor)
-        # Start with readable context around the signal; all frozen candles
-        # remain available for zooming/panning and the "all history" action.
+        # 首先，需要为信号提供一个易于理解的上下文；所有冻结的蜡烛图仍然可以用于zooming/panning以及“所有历史数据”操作。
         payload['settings'].update(interactive=True, history_from=times[0],
             **{'from':times[min(max(0, index - 80), max(0, len(times) - 180))]})
         with self._lock:

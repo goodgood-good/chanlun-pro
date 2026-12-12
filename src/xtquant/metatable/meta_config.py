@@ -85,7 +85,7 @@ def get_metatable_list():
     '''
     获取metatable列表
 
-    return:
+    return: 返回结果。
         { table_code1: table_name1, table_code2: table_name2, ... }
 
         table_code: str
@@ -139,9 +139,9 @@ def get_metatable_info(table):
     '''
     获取metatable数据表信息
 
-    table: str
+    表格：字符串
         数据表代码 table_code 或 数据表名称 table_name
-    return: dict
+    返回：字典格式
         {
             'code': table_code
             , 'name': table_name
@@ -153,9 +153,9 @@ def get_metatable_info(table):
             数据表代码
         table_name: str
             数据表名称
-        desc: str
+        描述：字符串
             描述
-        fields: dict
+        fields: 字段字典
             { 'code': field_code, 'name': field_name, 'type': field_type }
     '''
     info = get_metatable_config(table)
@@ -180,9 +180,9 @@ def get_metatable_fields(table):
     '''
     获取metatable数据表字段信息
 
-    table: str
+    表格：字符串
         数据表代码 table_code 或 数据表名称 table_name
-    return: pd.DataFrame
+    返回值：pd.DataFrame
         columns = ['code', 'name', 'type']
     '''
     import pandas as pd

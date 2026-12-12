@@ -235,9 +235,3 @@ class ExchangeDB(Exchange):
             "code": code,
             "name": code,
         }
-
-    def stock_owner_plate(self, code: str):
-        pass
-
-    def plate_stocks(self, code: str):
-        pass

@@ -1,8 +1,7 @@
-"""Single-flight coordination and failure backoff for external quote probes.
+"""合并同时进行的同一外部行情探测，并在失败后退避重试。
 
-This service gives all browser tabs one process-wide probe per market, briefly
-shares its real normalized result, and backs off genuine provider failures.
-A-share QMT quotes deliberately do not use this coordinator.
+该服务为所有浏览器标签页提供每个市场的一个进程级探针，并简要展示其真实的归一化结果。同时，也能处理真正的服务提供商出现的问题。
+A股 QMT行情刻意不使用此协调器。
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ class TickProbeDecision:
 
 @dataclass(frozen=True)
 class SharedTickSuccess:
-    """A defensive copy of one recent, real provider response."""
+    """这是对最近某个真实提供者回复的防御性复制。"""
 
     payload: dict[str, object]
     age_seconds: float
@@ -50,7 +49,7 @@ class _RecentTickSuccess:
 
 
 class ExternalMarketTickBackoff:
-    """Coordinate, share, and back off external quote probes by market."""
+    """根据市场的需求，协调使用外部报价查询功能，但需谨慎行事。"""
 
     def __init__(
         self,
@@ -71,12 +70,11 @@ class ExternalMarketTickBackoff:
         self._condition = Condition(self._lock)
         self._states: dict[str, _MarketBackoffState] = {}
         self._next_probe_id = 0
-        # Only one short-lived response is retained per external market. It is
-        # never persisted and is served only when it covers the caller's codes.
+        # 仅保留一个短暂存活的响应 per 外部市场。它从不持久化，并且仅在覆盖调用者代码时提供服务。
         self._recent_successes: dict[str, _RecentTickSuccess] = {}
 
     def acquire(self, market: str) -> TickProbeDecision:
-        """Return a permit or the remaining wait without calling the provider."""
+        """返回许可或剩余等待时间，而无需调用提供者。"""
 
         normalized = self._market(market)
         now = float(self._clock())
@@ -97,7 +95,7 @@ class ExternalMarketTickBackoff:
                         probe_started_at=started_at,
                         probe_id=state.probe_id,
                     )
-                # A terminated request must not leave a market closed forever.
+                # 一个已终止的请求不应导致市场永远处于关闭状态。
                 state.probe_in_flight = False
                 state.probe_started_at = None
                 state.probe_id = None
@@ -172,7 +170,7 @@ class ExternalMarketTickBackoff:
         response_payload: Mapping[str, object] | None = None,
         on_accept: Callable[[], None] | None = None,
     ) -> bool:
-        """Close the probe and optionally publish its normalized response."""
+        """关闭探针并可选地发布其归一化响应。"""
 
         normalized = self._market(market)
         if (requested_codes is None) != (response_payload is None):
@@ -210,7 +208,7 @@ class ExternalMarketTickBackoff:
         *,
         max_age_seconds: float,
     ) -> SharedTickSuccess | None:
-        """Return a recent real response that covers all requested codes."""
+        """返回一个近期的真实响应，涵盖所有请求的代码。"""
 
         normalized = self._market(market)
         codes = self._codes(requested_codes)
@@ -232,7 +230,7 @@ class ExternalMarketTickBackoff:
         timeout_seconds: float,
         max_age_seconds: float,
     ) -> SharedTickSuccess | None:
-        """Wait briefly for the in-flight provider probe and share its result."""
+        """等待飞行中的提供者探测并分享其结果。"""
 
         normalized = self._market(market)
         codes = self._codes(requested_codes)

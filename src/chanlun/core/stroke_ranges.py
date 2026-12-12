@@ -39,9 +39,7 @@ class StrokeRanges:
             self.count += 1
 
     def _rebuild(self, klines):
-        # Build one complete range length at a time. Preserve the pair order
-        # used by incremental updates, including equal prices and exact ints;
-        # no conversion to floating-point arrays is needed.
+        # 构建一个完整的范围长度一次完成。保留增量更新中使用的对顺序，包括相等价格和精确整数；无需转换为浮点数组。
         size = len(klines)
         depth = max(len(self.highs), size.bit_length())
         highs = [[k.h for k in klines]] if depth else []

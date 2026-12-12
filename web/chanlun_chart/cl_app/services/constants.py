@@ -1,9 +1,7 @@
 """
-Shared market and chart constants for cl_app.
+cl_app 共用的市场和图表常量。
 
-This module centralizes static mappings and derived values previously
-defined inline in the Flask app. Importing from here reduces duplication
-and makes it easier to test and evolve supported markets and resolutions.
+此模块集中管理静态映射和派生值，这些值之前是直接在Flask应用中定义的。从这里导入可以减少重复代码，使测试和演进支持的市场及分辨率更加便捷。
 """
 
 import threading
@@ -90,7 +88,7 @@ _MARKET_FREQUENCY_FALLBACKS = {
 
 
 class _LazyMarketDict(dict):
-    """Load and cache market metadata independently for each market."""
+    """加载并缓存每个市场的市场元数据。"""
 
     def __init__(
         self,
@@ -246,7 +244,7 @@ class _LazyMarketDict(dict):
             self._load_key(key)
 
     def start(self):
-        """Allow loads again after a prior lifecycle shutdown."""
+        """允许在先前生命周期关闭后再次加载。"""
         with self._state_lock:
             self._closed = False
             # 关闭后启动新应用生命周期属于显式重试边界。不能在新的重试窗口继续保留关闭前
@@ -259,7 +257,7 @@ class _LazyMarketDict(dict):
                     self._failed_at.pop(key, None)
 
     def shutdown(self, timeout=0.0):
-        """Stop accepting loads and wait only briefly for active attempts."""
+        """停止接受加载并仅短暂等待活跃尝试。"""
         with self._state_lock:
             self._closed = True
             threads = [
@@ -276,12 +274,12 @@ class _LazyMarketDict(dict):
         return not any(thread.is_alive() for thread in threads)
 
     def cached_snapshot(self, keys=None):
-        """Return cached or fallback values without invoking any builder."""
+        """返回缓存或回退值，而不调用任何构建器。"""
         selected_keys = tuple(self._markets if keys is None else keys)
         with self._state_lock:
             return {key: dict.__getitem__(self, key) for key in selected_keys}
     def snapshot(self, keys=None):
-        """Load selected markets and return their values as a plain dict."""
+        """加载所选市场并返回其值作为普通字典。"""
         selected_keys = tuple(self._markets if keys is None else keys)
         for key in selected_keys:
             self._load_key(key)
@@ -289,7 +287,7 @@ class _LazyMarketDict(dict):
             return {key: dict.__getitem__(self, key) for key in selected_keys}
 
     def status(self, key):
-        """Return cache state without starting or waiting for a metadata load."""
+        """返回缓存状态，不启动或等待元数据加载。"""
         if key not in self._markets:
             raise KeyError(key)
         with self._state_lock:
@@ -357,7 +355,7 @@ def start_market_metadata_loaders():
         loader.start()
 
 def shutdown_market_metadata_loaders(timeout=0.0):
-    """Stop global metadata loaders without waiting indefinitely."""
+    """# 停止全局元数据加载器，不无限等待。"""
     loaders = (market_frequencys, market_default_codes)
     deadline = time.monotonic() + max(0.0, float(timeout))
     stopped = True
@@ -386,7 +384,8 @@ market_session = {
 }
 
 
-# 各个交易所的时区 统一时区
+# TradingView symbol_info 的交易所时区，与 market_session 配对计算交易日和
+# 夏令时。用户看到的图表时区由 charts.js 固定为 Asia/Shanghai。
 market_timezone = {
     "a": "Asia/Shanghai",
     "hk": "Asia/Shanghai",

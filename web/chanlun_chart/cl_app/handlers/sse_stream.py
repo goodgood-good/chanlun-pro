@@ -39,10 +39,8 @@ _recompute_slots = threading.BoundedSemaphore(_RECOMPUTE_MAX_PENDING)
 _runtime_inflight = set()
 _runtime_timed_out = set()
 _runtime_closed = False
-# These registries are only touched from Tornado's IOLoop.  They let a chart
-# explicitly retire its old long-poll tunnel before opening the replacement.
-# This matters behind FRP/proxies that can keep the backend TCP side alive even
-# after the browser has already discarded an iframe or EventSource.
+# 这些注册表仅从 Tornado 的 IOLoop 中被访问。它们允许图表显式地停用旧的长轮询隧道，在打开替换隧道之前。
+# 这涉及FRP/代理场景，可保持后端TCP侧持续运行，即使浏览器已丢弃iframe或EventSource。
 _active_connections_by_id = {}
 _active_connections_by_channel = {}
 
@@ -94,7 +92,7 @@ def _unregister_active_connection(handler):
 
 
 async def _run_recompute_bounded(pool, ctx, args):
-    """Run one recompute with a deadline and a strict global submission cap."""
+    """运行一次重新计算，带有截止时间和严格的全局提交上限。"""
     existing = ctx.get("future")
     if existing is not None:
         if not existing.done():
@@ -188,7 +186,7 @@ def start_sse_runtime():
 
 
 def shutdown_sse_runtime():
-    """Stop loops, reject submissions, and cancel queued recomputes best-effort."""
+    """停止循环，拒绝提交，并尽力取消排队的重新计算。"""
     global _runtime_closed
     with _runtime_lock:
         _runtime_closed = True
@@ -304,8 +302,7 @@ class SseStreamHandler(tornado.web.RequestHandler):
 
         self._closed = asyncio.Event()
         start_loop = self._make_start_loop(market, code, frequency, cl_config)
-        # H1: 若该 key 刷新循环已存在,我是"后加入者"。循环只在指纹变化时推,数据停滞期
-        # (收盘/盘整)后加入者可能一帧都收不到 → 记下,订阅成功后给自己补发一次当前快照。
+        # 新订阅加入既有刷新循环时，行情可能暂时没有变化。
         joining_existing = self._cache_key in _hub.active_keys()
         client_id = _client_identity(
             self._flask_app, cookie_header, self.request.remote_ip
@@ -317,9 +314,8 @@ class SseStreamHandler(tornado.web.RequestHandler):
         self._connection_id = _normalize_stream_identifier(
             self.get_argument("connection_id", "")
         )
-        # A ChartManager keeps one stable channel id while symbols/resolutions
-        # change.  Retire that channel first so an FRP-held ghost cannot consume
-        # the per-account limit or leave the replacement chart on polling only.
+        # A ChartManager 保持一个稳定的频道ID，当符号/分辨率变化时。首先停用该频道，以便 FRP 持有的幽灵频道不会消耗每个账户的限制，
+        # 或导致替换图表仅通过轮询进行。
         _supersede_active_channel(client_id, self._channel_id, replacement=self)
         if not _hub.subscribe(
             self._cache_key, self, start_loop, client_id=client_id
@@ -329,18 +325,14 @@ class SseStreamHandler(tornado.web.RequestHandler):
             return
         _register_active_connection(self)
 
-        # Flush headers immediately.  Besides making EventSource OPEN promptly,
-        # this gives the browser/proxy a heartbeat before the first recompute.
+        # 立即刷新头信息。除了让 EventSource OPEN 尽快生效外，这还能在第一次重新计算前向浏览器/代理发送心跳信号。
         await self._send(None)
 
-        # H1: 后加入既有循环者,单独补发一次当前权威数据(直接读缓存不重算,近零成本),
-        # 否则要等到下次指纹变化才首次收到缠论(多窗口/多设备同标的常见)。
+        # 立即发送已缓存的快照，使新连接可以显示当前结构。
         if joining_existing:
             await self._send_current_snapshot()
 
-        # A finite lease is a final safety net for proxies that never propagate
-        # the browser-side FIN. EventSource reconnects automatically after EOF,
-        # while abandoned backend sockets are guaranteed to disappear.
+        # 有限租约是为代理提供最终安全网，确保浏览器端不会传播FIN。EventSource在EOF后自动重连，而被遗弃的后端套接字将被保证消失。
         try:
             await asyncio.wait_for(
                 self._closed.wait(), timeout=_CONNECTION_LEASE_SECONDS
@@ -423,9 +415,7 @@ class SseStreamHandler(tornado.web.RequestHandler):
         """给"后加入既有循环"的 client 补发一次当前缓存的权威数据(H1)。只读缓存不重算;
         缓存为空(循环刚起还没算过)则跳过——此时它自己的 /tv/history firstDataRequest 已兜底。"""
         try:
-            # HIGH-2: IOLoop 线程只读 RAM, 绝不同步 pickle-load 磁盘(会把整个 Tornado IOLoop /
-            # 所有 SSE 客户端卡在磁盘 IO 上)。RAM miss 则跳过补发, 由该 client 自己的
-            # firstDataRequest 兜底(注释已述"缓存为空则跳过")。
+            # 事件循环只读内存缓存。未命中时由客户端的首次历史请求取得快照。
             from cl_app.services.chart_cache import _get_chart_cache_entry_ram_only
             entry = _get_chart_cache_entry_ram_only(self._cache_key)
             chart_data = entry.get("data") if isinstance(entry, dict) else None
@@ -442,7 +432,7 @@ class SseStreamHandler(tornado.web.RequestHandler):
         self._unsub()
 
     def _supersede(self):
-        """Retire this stream because the same logical chart opened a new one."""
+        """关闭这个流，因为同一个逻辑图表已经打开了另一个新的流。"""
         self._unsub()
 
     def _unsub(self):
@@ -456,7 +446,7 @@ class SseStreamHandler(tornado.web.RequestHandler):
 
 
 class SseStreamCloseHandler(tornado.web.RequestHandler):
-    """Best-effort explicit close used by pagehide/EventSource replacement."""
+    """最佳努力显式关闭，用于页面隐藏/事件源替代。"""
 
     def initialize(self, flask_app):
         self._flask_app = flask_app
@@ -477,7 +467,7 @@ class SseStreamCloseHandler(tornado.web.RequestHandler):
             )
             if handler is not None and handler._client_id == client_id:
                 handler._supersede()
-        # Idempotent by design: closing an already-gone connection is success.
+        # 连接已经关闭时同样返回成功。
         self.set_status(204)
         self.finish()
 

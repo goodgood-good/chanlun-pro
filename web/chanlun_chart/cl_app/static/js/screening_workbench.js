@@ -9,6 +9,8 @@
   const STATES = {idle:'尚未运行选股',starting:'准备选股',running:'正在选股',completed:'本次筛选完成',cancelled:'已取消 · 保留部分结果',interrupted:'任务中断',failed:'任务失败'};
   const RESULTS_LOADING = '正在读取并校验本轮选股结果，完成后会自动显示，无需重新选股。';
   function resultVersionMessage(status) {
+    if (status.restart_required || status.runtime_current === false)
+      return status.runtime_message || '运行中的选股服务尚未加载新版规则，请重启应用后复核结果。';
     if (status.source_current !== false || !status.run_id) return '';
     if (status.frozen_native_review)
       return '计算规则已更新；下方保留原截止时刻经证据核验的已确认历史结果。未确认预警需按新规则重新选股后显示。';
@@ -16,7 +18,44 @@
       ? '该批次与当前规则版本不兼容，需重新选股。'
       : '本次结果的算法版本尚不可核对。';
   }
-  function emptyResultsMessage(status={}, candidateCount=0, filters={}) {
+  function evaluationHealth(status={}, diagnostics={}, frequency=null) {
+    const period=frequency&&status.evaluation_summary?.by_frequency?.[frequency];
+    const summary=period||status.evaluation_summary,coverage=status.input_coverage||{};
+    const count=value=>Number.isInteger(value)&&value>=0?value:0;
+    const errors=diagnostics?.errors||[],periods=new Map();
+    for(const row of errors){
+      if(row.signal_type==='consolidation_divergence')continue;
+      const key=[row.market||'a',row.code,row.frequency||''].join(':');
+      const reasons=new Set([...(row.reasons||[]),...(row.evaluation_errors||[])]);
+      const kind=reasons.has('SOURCE_SIGNAL_POLICY_UNAVAILABLE')?'policy':reasons.has('DATA_SOURCE_PREPARING')?'waiting':
+        [...reasons].some(reason=>/^(DATA_|STALE_DATA$|CLOSING_BAR_|HISTORY_|INSUFFICIENT_)/.test(reason))?'data':'evaluation';
+      if(!periods.has(key)||kind==='policy')periods.set(key,kind);
+    }
+    const values=[...periods.values()];
+    const known=Number.isInteger(summary?.verified_periods)||Number.isInteger(coverage.verified_periods);
+    const processed=count(summary?.processed_periods??coverage.processed_periods);
+    const verified=count(summary?.verified_periods??coverage.verified_periods);
+    const policy=count(summary?.policy_unavailable_periods??values.filter(kind=>kind==='policy').length);
+    const waiting=count(summary?.source_waiting_periods??values.filter(kind=>kind==='waiting').length);
+    const partial=count(summary?.partial_periods??new Set((diagnostics?.evaluation_warnings||[])
+      .map(row=>[row.market||'a',row.code,row.frequency||''].join(':'))).size);
+    const data=count(summary?.data_failed_periods??values.filter(kind=>kind==='data').length);
+    const evaluation=summary?Math.max(0,count(summary.evaluation_failed_periods)-policy):Math.max(values.filter(kind=>kind==='evaluation').length,
+      count(coverage.failed_periods??(errors.length?values.length:status.error_count))-policy-waiting-data);
+    return {processed,verified,policy,waiting,partial,data,evaluation,known,incomplete:policy+waiting+partial+data+evaluation>0,
+      coverage:known&&processed>0?`${period?frequency+' ':''}有效核验 ${verified} / ${processed} 个标的周期（${Math.round(verified/processed*100)}%）`:''};
+  }
+  function evaluationMessage(health) {
+    return [health.coverage,health.policy?`${health.policy} 个标的周期的信号策略缺少完整证据，无法判定买卖点`:'',
+      health.data?`${health.data} 个标的周期的行情数据核验失败`:'',
+      health.evaluation?`${health.evaluation} 个标的周期的计算或证据核验失败`:'',
+      health.partial?`${health.partial} 个标的周期仅部分信号证据可用`:'',
+      health.waiting?`${health.waiting} 个标的周期的行情仍在准备`:''].filter(Boolean).join('；');
+  }
+  function emptyResultsMessage(status={}, candidateCount=0, filters={}, diagnostics={}) {
+    if (status.restart_required || status.runtime_current === false) return resultVersionMessage(status);
+    if (activeRun(status.status) && status.resource_mode === 'waiting' && !candidateCount && filters.origin !== 'history')
+      return '选股因系统可用内存不足暂缓，尚未完成全市场扫描。已完成结果保留，资源恢复后自动继续；当前空列表不能说明没有符合条件的信号。';
     if (filters.point_status === 'forming' && status.source_current === false && status.frozen_native_review)
       return '预警规则已更新，原来的未确认结果需要重新计算；这不代表没有预警。重新选股后，新结果会逐步显示。';
     if (filters.point_status === 'forming' && activeRun(status.status))
@@ -29,16 +68,46 @@
     if (status.source_current === false && !status.frozen_native_review) return resultVersionMessage(status);
     if(filters.origin!=='history'&&filters.signal_period&&status.settings?.frequencies?.length
        &&!status.settings.frequencies.includes(filters.signal_period))
-      return filters.signal_period==='1m'
-        ? '本轮未扫描 1m 独立短差信号。用于 5m 区间确认的 1m 证据不计作短差结果，可在计算设置开启额外扫描。'
-        : `本轮未扫描所选 ${filters.signal_period} 信号，请核对本轮计算范围。`;
+      return '本轮未扫描所选 '+filters.signal_period+' 信号，请核对本轮计算范围。';
+    const health=evaluationHealth(status,diagnostics,filters.signal_period);
+    if(!candidateCount&&filters.origin!=='history'&&health.incomplete){
+      const progress=activeRun(status.status)?'选股正在执行；':'';
+      return progress+evaluationMessage(health)+'。'+(health.policy
+        ? '当前空结果包含无法判定的周期，不能据此认定市场没有买点。'
+        : health.data||health.evaluation?'已核验部分暂未产生可用候选；核验失败的部分不能判为无信号。'
+        : health.partial?'已核验部分暂未产生可用候选；证据不足的信号类型仍不能判为无信号。'
+        : '行情准备完成并通过核验后才能判断是否有信号。');
+    }
     if (activeRun(status.status) && !candidateCount) return '选股正在执行，已完成并通过核验的候选会自动显示。';
+    if(!candidateCount&&health.known&&health.processed>0&&health.verified===health.processed)
+      return `${health.coverage}；已核验范围内没有符合选股条件的买卖点。`;
     if (!candidateCount)
       return '本轮没有通过核验的买卖点结果，请查看下方数据诊断及选股截止时刻。';
     return '当前过滤条件下没有候选。可重置筛选、切换关注组，或查看上方选股进度及下方数据诊断。';
   }
   const activeRun = status => ['starting','running'].includes(status);
-  const EVIDENCE = {formal_center:'正式中枢成立',complete_leave:'离开段完成',complete_first_return:'首次回试完成',core_boundary_held:'回试未返回中枢区间',trend_divergence:'趋势背驰证据',consolidation_divergence:'盘整背驰证据',lower_extreme_retested:'破前极值后的完成回试',first_rebound:'首次反弹',first_retest:'首次回试',lower_level_confirmation:'次级别确认',internal_first_retest:'首次回试位于一买比较组合内部；二买可用时刻不早于一买确认。'};
+  const EVIDENCE = {formal_center:'正式中枢成立',complete_leave:'离开段完成',complete_first_return:'首次回试完成',core_boundary_held:'回试未返回中枢区间',trend_divergence:'趋势背驰证据',consolidation_divergence:'盘整背驰证据',lower_extreme_retested:'破前极值后的完成回试',first_rebound:'首次反弹',first_retest:'首次回试',lower_level_confirmation:'次级别确认',internal_first_retest:'首次回试位于一类点比较组合内部；二类点可用时刻不早于一类点确认。'};
+  Object.assign(EVIDENCE, {
+    two_separated_same_grade_centers:'同一趋势中存在同向分离的同级中枢',
+    completed_third_class_departure:'末段包含已确认的离开与首次回试',
+    new_trend_price_extreme:'末段创出趋势新极值',
+    raw_htf_histogram_area_decay:'对应 MACD 同向柱面积衰减',
+    adjacent_center_comparison:'比较成员来自相邻中枢及其离开段',
+    confirmed_first_class_parent:'一类父点已核验',
+    selected_approach_turn_reference:'独立转折的趋势来源已核验',
+    first_complete_retest:'第一次完整回试已确认',
+    first_retest_consolidation_divergence:'首次回试破极值后的盘整背驰已核验',
+    first_retest_held_origin:'首次回试守住原转折极值',
+    source_center_turn_proven:'相邻中枢转折及其可知时刻已核验',
+    source_single_center_owner:'所属中枢已唯一核验',
+    native_center:'本周期最小中枢已形成',
+    independent_leave:'独立离开中枢的成员已确认',
+    first_complete_return_held_core:'首次完整回试的全部范围位于中枢外',
+    user_declared_signal_policy:'按本周期最小中枢口径核验',
+    confirmed_first_class_origin:'反转的一类点来源已核验',
+    first_reversal_return_held_core:'反向穿越原中枢后的首次完整回试未触及中枢',
+    second_third_coincidence:'同一回试同时满足二类和三类条件',
+  });
   Object.assign(EVIDENCE,{
     macd_first_contraction:'已收盘 MACD 同向柱首次缩短',
     live_first_return:'首次回试正在形成',core_boundary_currently_held:'当前回试仍在中枢区间外',
@@ -63,8 +132,12 @@
     native_center:'本周期中枢已确认', independent_leave:'独立离开段已确认',
     first_complete_return_held_core:'首次完整返回守住中枢边界',
     first_complete_retest_held:'首次完整回试守住一类点极值',
+    first_complete_retest_consolidation_divergence:'首次完整回试破前极值，盘整背驰证据成立',
     first_retest_from_price_anchor:'从一类点真实极值检查第一次回试',
-    user_declared_signal_policy:'按本周期已确认线段作为次级成员判定'
+    rebound_from_first_extreme:'从一类点实际极值复核了完整反弹或回落及其后的首次回试',
+    user_declared_signal_policy:'按本周期已确认线段作为次级成员判定',
+    source_center_turn_proven:'中枢转折证据已核验',
+    source_single_center_owner:'信号的唯一中枢归属已核验'
   });
   const INTERVALS = {'1m':'1','2m':'2','3m':'3','5m':'5','10m':'10','15m':'15','30m':'30',
     '60m':'60','120m':'120','180m':'180','240m':'240',d:'1D','2d':'2D','3d':'3D',w:'1W',m:'1M'};
@@ -76,16 +149,17 @@
     independent:{label:'本周期信号',short:'暂无额外支持或明确冲突',meaning:'其他周期已经核验，但既没有提供额外同向支持，也没有形成明确冲突。当前只依据所选周期的信号。'},
     mixed:{label:'信号分歧',short:'周期之间存在冲突',meaning:'相关周期出现反向信号，或原有支持条件已被当前价格破坏。需要结合下方各周期说明判断冲突来自哪里。'},
     countertrend:{label:'逆向风险',short:'与较大周期方向相反',meaning:'最高参考周期仍与当前买卖方向相反，且尚未满足转折候选条件。例如 5m 出现买点，但 30m 中枢仍向下移动。'},
-    unverified:{label:'联动待核验',short:'部分周期证据尚不完整',meaning:'至少一个周期还在计算、结构证据不足，或数据时点和价格口径未通过核对。这不等于当前周期没有买卖点。'}
+    insufficient:{label:'联动依据不足',short:'已检查，当前结构不足以判断联动',meaning:'周期数据已读取并核对，但至少一个周期的当前走势尚无充分中枢或有效信号依据。补齐所缺的结构或来源证据后才能重新判断周期关系。这不撤销已通过的主周期与区间确认。'},
+    unverified:{label:'联动待核验',short:'周期证据尚未取得或核对未通过',meaning:'至少一个周期还在读取计算、缺少可用数据，或数据时点和价格口径未通过核对。这不等于当前周期没有买卖点。'}
   };
   function higherContextMeaning(context) {
     return PERIOD_LINK_HELP[context?.category]?.meaning||'等待对应周期的证据核验。';
   }
   function periodLinkPlan(period) {
-    return {'1m':'1m 短差级别：单独显示短差机会，参考 5m 交易状态和 30m 背景。',
-      '5m':'5m 交易级别：六类买卖点均需对应区间内 1m 确认；30m 判断背景，逆势信号标注风险。'}[period]||'';
+    return period+' 信号按该周期的已收盘 K 线独立确认。';
   }
   function operatingText(row) {
+    if(row.operating_role==='independent')return row.frequency+' 独立信号';
     const role={trade:'5m 交易级别',short_term:'1m 短差级别',background:'30m 大级别背景'}[row.operating_role];
     const background=row.background_30m;
     const direction={up:'中枢上移',down:'中枢下移',range:'中枢震荡',unknown:'待核验'};
@@ -104,7 +178,7 @@
     if(context?.schema==='native-period-link-v1') {
       const roles={main:'操作周期',background:'背景',timing:'细化定位'};
       const periods=(context.periods||[]).slice().reverse().map(p=>
-        p.frequency+' '+roles[p.role]+'：'+p.label+(p.anchor_aligned?'（一类拐点已对齐）':'')+(p.source_closed_at?'，截止 '+date(p.source_closed_at):''));
+        p.frequency+' '+roles[p.role]+'：'+p.label+(p.anchor_aligned?'（拐点同价同窗，区间证据另核验）':'')+(p.source_closed_at?'，截止 '+date(p.source_closed_at):''));
       return [context.label,higherContextMeaning(context),...periods,...(context.notes||[])].join('；');
     }
     return higherContextText(context);
@@ -120,18 +194,43 @@
     LOWER_CONTEXT_MISMATCH:'周期数据的时点或价格基准不一致',
     MAIN_INTERVAL_UNAVAILABLE:'主周期区间证据暂不完整',
     LOWER_INTERNAL_COMPARISON_UNAVAILABLE:'内部力度比较暂未完成核验',
+    LOWER_INTERNAL_STROKE_UNAVAILABLE:'笔级内部价格证据暂未完成核验',
     LOWER_DATA_ERROR:'1m 数据暂不可用',DATA_GAPS:'1m 行情有缺口',STALE_DATA:'1m 行情未更新到截止时刻'
     ,CLOSING_BAR_UNVERIFIED:'末根 1m K 线尚未通过完成核验'
   };
   function lowerConfirmationText(row) {
     const n=row.nested_confirmation||{};
     if(row.trade_confirmation_pending)return '旧规则证据，待按当前规则核验';
-    if(n.state==='confirmed')return '已确认'+(n.evidence_type==='internal_divergence'?' · 内部力度比较':n.evidence_type==='native_point'?' · 买卖点证据':'');
+    if(n.state==='confirmed')return '已确认'+(n.evidence_type==='internal_stroke_divergence'?' · 笔级内部力度比较':n.evidence_type==='internal_divergence'?' · 内部力度比较':n.evidence_type==='native_point'?' · 买卖点证据':'');
     if(n.check_state==='no_match')return '已检查未匹配：'+(LOWER_REASONS[n.assessment?.reason]||'对应区间条件未齐');
     if(n.check_state==='replay_failed')return '回放核验未通过';
     if(n.check_state==='not_checked')return '尚未检查对应区间';
     if(n.state==='unavailable')return '数据待补齐'+(n.data_errors?.length?'：'+n.data_errors.map(r=>LOWER_REASONS[r]||r).join('、'):'');
     return '等待确认';
+  }
+  function lowerEvidenceKind(row) {
+    const nested=row.nested_confirmation||{};
+    return nested.evidence_type||(nested.divergence?'internal_divergence':nested.point?'native_point':null);
+  }
+  function lowerEvidenceClock(row) {
+    const nested=row.nested_confirmation||{},witness=nested.point||nested.divergence;
+    return nested.evidence_available_at??witness?.available_at??null;
+  }
+  function jointClockText(row) {
+    if(row.historical_only)return '历史记录，不参与当前联合条件';
+    if(row.trade_confirmation_pending||row.stage!=='confirmed'||pointStage(row)!=='confirmed'
+        ||row.nested_confirmation?.state!=='confirmed')return '联合条件尚未齐备';
+    return Number.isFinite(row.selection_available_at)
+      ?`联合条件齐备 ${date(row.selection_available_at)}`:'联合条件齐备时刻待核验';
+  }
+  function lowerEvidencePurpose(row) {
+    const kind=lowerEvidenceKind(row);
+    if(!['internal_divergence','internal_stroke_divergence'].includes(kind))return '';
+    const nested=row.nested_confirmation,period=nested.frequency||'1m';
+    const macd=nested.strength_frequency||nested.divergence?.strength_frequency;
+    return `${period} ${kind==='internal_stroke_divergence'?'笔级':'线段'}内部力度比较${macd?`，使用 ${macd} MACD`:'，MACD 周期待核对'}。`+
+      (kind==='internal_stroke_divergence'?'这是完成笔的区间内证据，不是独立的 1m 趋势一类点。':'')+
+      '用途为目标区间的历史确认依据。';
   }
   function firstCenterVerified(row) {
     if(row.point?.evidence_scope!=='native_center_signal')return row.point?.center_ordinal===1;
@@ -147,19 +246,21 @@
     if(point.evidence_scope!=='native_center_signal')return point.center_ordinal?`${point.side==='sell'?'向下':'向上'}序列第 ${point.center_ordinal} 个中枢`:'';
     if(!['3buy','3sell'].includes(point.point_type))return '';
     if(!sequence||sequence.schema!=='native-first-center-sequence-v2'||sequence.state==='unverified'
-      ||sequence.center_id!==point.center_id||sequence.known_at!==point.available_at)return '首中枢身份待核验';
+      ||sequence.center_id!==point.center_id||sequence.known_at!==point.available_at)return '中枢序号未确定';
     const direction=sequence.direction==='down'?'下跌':'上涨';
     if(firstCenterVerified(row))return `${direction}操作段首中枢 · 序列已核验`;
-    if(sequence.state!=='later')return '首中枢身份待核验';
+    if(sequence.state!=='later')return '中枢序号未确定';
     return sequence.ordinal?`${direction}操作段第 ${sequence.ordinal} 个中枢`:`前面已有 ${Math.max(1,(sequence.minimum_ordinal||2)-1)} 个同向中枢`;
   }
-  const admissionStage = row => row.historical_only?'historical':row.trade_confirmation_pending?'approaching':row.timeframe_policy&&row.frequency==='5m'?row.stage:pointStage(row);
-  const stageLabel = row => row.historical_only?'历史已确认 · 已退出':row.trade_confirmation_pending?'旧规则 · 待区间复核':row.operating_role==='trade'
-    ? (row.stage==='confirmed'?'交易已确认':row.stage==='approaching'
+  const admissionStage = row => row.historical_only?'historical':row.trade_confirmation_pending?'approaching':
+    pointStage(row)==='confirmed'?(row.stage||'confirmed'):pointStage(row);
+  const mainOnlyBuy = row => row.confirmation_mode==='nonholding_5m_buy';
+  const stageLabel = row => row.historical_only?'历史已确认 · 已退出':row.trade_confirmation_pending?'旧规则 · 待区间复核':row.operating_role==='independent'?row.frequency+' '+(STAGES[admissionStage(row)]||admissionStage(row)):row.operating_role==='trade'
+    ? (row.stage==='confirmed'?(mainOnlyBuy(row)?'非持仓 · 5m 买点已确认':'联合条件齐备'):row.stage==='approaching'
       ? (pointStage(row)==='confirmed'?'5m 已确认 · 待 1m 确认':'5m 结构待确认'):STAGES[row.stage]||row.stage)
     : row.operating_role==='short_term'?`短差 · ${STAGES[row.stage]||row.stage}`
     : row.stage==='entry_pending'?STAGES.entry_pending:STAGES[pointStage(row)]||pointStage(row);
-  const MISSING = {terminal_unit_locked:'等待末段完成并锁定',unfinished_segment_lock:'等待未完成线段锁定',formal_center_confirmation:'等待中枢正式确认',lower_1m_confirmation:'等待对应区间内的 1m 买卖点确认'};
+  const MISSING = {terminal_unit_locked:'等待末段完成并锁定',unfinished_segment_lock:'等待未完成线段锁定',formal_center_confirmation:'等待中枢正式确认',lower_1m_confirmation:'等待对应区间内的 1m 买卖点或内部力度比较证据'};
   const date = value => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '—';
   function cutoffSummary(status) {
     const markets = {a:'A 股',us:'美股',hk:'港股',currency:'合约',currency_spot:'现货',fx:'外汇',ny_futures:'纽约期货',futures:'国内期货'};
@@ -202,7 +303,8 @@
   function evidenceUrl(row, source, frequency=row.frequency) {
     return '/screening/evidence?' + new URLSearchParams({source,code:row.code,frequency,point:row.point.point_id,...(row.market&&row.market!=='a'?{market:row.market}:{})});
   }
-  const POINT_PERIODS = ['1m','5m','30m'];
+  const POINT_PERIODS = ['5m','30m'];
+  const POLICY = 'independent_5m_30m_v1';
   const MARKET_NAMES = {a:'A 股',us:'美股',hk:'港股',futures:'国内期货',ny_futures:'纽约期货',fx:'外汇',currency:'数字货币合约',currency_spot:'数字货币现货'};
   function normalizeSignalFilter(filters) {
     const period=POINT_PERIODS.includes(filters?.signal_period)?filters.signal_period:'5m';
@@ -254,8 +356,7 @@
       if(row.origin!=='watchlist') {
         if(!conditions.some(condition=>condition.frequency===row.frequency&&condition.point===point.point_type))return false;
         if(['invalidated','closed','left'].includes(row.stage)||['invalidated','closed','left'].includes(pointStage(row)))return false;
-        // Retained records are historical context, with their existing labels
-        // and read-only handling. All controls share this lifecycle policy.
+        // 保留的记录属于历史背景信息，具有原有的标签属性，并且采用只读处理方式。所有控件都遵循相同的生命周期政策。
         if(row.refresh_state) {
           if(filters.include_previous===false||!['pending','limited'].includes(row.refresh_state))return false;
         } else if(!currentPeriodRow(row,source)||row.evidence_available===false)return false;
@@ -290,7 +391,7 @@
         if (filters.point_status === 'forming' && !['approaching','formed','observed'].includes(main)) return false;
         if (filters.lower_status && filters.lower_status !== 'all' &&
             (row.nested_confirmation?.check_state||row.nested_confirmation?.state) !== filters.lower_status) return false;
-        if (filters.center_order === 'first' && point.point_type === '3sell' && !firstCenterVerified(row)) return false;
+        if (filters.center_order === 'verified_first' && ['3buy','3sell'].includes(point.point_type) && !firstCenterVerified(row)) return false;
         const age=filterAge(row,filters.time_basis||'structure');
         if (filters.age !== undefined && filters.age !== 'all' &&
             (!Number.isInteger(age) || age > Number(filters.age))) return false;
@@ -362,7 +463,7 @@
   }
   function viewFilters(origin='screening',period='5m') {
     const filters={...defaultFilters(origin),signal_period:period};
-    if(origin==='history')Object.assign(filters,{signal_period:'5m',signal_points:['1buy','1sell'],include_previous:false});
+    if(origin==='history')Object.assign(filters,{signal_points:['1buy','1sell'],include_previous:false});
     return filters;
   }
   function filterDiagnostics(rows, filters, reviewed={}, sectorNames={}, source=null) {
@@ -394,42 +495,40 @@
     if(!saved||![1,2,3,4,5].includes(saved.version)||!saved.filters||typeof saved.filters!=='object'||Array.isArray(saved.filters))return result;
     const input=saved.filters,filters=result.filters;
     const enums={market:['all',...Object.keys(MARKET_NAMES)],origin:['screening','all','watchlist','history'],review:['all','pending','reviewed'],
-      center_order:['all','first'],age:['all','0','1','2','3','4','5'],gain:['all','1','3','5'],sort:['linkage','recent','distance'],
+      center_order:['all','verified_first'],age:['all','0','1','2','3','4','5'],gain:['all','1','3','5'],sort:['linkage','recent','distance'],
       time_basis:['structure','trade','anchor'],background:['all','aligned','countertrend','range','unverified'],
       history_reason:['all','FIRST_ADVANCED_TO_SECOND','CONFIRMING_SEGMENT_COMPLETED'],
       lower_status:['all','confirmed','no_match','unavailable','replay_failed','not_checked']};
     for(const [key,values] of Object.entries(enums))if(values.includes(input[key])&&!(key==='sort'&&saved.version<4&&input[key]==='recent'))filters[key]=input[key];
-    if(saved.version>=4&&['all','aligned','turning','countertrend','mixed','independent','unverified'].includes(input.higher))filters.higher=input.higher;
+    if(saved.version>=4&&['all','aligned','turning','countertrend','mixed','independent','insufficient','unverified'].includes(input.higher))filters.higher=input.higher;
     if(saved.version>=2)Object.assign(filters,normalizeSignalFilter(input));
     else if(input.signal_selection&&typeof input.signal_selection==='object'&&!Array.isArray(input.signal_selection)){
-      // Previous views may contain several periods; restore exactly one.
+      // 之前的视图可能包含多个时间段；请恢复准确的一个时间段。
       const legacy=input.signal_selection;
       const points=period=>Object.keys(POINTS).filter(point=>Array.isArray(legacy[period])&&legacy[period].includes(point));
-      const period=['5m','30m','1m'].find(value=>points(value).length)||'5m';
-      Object.assign(filters,{signal_period:period,signal_points:points(period)});
+      const period=POINT_PERIODS.find(value=>points(value).length);
+      Object.assign(filters,{signal_period:period||'5m',signal_points:points(period||'1m')});
     }
     if(typeof input.include_previous==='boolean')filters.include_previous=input.include_previous;
     if(saved.version>=3&&['all','forming','main_confirmed','confirmed','waiting_lower','main_forming'].includes(input.point_status))filters.point_status=input.point_status;
     for(const [key,limit] of [['query',200],['sector',200]])
       if(typeof input[key]==='string')filters[key]=input[key].trim().slice(0,limit);
     if(typeof saved.watch_group==='string')result.watch_group=saved.watch_group.trim().slice(0,100);
+    for(const key of ['background','lower_status','higher'])filters[key]='all';
+    if(filters.sort==='linkage')filters.sort='recent';
+    if(!['all','confirmed'].includes(filters.point_status))filters.point_status='all';
     if(saved.version===5){
       if(!['screening','history'].includes(filters.origin))filters.origin='screening';
       if(filters.point_status==='forming')filters.point_status='all';
-      if(filters.signal_period==='1m'){
-        filters.lower_status='all';
-        if(filters.point_status==='main_confirmed')filters.point_status='confirmed';
-        if(filters.point_status==='waiting_lower')filters.point_status='all';
-      }
       if(filters.origin==='history'){
-        filters.signal_period='5m';filters.signal_points=filters.signal_points.filter(p=>['1buy','1sell'].includes(p));
+        filters.signal_points=filters.signal_points.filter(p=>['1buy','1sell'].includes(p));
         Object.assign(filters,{point_status:'all',gain:'all',background:'all',higher:'all',lower_status:'all',center_order:'all',include_previous:false});
         if(filters.time_basis==='trade')filters.time_basis='structure';
         if(filters.sort!=='recent')filters.sort='recent';
       }
       if(saved.views&&typeof saved.views==='object'&&!Array.isArray(saved.views)){
         result.views={};
-        for(const key of ['screening:5m','screening:1m','history'])if(saved.views[key])
+        for(const key of ['screening:5m','screening:30m','history:5m','history:30m'])if(saved.views[key])
           result.views[key]=normalizeViewState({version:5,filters:saved.views[key]}).filters;
       }
     }
@@ -449,7 +548,6 @@
   function boot() {
     const $ = id => document.getElementById(id);
     if (!$('dashboard-panel')) return;
-    const fixedRoles=document.querySelector('main')?.dataset.timeframePolicy==='30m_background_5m_trade_1m_short_v2';
     const phone=!!globalThis.WorkspaceDevice?.isPhone;
     const periodButtons=Array.from(document.querySelectorAll('[data-frequency]'));
     const viewUser=document.querySelector('main')?.dataset.user||'';
@@ -470,8 +568,7 @@
           }
         }
       }
-    }catch(_){/* A private or unavailable browser store must not block filtering. */}
-    if(fixedRoles&&savedView.filters.signal_period==='30m')savedView.filters.signal_period='5m';
+    }catch(_){/* 私有的或无法访问的浏览器商店不得进行拦截或过滤操作。 */}
     const state = {data:null,serial:0,version:'',rows:[],selected:null,watch:[],quotes:new Map(),
       reviews:{latest:{},history:[]},reviewsReadySource:null,drafts:new Map(),filters:savedView.filters,views:savedView.views||{},
       frequency:'5m',sectorPage:1,sectorLevel:'industry',sectorMatchesOnly:true,sectorInitialized:false,sectorScope:'',sectorCache:null,
@@ -483,9 +580,8 @@
       reviewsLoadedSource:null,reviewSerial:0,reviewWriteEpoch:0,savingReview:false,
       stopChartSync:null,chartPeriods:[],fullChartPreviousList:null,queuePageSize:phone?25:50};
     const filterControls=[['market-filter','market'],['review-filter','review'],['point-status-filter','point_status'],
-      ['lower-status-filter','lower_status'],['higher-context-filter','higher'],['background-filter','background'],
       ['time-basis-filter','time_basis'],['history-reason-filter','history_reason'],['center-order-filter','center_order'],['age-filter','age'],['gain-filter','gain'],['sort-filter','sort']];
-    function viewBucket(filters){return filters.origin==='history'?'history':'screening:'+filters.signal_period;}
+    function viewBucket(filters){return (filters.origin==='history'?'history':'screening')+':'+filters.signal_period;}
     function syncFilterControls(){
       if(!Array.from($('age-filter').options).some(option=>option.value===state.filters.age)){
         const option=node('option',state.filters.age==='all'?'本轮覆盖范围内全部':`最近 ${Number(state.filters.age)+1} 个交易日`);
@@ -495,14 +591,13 @@
       $('signal-search').value=state.filters.query;$('include-previous').checked=state.filters.include_previous;
     }
     function switchResultView(origin,period=state.filters.signal_period){
-      if(state.filters.origin===origin&&(origin==='history'||state.filters.signal_period===period))return;
+      if(state.filters.origin===origin&&state.filters.signal_period===period)return;
       state.views[viewBucket(state.filters)]=JSON.parse(JSON.stringify(state.filters));
-      const key=origin==='history'?'history':'screening:'+period;
+      const key=origin+':'+period;
       let next=state.views[key]||viewFilters(origin,period);
-      // Inherit on the first visit only; later switches restore the entire saved view.
+      // 首次访问时继承；后续切换恢复整个保存的视图。
       if(!state.views[key]&&origin==='screening'&&state.filters.origin==='screening'){
         next={...state.filters,signal_period:period,lower_status:'all'};
-        if(period==='1m'&&['waiting_lower','main_confirmed'].includes(next.point_status))next.point_status='all';
       }
       state.filters=normalizeViewState({version:5,filters:next}).filters;
       cancelSelectionRestore();clearSelection();state.queuePage=1;syncFilterControls();renderQueue({userAction:true});
@@ -513,7 +608,7 @@
         state.views[viewBucket(state.filters)]=JSON.parse(JSON.stringify(state.filters));
         const view=normalizeViewState({version:5,filters:state.filters,views:state.views,watch_group:state.watchGroup||state.preferredWatchGroup});
         sessionStorage.setItem(viewKey,JSON.stringify({version:5,...view}));
-      }catch(_){/* Filtering remains usable when browser storage is full or disabled. */}
+      }catch(_){/* 过滤功能在浏览器存储空间满或被禁用时仍可正常使用。 */}
     }
     try {
       state.workspaceSettings=JSON.parse(globalThis.AccountPreferences?.getItem('tv_chart')||'{}');
@@ -596,9 +691,10 @@
         throw error;
       }
     }
-    const version = s => [s.run_id,s.status,s.completed,s.cancel_requested,s.source_current,s.frozen_native_review,s.current_source_revision,s.result_reader_revision,s.cutoff_current,s.freshness_state,JSON.stringify(s.market_freshness||{}),s.evidence_version,s.selection_policy_version,s.higher_context_version,s.live_recheck_version,s.resource_mode,s.effective_workers].join(':');
+    const version = s => [s.run_id,s.status,s.completed,s.cancel_requested,s.source_current,s.frozen_native_review,s.current_source_revision,s.result_reader_revision,s.runtime_current,s.current_reader_revision,s.cutoff_current,s.freshness_state,JSON.stringify(s.market_freshness||{}),s.evidence_version,s.selection_policy_version,s.live_recheck_version,s.resource_mode,s.effective_workers,s.available_memory_mb].join(':');
     function pointLabel(p={}) {
       const label=POINTS[p.point_type]||'人工关注';
+      if(p.evidence_scope==='native_center_signal'&&p.variant==='weak_divergence')return `${label} · 弱二类（盘整背驰）`;
       if(p.evidence_scope==='native_center_signal')return `${label} · 本周期中枢信号`;
       if(p.point_type==='1buy'||p.point_type==='1sell')return `${label} · 本级趋势背驰`;
       if(p.point_type==='2buy'||p.point_type==='2sell')return `${label} · ${p.variant==='weak_divergence'?'破前极值后盘整背驰':p.variant==='lower_retest'?'破前极值后完成回试':p.variant==='strict'?'守前极值':'变体待核对'}`;
@@ -626,7 +722,7 @@
       if(restore.source!==source||!restore.id){cancelSelectionRestore();return null;}
       const watch=restore.id.startsWith('watch:');
       if(watch&&state.filters.origin==='history'){cancelSelectionRestore();return null;}
-      // Membership under these filters is unknown until its own source finishes.
+      // 这些过滤器下的成员身份在自身源码完成前是未知的。
       if(!watch&&state.filters.review!=='all'&&state.reviewsReadySource!==source)return null;
       if(watch&&(!state.watchGroupsReady||!state.watchLoaded))return null;
       if(watch){
@@ -670,21 +766,26 @@
     function renderSummary() {
       if (!state.data) return;
       const {status,candidates,sectors}=state.data;
+      const runtimeBlocked=status.restart_required||status.runtime_current===false;
       renderMarketOptions();
       const currentCandidates=candidates.filter(row=>!row.refresh_state);
       const initialLoading=status.results_loading&&!status.results_available&&!candidates.length;
       renderRunControls();
-      const incompleteRun=status.status==='completed'&&status.total>0
-        &&status.error_count/status.total>=.2;
-      $('run-status').textContent=(status.stop_reason==='time_budget'?'午间限时结束 · 保留部分结果':STATES[status.status] || status.status)
+      const health=evaluationHealth(status,state.data.diagnostics);
+      const incompleteRun=status.status==='completed'&&(health.incomplete||status.total>0&&status.error_count/status.total>=.2);
+      const cannotEvaluate=status.status==='completed'&&!status.results_loading&&health.known
+        &&health.processed>0&&health.verified===0&&!currentCandidates.length&&health.incomplete;
+      const memoryWaiting=activeRun(status.status)&&status.resource_mode==='waiting';
+      const finished=runtimeBlocked?'服务待重启 · 暂停核验':memoryWaiting?'等待系统内存 · 暂缓计算':cannotEvaluate?`选股结束 · ${health.policy?'信号无法判定':health.data?'数据核验失败':health.evaluation?'计算核验失败':'行情准备未完成'}`:STATES[status.status]||status.status;
+      $('run-status').textContent=(status.stop_reason==='time_budget'?'午间限时结束 · 保留部分结果':finished)
         +(status.results_loading?' · 正在读取结果…':incompleteRun?' · 结果不完整':'');
       const settings=status.settings||{};
       const nativeSignals=!status.run_id || settings.alert_mode==='native_center_signals'
         || candidates.some(row=>row.point?.evidence_scope==='native_center_signal');
-      $('run-detail').textContent=[status.total ? status.progress_unit==='symbol_period'
+      $('run-detail').textContent=[evaluationMessage(health),status.total ? status.progress_unit==='symbol_period'
         ? `已扫描 ${status.completed||0} / ${status.total} 个标的周期 · 全部周期完成 ${status.completed_symbols||0} / ${status.total_symbols||0} 只`
         : `已处理 ${status.completed||0} / ${status.total} 只` : '',
-        status.period_progress?['5m','30m','1m'].filter(period=>status.period_progress[period]).map(period=>{
+        status.period_progress?Object.keys(status.period_progress).filter(period=>status.period_progress[period]).map(period=>{
           const progress=status.period_progress[period];return `${period} ${progress.completed||0}/${progress.total}`;
         }).join(' · '):'',
         status.reused_selections?`复用已核验结果 ${status.reused_selections} 项`:'',
@@ -692,46 +793,39 @@
         status.preparation_mode==='pipelined'&&status.native_input_preparation?`边准备边选股：已核验当日行情 ${status.native_input_preparation.completed} / ${status.native_input_preparation.total} 组`:'',
         status.native_input_preparation?.state==='fallback'?'批量准备受限，继续逐标的核验已收盘行情':'',
         status.native_input_preparation?.reused?`复用已核验行情 ${status.native_input_preparation.reused} 组`:'',
-        activeRun(status.status)&&status.resource_mode==='waiting'?'内存保护：暂缓新计算，已完成结果保留':activeRun(status.status)&&status.resource_mode==='limited'?'内存保护：计算并发已下调':'',
+        memoryWaiting?'内存保护：暂缓新计算，已完成结果保留'+(Number.isInteger(status.available_memory_mb)&&status.available_memory_mb>=0?`；当前可用 ${status.available_memory_mb} MB，资源恢复后自动继续`:''):activeRun(status.status)&&status.resource_mode==='limited'?'内存保护：计算并发已下调':'',
         status.recovery_error?`自动续算受限：${status.recovery_error}`:'',
         status.previous_result_count?`本轮结果 ${status.current_result_count||0} 条 · 保留上次结果 ${status.previous_result_count} 条，逐步更新`:'',
         status.results_through!==undefined?`已核验 ${status.results_through} ${status.progress_unit==='symbol_period'?'个标的周期':'只'}${status.results_partial?'，候选持续更新':''}`:'',
-        status.effective_workers?`并行 ${status.effective_workers} 进程`:settings.workers?`设定 ${settings.workers} 进程`:'',
+        activeRun(status.status)&&Number.isInteger(status.effective_workers)&&status.effective_workers>=0
+          ?`实际并行 ${status.effective_workers} 进程${settings.workers?`（设定 ${settings.workers} 进程）`:''}`:settings.workers?`设定 ${settings.workers} 进程`:'',
         settings.strategy===STRATEGY?'5m 主信号 · 区间内 1m 结构确认':settings.frequencies?.map(f=>`${f} K线周期`).join(' / '),
-        fixedRoles?'30m 背景 · 5m 交易须经 1m 区间确认 · 1m 短差':nativeSignals?'按本周期中枢买卖点筛选':'',settings.point_types?.map(p=>POINTS[p]||p).join(' / '),
+        settings.timeframe_policy===POLICY?'按信号周期独立选股':nativeSignals?'按本周期中枢买卖点筛选':'',settings.point_types?.map(p=>POINTS[p]||p).join(' / '),
         settings.minimum_operating_frequency?`MACD基础避险最低周期 ${settings.minimum_operating_frequency}`:'',
         status.resume_count?`续算本轮剩余任务 · 已保留 ${status.resume_from_completed||0} 项`:'',
         settings.watch_groups?.length?`指定分组：${settings.watch_groups.join('、')}`:
           ({all_a_watchlist:'A股全市场＋全部自选分组',all_a:'A股全市场',watchlist:'全部自选分组',codes:'指定A股标的',symbols:'指定标的'}[settings.scope]||''),
         settings.recent_sessions ? `主结构最近 ${settings.recent_sessions} 个交易日确认` : '',
         status.cancel_requested&&activeRun(status.status)?'正在取消选股计算':''].filter(Boolean).join(' · ');
-      $('symbol-count').textContent=initialLoading?'—':new Set(currentCandidates.map(r=>r.market+':'+r.code)).size;
-      $('signal-count').textContent=initialLoading?'—':currentCandidates.length;
-      const waiting=currentCandidates.filter(isWaiting).length;
-      const higher=state.data.higher_context||{};
-      $('higher-context-status').textContent=status.source_current===false?
-        '本轮保留历史结果；周期联动等待新规则核验。':
-        `1m / 5m / 30m 周期联动：已检查 ${higher.checked??higher.completed??0} / ${higher.total||0} 条，${higher.completed||0} 条依据充分；缺失或不一致的原因见候选详情。`;
-      $('stage-counts').textContent=initialLoading?'正在读取候选…':fixedRoles?
-        `本轮交易／短差已确认 ${currentCandidates.length-waiting} 条 · 条件待齐 ${waiting} 条；5m 结构确认与 1m 区间确认分别核验。`:nativeSignals?
-        `${status.frozen_native_review?'原截止时刻已确认买卖点':'本轮正式买卖点提醒'} ${currentCandidates.length-waiting} 条${waiting?` · 未确认预警 ${waiting} 条`:''}`:
-        `本轮筛选已通过 ${currentCandidates.length-waiting} · 条件待齐 ${waiting}`;
-      $('signal-breakdown').textContent=initialLoading?'正在读取候选…':status.previous_result_count?`另有 ${status.previous_result_count} 条上次结果待更新`:fixedRoles?`交易／短差已确认 ${currentCandidates.length-waiting} 条 · 条件待齐 ${waiting} 条`:nativeSignals?`已确认 ${currentCandidates.length-waiting} 条 · 未确认预警 ${waiting} 条`:`筛选通过 ${currentCandidates.length-waiting} · 待齐 ${waiting}`;
+      const confirmed=currentCandidates.filter(row=>admissionStage(row)==='confirmed');
+      const waiting=currentCandidates.length-confirmed.length;
+      const buyCount=confirmed.filter(row=>row.point.point_type.endsWith('buy')).length;
+      const periodCounts=rows=>POINT_PERIODS.map(p=>{
+        if(settings.frequencies?.length&&!settings.frequencies.includes(p))return p+' 未扫描';
+        return p+' '+rows.filter(row=>row.frequency===p).length+' 条';
+      }).join(' · ');
+      $('symbol-count').textContent=initialLoading||runtimeBlocked?'—':new Set(confirmed.map(r=>r.market+':'+r.code)).size;
+      $('signal-count').textContent=initialLoading||runtimeBlocked?'—':confirmed.length;
+      $('stage-counts').textContent=runtimeBlocked?'服务版本待同步':initialLoading?'正在读取候选…':
+        (status.frozen_native_review?'原截止时刻已确认 ': '本轮已确认 ')+confirmed.length+' 条'+(waiting?' · 待确认 '+waiting+' 条':'');
+      $('signal-breakdown').textContent=runtimeBlocked||initialLoading?'':'买点 '+buyCount+' 条 · 卖点 '+(confirmed.length-buyCount)+' 条 · '+periodCounts(confirmed)+
+        (status.previous_result_count?' · 另有 '+status.previous_result_count+' 条上次结果待更新':'');
       $('sector-count').textContent=sectors.filter(s=>s.signal_count>0).length;
       $('review-count').textContent=Object.keys(state.reviews.latest).length;
       $('error-count').textContent=`${status.error_count??'—'} / ${status.error_symbol_count??'—'}`;
       $('point-counts').replaceChildren(...Object.entries(POINTS).map(([p,label])=>{
-        const rows=currentCandidates.filter(row=>row.point?.point_type===p);
-        const confirmed=rows.filter(row=>admissionStage(row)==='confirmed').length;
-        if(fixedRoles){
-          const main=rows.filter(row=>row.frequency==='5m');
-          const structural=main.filter(row=>pointStage(row)==='confirmed').length;
-          const trade=main.filter(row=>admissionStage(row)==='confirmed').length;
-          const short=rows.filter(row=>row.frequency==='1m');
-          return node('span',`${label} ${rows.length} · 5m 结构已确认 ${structural} · 5m 交易已确认 ${trade}`+
-            (short.length?` · 1m 短差已确认 ${short.filter(row=>admissionStage(row)==='confirmed').length}`:''));
-        }
-        return node('span',nativeSignals?`${label} ${rows.length} · 已确认 ${confirmed}`:`${label} ${rows.length} · 正式点已确认 ${confirmed}`);
+        const rows=confirmed.filter(row=>row.point.point_type===p);
+        return node('span',label+' '+rows.length+' · '+periodCounts(rows));
       }));
       const third=currentCandidates.filter(row=>['3buy','3sell'].includes(row.point?.point_type));
       const both=third.filter(row=>pointStage(row)==='confirmed'&&row.nested_confirmation?.state==='confirmed').length;
@@ -739,20 +833,19 @@
       const entryWaiting=third.filter(row=>row.stage==='entry_pending').length;
       const directConfirmed=third.filter(row=>pointStage(row)==='confirmed'&&row.stage!=='entry_pending').length;
       const forming=third.filter(row=>pointStage(row)!=='confirmed').length;
-      $('third-breakdown').textContent=initialLoading?'正在校验三类点证据…':fixedRoles
-          ? `三类交易线索 ${third.length} 条；5m 与 1m 均确认 ${both} 条，其余保留为待确认。30m 负责背景及逆势风险提示。`:nativeSignals
+      $('third-breakdown').textContent=initialLoading?'正在校验三类点证据…':nativeSignals
           ? `三类买卖点提醒 ${third.length} 条；按本周期中枢离返程序规则判定。`:
         (settings.strategy===STRATEGY||third.some(row=>row.nested_confirmation))
           ? `三类点线索 ${third.length} 条：5m 与 1m 均确认 ${both} · 5m 已确认、1m 待齐 ${lowerWaiting} · 5m 尚在形成 ${forming}。当前列表默认只看 5m 已确认，可展开候选筛选切换。`
           : `三类点线索 ${third.length} 条：正式点已确认且筛选条件齐 ${directConfirmed} · 正式三买已确认但入场证待核 ${entryWaiting} · 正式点尚在形成 ${forming}。`;
       const inputCoverage=status.input_coverage,storage=status.storage_capacity;
-      $('diagnostics').textContent=[`任务：${state.data.source}`,`行情截止：${cutoffSummary(status).join(' / ')||'—'}`,
+      $('diagnostics').textContent=[`任务：${state.data.source}`,evaluationMessage(health),`行情截止：${cutoffSummary(status).join(' / ')||'—'}`,
         inputCoverage?`已处理 ${inputCoverage.processed_periods} 个标的周期；核验通过 ${inputCoverage.verified_periods}，异常 ${inputCoverage.failed_periods}`:'',
         inputCoverage?.unverified_contract_symbols?`${inputCoverage.unverified_contract_symbols} 个标的的交易时段或行情时间口径尚未核验`:'',
         storage?.free_gib!==undefined?`数据盘可用 ${storage.free_gib} GiB${storage.state==='critical'?'（空间紧张）':storage.state==='low'?'（余量偏低）':''}`:'',
         `行情截止：${status.cutoff_current===true?'最新收盘时刻':status.cutoff_current===false?'历史或待更新':'待核对'}；历史行情修订未重新核对`,
-        `代码版本：${status.source_current===true?'当前':status.source_current===false?'历史':'待核对'}`,
-        `数据问题：${status.error_count??'—'} 条异常记录，${status.error_symbol_count??'—'} 个标的`,status.error||''].filter(Boolean).join('；');
+        `代码版本：${status.restart_required?'运行服务待重启':status.source_current===true?'当前':status.source_current===false?'历史':'待核对'}`,
+        `核验异常：${status.error_count??'—'} 条异常记录，${status.error_symbol_count??'—'} 个标的`,status.error||''].filter(Boolean).join('；');
       const coverage=status.universe_coverage,markets={SH:'沪市',SZ:'深市',BJ:'北交所'};
       $('coverage-detail').textContent=coverage?`实际股票池：${Object.entries(coverage.markets||coverage.exchanges).map(([e,n])=>`${markets[e]||e} ${n} 只`).join('，')}`+
         (['all_a','all_a_watchlist'].includes(settings.scope)&&coverage.absent_exchanges.length?`；本次股票池未覆盖：${coverage.absent_exchanges.map(e=>markets[e]||e).join('、')}`:''):'';
@@ -763,8 +856,23 @@
       $('universe-exclusions').replaceChildren(...exclusions.slice(0,100).map(row=>node('li',`${row.code} ${row.name||''}：${row.reason==='ST_NAME_EXCLUDED'?'符合ST／退市名称排除条件':row.reason}`)));
       $('diagnostic-reasons').textContent=Object.entries(diagnostics.rejection_counts||{}).map(([r,n])=>`${labels[r]||r}：${n}`).join('；');
       $('diagnostic-errors').replaceChildren(...(diagnostics.errors||[]).map(r=>node('li',`${r.code} ${r.frequency||''}：${(r.reasons||[]).map(k=>labels[k]||k).join('；')} ${r.error||''}${r.data_quality?.missing_bars?`；缺口 ${r.data_quality.missing_bars} 根，始于 ${date(r.data_quality.first_missing_at)}`:''}`)),
+        ...(diagnostics.evaluation_warnings||[]).map(r=>node('li',`${r.code} ${r.frequency||''}：仅部分信号证据可用；${(r.reasons||[]).map(k=>labels[k]||k).join('；')}`)),
         ...(status.live_unverified_count?[node('li',`${status.live_unverified_count} 条候选尚未通过最新复核，暂不显示，核验通过后自动更新。`)]:[]),
         ...(status.excluded_requested_codes||[]).map(code=>node('li',`${code}：未进入本次股票池，请核对行情源是否支持及 ST / 退市过滤条件。`)));
+      for(const [key,id,label] of [['source_rejections','source-rejections','来源规则拒绝（未发布）'],
+                                  ['source_pending','source-pending','证据待齐（未发布）']]){
+        const records=Array.isArray(diagnostics[key])?diagnostics[key]:[],summary=$(id+'-summary'),list=$(id);
+        if(!summary||!list)continue;
+        summary.hidden=list.hidden=!records.length;
+        summary.textContent=records.length?`${label}：${records.length} 条。`+
+          (records.length>20?'此处显示前 20 条。':''):'';
+        list.replaceChildren(...records.slice(0,20).map(record=>node('li',
+          `${record.code||'标的待记录'} ${record.name||''} · ${record.frequency||'周期待记录'} ${POINTS[record.point_type]||'类型待记录'}；`+
+          `拐点 ${date(record.anchor_at)}；候选时刻 ${date(record.available_at)}；`+
+          `${labels[record.reason]||record.reason||'原因待记录'}`+
+          (record.parent_reason?`；关联原因：${labels[record.parent_reason]||record.parent_reason}`:'')+
+          `；点 ${record.point_id||'待记录'}；中枢 ${record.center_id||'待记录'}`)));
+      }
     }
     function renderSectors() {
       const catalog=state.data?.sectors||[],query=$('sector-search').value.trim().toLowerCase();
@@ -847,8 +955,8 @@
         state.previousPhase=phase;
         $('previous-results').open=activeRun(state.data?.status?.status)||!!state.data?.status?.results_loading;
       }
-      // Keep the last saved result in view while a new batch has no matches.
-      // These cards retain their original cutoff and readonly behavior.
+      // 当新批次的结果没有匹配项时，可以保留上次保存的结果以供查看。
+      // 这些卡片保留其原始截止时间和只读行为。
       if(promotePrevious){
         $('previous-results').open=true;
         $('previous-results-top')?.append($('previous-results'));
@@ -889,7 +997,7 @@
         b.append(title,node('small',`${row.code} · ${row.frequency} · ${stageLabel(row)}`,'queue-identity'),
           node('small',row.origin==='watchlist'?'人工关注 · 点击查看图表':`拐点 ${date(row.point.anchor_at)}`,'queue-anchor'),
           node('small',row.origin==='watchlist'?'':state.filters.time_basis==='trade'
-            ?filterClock(row,'trade')?`交易条件齐备 ${date(filterClock(row,'trade'))}`:'交易条件尚未齐备'
+            ?row.nested_confirmation?jointClockText(row):filterClock(row,'trade')?`交易条件齐备 ${date(filterClock(row,'trade'))}`:'交易条件尚未齐备'
             :`${row.frequency} ${pointStage(row)==='confirmed'?'结构确认':'预警可知'} ${date(row.point.available_at)}`,'queue-confirmation'),
           node('small',(row.sectors||[]).map(id=>names[id]).filter(Boolean).slice(-2).join(' / ')||'板块暂缺','queue-sectors'),
           node('small',quote?quoteText(quote):`截止收盘 ${price(row.latest_price)}`,'queue-quote'),
@@ -901,10 +1009,15 @@
         if(row.operating_role)b.append(node('small',operatingText(row),'queue-context'));
         if(row.point?.evidence_scope==='native_center_signal'&&['3buy','3sell'].includes(row.point.point_type))
           b.append(node('small',centerSequenceText(row),'queue-context'));
-        if(row.nested_confirmation)b.append(node('small',`${row.nested_confirmation.frequency||'1m'} 区间内结构确认：${lowerConfirmationText(row)}`));
+        if(row.nested_confirmation){
+          b.append(node('small',`${row.nested_confirmation.frequency||'1m'} 区间证据：${lowerConfirmationText(row)}`));
+          if(state.filters.time_basis!=='trade')b.append(node('small',jointClockText(row),'queue-joint-confirmation'));
+          const purpose=lowerEvidencePurpose(row);
+          if(purpose)b.append(node('small',purpose,'queue-lower-evidence'));
+        }
         if(row.operational_macd_risk?.risk_filter_state==='basic_avoid_on_selected_period')
           b.append(node('small','已选最低周期 MACD 基础避险','badge'));
-        if(row.origin!=='watchlist')b.append(node('small',higherContextText(row.higher_context),'queue-context'));
+        if(row.higher_context)b.append(node('small',higherContextText(row.higher_context),'queue-context'));
         if(row.latest_recheck_closed_at)b.append(node('small',`复核行情截止 ${date(row.latest_recheck_closed_at)}`,'queue-freshness'));
         if(row.refresh_state)b.append(node('small',row.refresh_state==='limited'?'本轮数据受限 · 保留上次结果':'上次结果 · 待本轮更新','queue-refresh badge'),
           node('small',`批次 ${row.result_source||'未知'} · 截止 ${date(row.source_closed_at)}`));
@@ -929,7 +1042,8 @@
       $('export').disabled=state.exportPending||reviewFilterPending();
       $('queue-empty').textContent=reviewFilterPending()?'正在读取复核状态，完成后自动显示筛选结果。':state.filters.origin!=='watchlist'&&!periodPointConditions(state.filters).length
         ?'尚未选择买卖点。勾选任意一格，或点击“全部”查看所有买卖点。'
-        :emptyResultsMessage(state.data?.status,(state.data?.candidates||[]).filter(row=>!row.refresh_state).length,state.filters);
+        :emptyResultsMessage(state.data?.status,(state.data?.candidates||[]).filter(row=>!row.refresh_state
+          &&(state.filters.origin==='history'||row.frequency===state.filters.signal_period)).length,state.filters,state.data?.diagnostics);
       const displayed=[...page.rows,...($('previous-results').open?previousPage.rows:[])];
       if (state.selected && (state.selected.origin!=='watchlist' && !displayed.some(r=>r.id===state.selected.id)
           ||state.selected.origin==='watchlist'&&state.watchLoaded&&!watchRows().some(r=>r.id===state.selected.id))) {
@@ -971,7 +1085,7 @@
       $('decision-title').textContent=row.refresh_state==='limited'?'本轮数据受限 · 保留上次结果':'上次结果 · 待本轮更新';
       $('decision-detail').textContent=`上次结果行情截止 ${date(row.source_closed_at)}。本轮检查完成后自动替换，当前图表可继续查看。`;
       $('candidate-detail-state').textContent='';
-      for(const id of ['evidence-established','evidence-missing','evidence-risk','exit-price-detail','exit-price-sources','confirmation-exit-detail'])list(id,[]);
+      for(const id of ['evidence-established','evidence-missing','evidence-risk','exit-price-detail','confirmation-exit-detail'])list(id,[]);
       $('anchor-price').textContent=price(row.point?.anchor_price);
       $('invalidation-price').textContent=price(row.point?.invalidation_price);$('close-price').textContent=price(row.latest_price);
       const exits=row.exit_plan&&globalThis.PointExitInfo?.describe(row.exit_plan);
@@ -983,7 +1097,7 @@
     function selectRow(row,{manual=false}={}) {
       if(manual){cancelSelectionRestore();state.detailRetries.delete(candidateDetailKey(row));}
       const key=selectionKey();
-      if(key)try{sessionStorage.setItem(key,row.id);}catch(_){/* Selection storage is optional. */}
+      if(key)try{sessionStorage.setItem(key,row.id);}catch(_){/* 选择存储是可选的。 */}
       if(row.refresh_state){selectPreviousRow(row);return;}
       const detailKey=candidateDetailKey(row);
       if(row.detail_loaded===false&&row.origin!=='watchlist'){
@@ -997,7 +1111,7 @@
           $('selected-detail').hidden=false;$('selected-title').textContent=`${row.name||row.code} · ${row.code}`;
           $('selected-tags').textContent=`${row.frequency} · ${pointLabel(row.point)}`;
           list('evidence-established',[]);list('evidence-missing',[]);list('evidence-risk',[]);
-          list('exit-price-detail',[]);list('exit-price-sources',[]);list('confirmation-exit-detail',[]);
+          list('exit-price-detail',[]);list('confirmation-exit-detail',[]);
           $('decision-title').textContent='正在读取候选依据';$('decision-detail').textContent='';
           $('anchor-price').textContent=price(row.point?.anchor_price);
           $('invalidation-price').textContent=price(row.point?.invalidation_price);
@@ -1056,35 +1170,44 @@
       const p=row.point||{};
       const nested=row.nested_confirmation;
       const missing=row.selection_missing_conditions||p.missing_conditions||[];
-      const higherDetail=row.origin==='watchlist'?'':higherContextDetail(row.higher_context);
+      const higherDetail=row.higher_context?higherContextDetail(row.higher_context):'';
       $('selected-detail').hidden=false;$('selected-title').textContent=`${row.name||row.code} · ${row.code}`;
       $('selected-tags').textContent=[row.frequency,pointLabel(p),stageLabel(row)].filter(Boolean).join(' · ');
-      if(nested)$('selected-tags').textContent+=` · ${nested.frequency||'1m'} 区间内结构确认：${lowerConfirmationText(row)}`;
+      if(nested)$('selected-tags').textContent+=` · ${nested.frequency||'1m'} 区间证据：${lowerConfirmationText(row)}`;
       const status=state.data?.status||{};
       const periodFreshness=status.market_freshness?.[row.market]?.[row.frequency];
       const current=status.source_current===true&&(periodFreshness
         ?periodFreshness.state==='cutoff_current':status.cutoff_current===true);
-      $('decision-title').textContent=row.historical_only?'已确认的一类结构 · 已退出当前候选':row.origin==='watchlist'?'人工关注 · 查看当前结构':row.stage==='entry_pending'?'正式第三买已确认 · 次次级入场证待核':isWaiting(row)?(pointStage(row)==='confirmed'?'5m 买卖点已确认 · 区间内 1m 结构确认待齐':`未确认预警 · ${row.frequency} ${POINTS[p.point_type]||'买卖点'}尚未确认`):current?(nested?'5m 买卖点与区间内 1m 结构确认通过':'本次筛选通过 · 待人工判断'):'本次结果待更新';
+      $('decision-title').textContent=row.historical_only?'已确认的一类结构 · 已退出当前候选':row.origin==='watchlist'?'人工关注 · 查看当前结构':row.stage==='entry_pending'?'正式第三买已确认 · 次次级入场证待核':isWaiting(row)?(pointStage(row)==='confirmed'?'5m 买卖点已确认 · 区间内 1m 证据待齐':`未确认预警 · ${row.frequency} ${POINTS[p.point_type]||'买卖点'}尚未确认`):current?(nested?'5m 主结构与区间内 1m 证据的联合条件齐备':'本次筛选通过 · 待人工判断'):status.frozen_native_review&&admissionStage(row)==='confirmed'?'批次截止时已确认':'本次结果待更新';
       if(row.operational_macd_risk?.risk_filter_state==='basic_avoid_on_selected_period')
         $('decision-title').textContent+=' · MACD基础避险';
       $('decision-detail').textContent=row.origin==='watchlist'?'关注组不代表买卖点确认。':
-        `拐点 ${date(p.anchor_at)}；${pointStage(row)==='confirmed'?'确认':'预警'} ${date(p.available_at)}。${!isWaiting(row)&&row.confirmation_delay_sessions!==undefined?`确认间隔 ${row.confirmation_delay_sessions} 个交易日。`:''}`+
-        (nested?` 5m ${p.status==='confirmed'?'已确认':'待确认'}；1m ${nested.state==='confirmed'?'已确认':'等待确认'}。`:'')+
+        `拐点 ${date(p.anchor_at)}。`+(nested
+          ?`5m 主结构${pointStage(row)==='confirmed'?'可知':'预警可知'} ${date(p.available_at)}；`+
+            `${nested.frequency||'1m'} ${['internal_divergence','internal_stroke_divergence'].includes(lowerEvidenceKind(row))?'内部比较':'买卖点'}证据可知 ${nested.state==='confirmed'?date(lowerEvidenceClock(row)):'尚待确认'}；${jointClockText(row)}。`
+          :`${pointStage(row)==='confirmed'?'结构确认':'预警'} ${date(p.available_at)}。`)+
+        (!isWaiting(row)&&row.confirmation_delay_sessions!==undefined?`主结构确认间隔 ${row.confirmation_delay_sessions} 个交易日。`:'')+
+        (nested?` ${lowerEvidencePurpose(row)}`:'')+
         (isWaiting(row)&&row.stage!=='entry_pending'?` 待满足：${missing.map(c=>MISSING[c]||c).join('；')}。`:'')+
         (row.stage==='entry_pending'?' 这条正式第三买尚未取得当次筛选所需的次次级入场证，不能列为已选入场候选。':'');
       if(row.confirmation_segment?.state==='in_progress')$('decision-detail').textContent+=` 后继${{up:'向上',down:'向下'}[row.confirmation_segment.segment?.direction]||''}线段进行中，尚未完成。`;
       if(row.latest_recheck_closed_at)$('decision-detail').textContent+=` 最近有效性复核：行情截止 ${date(row.latest_recheck_closed_at)}，检查完成 ${date(row.latest_recheck_at)}。`;
       if(higherDetail)$('decision-detail').textContent+=` ${higherDetail}。`;
       if(row.operating_role)$('decision-detail').textContent+=` ${operatingText(row)}。`;
+      if(p.evidence_scope==='native_center_signal')$('decision-detail').textContent+=
+        ' 信号由本周期的确认线段和中枢生成。';
       $('anchor-price').textContent=price(p.anchor_price);$('invalidation-price').textContent=price(p.invalidation_price);$('close-price').textContent=price(row.latest_price);
-      const exits=globalThis.PointExitInfo?.describe(row.exit_plan,state.data?.point_exit_sources)
-        || {stop:'依据不足',profit:'待结构证据',lines:[],sources:[]};
+      const exits=globalThis.PointExitInfo?.describe(row.exit_plan)
+        || {stop:'依据不足',profit:'待结构证据',lines:[]};
       $('stop-loss-price').textContent=exits.stop;$('take-profit-price').textContent=exits.profit;
       list('exit-price-detail',exits.lines);
-      list('exit-price-sources',exits.sources);
-      const lowerExits=globalThis.PointExitInfo?.describe(row.confirmation_exit_plan,state.data?.point_exit_sources);
-      list('confirmation-exit-detail',nested?['1m 确认点独立参考：'+(lowerExits?`止损 ${lowerExits.stop}；止盈 / 退出 ${lowerExits.profit}`:'等待 1m 结构证据。'),
-        '1m 用于入场确认；5m 退出观察仍按 5m 级别判断。',...(lowerExits?.lines||[])]:[]);
+      const lowerExits=globalThis.PointExitInfo?.describe(row.confirmation_exit_plan);
+      list('confirmation-exit-detail',nested?(['internal_divergence','internal_stroke_divergence'].includes(lowerEvidenceKind(row))
+        ?[lowerEvidencePurpose(row),'内部比较没有独立买卖点退出计划；本候选的退出观察按 5m 主结构判断。']
+        :lowerEvidenceKind(row)==='native_point'
+          ?['1m 确认点独立参考：'+(lowerExits?`止损 ${lowerExits.stop}；止盈 / 退出 ${lowerExits.profit}`:'等待 1m 买卖点退出证据。'),
+            '1m 买卖点用于目标区间确认；5m 退出观察仍按 5m 级别判断。',...(lowerExits?.lines||[])]
+          :['等待对应区间的 1m 证据；5m 退出观察按主结构判断。']):[]);
       $('live-quote').textContent=quoteText(state.quotes.get(`${row.market}:${row.code}`));
       const established=(p.evidence_codes||[]).filter(c=>c!=='unified_strict_signal_engine').map(c=>EVIDENCE[c]||c);
       if(p.center_zd_price!==undefined&&p.center_zd_price!==null)established.unshift(`中枢区间 [${price(p.center_zd_price)}, ${price(p.center_zg_price)}]${centerSequenceText(row)?' · '+centerSequenceText(row):''}`);
@@ -1092,13 +1215,24 @@
       if(row.audit?.cold_rebuild)established.push('独立重算通过');
       if(row.audit?.confirmation_replay)established.push('确认时刻回放通过');
       if(row.audit?.confirmation_boundary)established.push('确认前一根 K 线边界核对通过');
+      const backgroundCheck=row.background_diagnostics;
+      if(backgroundCheck?.analysis_purpose==='background_geometry_only') {
+        const history=backgroundCheck.background_history_evidence||{};
+        established.push(`30m 背景采用上市以来完整的 ${history.observed_bars??backgroundCheck.bars} 根已收盘 K 线；仅核验线段与中枢几何，不用短历史生成买卖点或 MACD 背驰。`);
+      }
+      if(backgroundCheck?.data_errors?.length)established.push('30m 背景未通过：'+backgroundCheck.data_errors.map(code=>state.data?.diagnostics?.reason_labels?.[code]||code).join('；'));
+      if(backgroundCheck?.data_quality?.background_history_rejection) {
+        const rejection=backgroundCheck.data_quality.background_history_rejection;
+        const reasons={listing_or_price_metadata_unverified:'上市日期或价格基准的独立来源未核验',listing_calendar_unverified:'上市日至截止的交易日历未核验',listing_date_unverified:'上市日期不可核验',listing_session_coverage_incomplete:'上市以来的闭合交易会话未覆盖完整'};
+        established.push('30m 短历史背景限制：'+(reasons[rejection]||rejection)+(backgroundCheck.data_quality.missing_bars?`，缺少 ${backgroundCheck.data_quality.missing_bars} 根 K 线。`:'。'));
+      }
       if(p.price_anchor_unit_id&&p.price_anchor_unit_id!==p.anchor_unit_id)established.push('价格拐点取自完整比较组合的实际极值；确认仍需等待组合完成。');
       if(nested){
         if(nested.interval)established.push(`1m 检查区间：${date(nested.interval.start_after)} 至 ${date(nested.interval.end_at)}。`);
         if(nested.interval?.pivot_start_inclusive)established.push('开盘拐点窗口包含 09:30 的开盘记录。');
         if(nested.assessment?.checked_at)established.push(`1m 核验行情截止：${date(nested.assessment.checked_at)}；${lowerConfirmationText(row)}。`);
-        if(nested.point)established.push(`对应 1m ${POINTS[nested.point.point_type]}：拐点 ${date(nested.point.anchor_at)}，${nested.state==='confirmed'?'确认':'观测'} ${date(nested.point.available_at)}。`);
-        if(nested.divergence)established.push(`1m 内部${nested.divergence.direction==='down'?'下跌':'上涨'}力度比较：拐点 ${date(nested.divergence.anchor_at)}；确认 ${date(nested.divergence.available_at)}；MACD 柱面积 C/A ${(100*nested.divergence.macd_area_ratio).toFixed(1)}%。`);
+        if(nested.point)established.push(`对应 1m ${POINTS[nested.point.point_type]}${nested.point.variant==='weak_divergence'?'（弱二类，盘整背驰已核验）':''}：拐点 ${date(nested.point.anchor_at)}，${nested.state==='confirmed'?'确认':'观测'} ${date(nested.point.available_at)}。`);
+        if(nested.divergence)established.push(`1m 内部${nested.divergence.direction==='down'?'下跌':'上涨'}力度比较：拐点 ${date(nested.divergence.anchor_at)}；证据可知 ${date(nested.divergence.available_at)}；${nested.divergence.strength_frequency||nested.strength_frequency||'周期待核对'} MACD 柱面积 C/A ${(100*nested.divergence.macd_area_ratio).toFixed(1)}%。`);
         if(nested.audit?.confirmation_replay)established.push('1m 确认时刻回放通过');
       }
       if(row.historical_only){
@@ -1109,15 +1243,28 @@
         $('decision-detail').textContent+=' 本条保留原始确认事实用于复核，已经退出当前交易候选。';
       }
       if(Number.isInteger(row.confirmation_delay_bars))established.push(`本周期结构在价格拐点后 ${row.confirmation_delay_bars} 根 K 线确认；拐点时刻与可知时刻分别显示。`);
+      if(row.filter_facts?.late_scan){
+        const late=row.filter_facts.late_scan;
+        established.push(`本轮选股核验完成于 ${date(late.finished_at)}，该点实时提醒窗口已于 ${date(late.deadline)} 结束。`);
+      }
+      if(row.confirmation_timing){
+        const timing=row.confirmation_timing;
+        const reasons={characteristic_fractal:'无缺口特征分型结束证据',segment_commit:'线段锁定证据',selected_center_body:'当前中枢成员归属',center_turn:'相邻中枢转折与回试证据',structural_dependencies:'结构依赖条件'};
+        if(timing.segment_available_at)established.push(`线段结束证据可知：${date(timing.segment_available_at)}；主结构限制环节：${reasons[timing.limiting_evidence]||'待核对'}。`);
+        if(timing.window_ended_at_confirmation)established.push('本条证据到齐时，后继走势已经完成，当前交易窗口已结束；历史确认事实仍保留。');
+        if(Number.isFinite(timing.lower_additional_seconds))established.push(timing.lower_additional_seconds===0?'1m 证据早于或同步于主结构，没有额外等待。':`1m 证据比主结构晚 ${Math.ceil(timing.lower_additional_seconds/60)} 个自然分钟；不计作主周期结构确认延迟。`);
+      }
       for(const [period,repair] of [[row.frequency,row.history_repair],['30m',row.background_30m?.history_repair]]){
         if(repair?.filled_bars)established.push(`${period} 历史 ${repair.filled_bars} 根 K 线由完整本地 1m 数据合成补齐，采用分钟汇总口径，可能与行情源原生大周期数值略有差异。`);
       }
+      if(p.point_type?.startsWith('2')&&p.parent_point_id)established.push('本条二类点以已确认的同级一类点为来源，并核验其后的首次完整回试；不接受无一类父点的独立二类。');
       list('evidence-established',established.length?established:['请结合图表观察当前中枢和买卖点。']);
       list('evidence-missing',[
         ...missing.map(c=>MISSING[c]||c),...(row.decision_reasons||[]).map(c=>state.data?.diagnostics?.reason_labels?.[c]||c),
         ...(row.observation_validation==='legacy_not_rechecked'?['本条来自本轮保留的未确认记录，尚未按新检查重新选股；请结合当前图表观察。']:[]),
         '人工核对中枢区间、背驰依据与组合边界；程序复算通过不等于人工规则已经确认。',
-        row.operating_role==='trade'?'5m 交易须经对应区间内 1m 确认；30m 提供背景和逆势风险提示。':
+        row.operating_role==='independent'?row.frequency+' 买卖点经本周期回放确认。':mainOnlyBuy(row)?'非持仓买点按 5m 主结构和当前选股条件核验。':
+        row.operating_role==='trade'?'本条交易点须经对应区间内 1m 确认。30m 提供背景和逆势风险提示。':
         row.operating_role==='short_term'?'本条为 1m 短差信号，5m 交易状态另行确认。':
         p.evidence_scope==='native_center_signal'?`${row.frequency} 独立按本周期中枢信号判定；图中其他周期仅用于对照。`:
           nested?'日线和 30m 用于背景观察；入选依据为 5m 主信号及其对应区间内的 1m 结构确认。':'各物理周期独立核对。']);
@@ -1126,7 +1273,7 @@
         ...(operationalRiskText(row.operational_macd_risk)?[operationalRiskText(row.operational_macd_risk)]:[]),
         '本次任务只评价截止时刻之前的 K 线；新行情出现后需重新确认有效性。',
         ...(p.evidence_scope==='native_center_signal'?['后续同周期反向点更晚确认后，本条当前提醒结束；历史图表标记仍保留。']:[]),
-        p.point_type==='3buy'?'三买回试跌破中枢上沿才失效；恰好触及边界仍符合本程序规则。':p.point_type==='3sell'?'三卖回抽升破中枢下沿才失效；恰好触及边界仍符合本程序规则。':'继续核对后续反向结构与背驰。']);
+        p.point_type==='3buy'?'三买成立要求首次完整回试的最低点严格高于中枢上沿，触及不成立；确认后的结构止损参考以跌破上沿为触发条件。':p.point_type==='3sell'?'三卖成立要求首次完整回抽的最高点严格低于中枢下沿，触及不成立；确认后的结构止损参考以升破下沿为触发条件。':'继续核对后续反向结构与背驰。']);
       $('raw-evidence').textContent=JSON.stringify(row,null,2);
       if(changed)renderReview();
       renderChart();
@@ -1134,6 +1281,7 @@
     function syncPeriodControls() {
       const primary=$('chart-source').value==='live'&&$('chart-layout').value!=='single';
       periodButtons.forEach(b=>{
+        b.hidden=state.selected?.operating_role==='independent'&&!POINT_PERIODS.includes(b.dataset.frequency);
         const active=b.dataset.frequency===state.frequency;
         b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));
       });
@@ -1154,14 +1302,13 @@
         stopped=true;
         if(timer!==null)clearTimeout(timer);
         for(const [subscription,changed] of subscriptions){
-          try{subscription.unsubscribe(null,changed);}catch(_){/* The previous iframe may already be disposed. */}
+          try{subscription.unsubscribe(null,changed);}catch(_){/* 之前的iframe可能已经被释放了。 */}
         }
       };
       function attach() {
         if(!current())return;
         const widgets=Array.from(frame.contentWindow?.chart_widgets||[]);
-        // iframe load can precede the asynchronous chart bootstrap. Once the
-        // widget exists, onChartReady owns readiness; no recurring chart poll.
+        // iframe 加载可以先于异步图表初始化。一旦组件存在，onChartReady 即拥有就绪状态；无需重复图表轮询。
         if(widgets.length!==(CHART_COUNTS[$('chart-layout').value]||1)||widgets.some(w=>!w?.onChartReady)){
           if(++tries<240)timer=setTimeout(attach,250);return;
         }
@@ -1219,7 +1366,7 @@
       if(!state.chartVisible){$('chart-status').textContent='滚动到图表时加载';return;}
       if(!force&&state.chartKey===key)return;
       const previous=state.chartKey.split(':'),frame=$('chart-frame');
-      // Reuse the chart's existing symbol transition and drawing isolation.
+      // 复用图表已有的符号过渡和绘图隔离机制。
       if(!force&&previous[3]===layout&&previous[0]===row.market){
         try {
           const host=frame.contentWindow, widgets=host.chart_widgets;
@@ -1233,7 +1380,7 @@
               $('chart-status').textContent='已向图表发送切换请求';return;
             }
           }
-        }catch(_){/* Initial load or an incomplete chart falls back to its exact URL. */}
+        }catch(_){/* 初始加载或图表不完整时会回退到其确切的URL。 */}
       }
       stopChartSync();state.chartKey=key;frame.src=url;$('chart-status').textContent='正在加载图表，结构进度见图内提示';
     }
@@ -1262,6 +1409,11 @@
       $('chart-frame').src='about:blank';state.chartKey='';state.chartPeriods=[];$('open-chart').href='/';
     }
     function showResults(data) {
+      if(data.status?.restart_required||data.status?.runtime_current===false){
+        data={...data,candidates:[],historical_candidates:[]};
+        state.details.clear();state.detailRetries.clear();
+        if(state.selected?.origin!=='watchlist')clearSelection();
+      }
       const changed=state.data?.source!==data.source;
       state.data=data;
       if(changed){
@@ -1288,7 +1440,7 @@
     }
     function renderRunControls() {
       const status=state.data?.status,active=activeRun(status?.status);
-      $('start').disabled=!status||active||state.mutationPending;
+      $('start').disabled=!status||active||state.mutationPending||status.restart_required||status.runtime_current===false;
       $('start').textContent=status?.run_id?'重新选股':'开始选股';
       $('cancel').hidden=!active;$('cancel').disabled=!active||status?.cancel_requested||state.mutationPending;
       $('cancel').textContent=status?.cancel_requested?'正在取消…':'取消选股';
@@ -1303,10 +1455,12 @@
           const markets=[...new Set((s.symbols||[]).map(symbol=>symbol.market))];
           $('code-market').value=markets.length>1?'mixed':markets[0]||'a';
           $('codes').value=s.scope==='symbols'?(s.symbols||[]).map(symbol=>markets.length>1?symbol.market+':'+symbol.code:symbol.code).join(', '):(s.codes||[]).join(', ');
-          $('scan-short-term').checked=(s.frequencies||[]).includes('1m');
+          const periods=s.timeframe_policy===POLICY?s.frequencies:POINT_PERIODS;
+          for(const p of POINT_PERIODS)$('scan-'+p).checked=periods.includes(p);
           $('recent').value=s.recent_sessions;$('anchor').value=s.max_anchor_sessions;
           $('workers').value=status.source_current===false?16:(s.workers??16);
           $('max-gain').value=s.max_anchor_gain_pct??10;$('exclude-st').checked=s.exclude_st!==false;
+          if($('include-weak-second'))$('include-weak-second').checked=s.include_weak_second===true;
           renderScopeGroups();updateScope();
         }
       }
@@ -1331,15 +1485,16 @@
       const selectedScope=$('scope').value,market=$('code-market').value||'a';
       const values=$('codes').value.toUpperCase().split(/[\s,，;；]+/).filter(Boolean);
       const scope=selectedScope==='watchlist_groups'?'watchlist':selectedScope==='codes'&&market!=='a'?'symbols':selectedScope;
+      const frequencies=POINT_PERIODS.filter(p=>$('scan-'+p).checked);
+      if(!frequencies.length)throw new Error('请至少选择一个选股周期');
       const settings={scope,codes:scope==='codes'?values:[],
         strategy:'direct_structural',
-        frequencies:['5m',...($('scan-short-term').checked?['1m']:[])],
-        timeframe_policy:'30m_background_5m_trade_1m_short_v2',
+        frequencies,timeframe_policy:POLICY,
         structural_levels:[0],
         point_types:Object.keys(POINTS),
         recent_sessions:Number($('recent').value),max_anchor_sessions:Number($('anchor').value),workers:Number($('workers').value),
         max_anchor_gain_pct:Number($('max-gain').value),exclude_st:$('exclude-st').checked,
-        include_weak_second:false};
+        include_weak_second:$('include-weak-second')?.checked===true};
       if(selectedScope==='watchlist_groups')settings.watch_groups=Array.from($('screen-watch-groups').selectedOptions||[],option=>option.value);
       if(scope==='symbols')settings.symbols=values.map(code=>{
         if(market!=='mixed')return {market,code};
@@ -1386,7 +1541,7 @@
             if(previous?.state!==status.storage_capacity.state||previous?.free_gib!==status.storage_capacity.free_gib)renderSummary();
           }
           if(state.data?.source===(status.run_id||'idle')&&[
-            'source_current','current_source_revision','result_reader_revision','live_recheck_version'
+            'source_current','current_source_revision','result_reader_revision','runtime_current','current_reader_revision','live_recheck_version'
           ].some(key=>status[key]!==state.data.status[key]))newerProofStatus=status;
           if(version(status)===state.version&&!state.data?.status.previous_result_count&&!state.data?.status.previous_results_loading){
             if(state.reviewsLoadedSource!==state.data?.source)await loadReviews(state.data.source,serial);
@@ -1400,8 +1555,7 @@
         const data=await api('/screening/workbench?compact=1');
         if(serial!==state.serial)return;
         showResults(data);state.version=data.status.results_loading?'':version(data.status);
-        // The new result proof is now installed. A subsequent review-notes
-        // failure must not invalidate these verified candidates or their chart.
+        // 新的结果证明已经安装完毕。后续的审核过程中，如果发现任何问题，也不得使这些经过验证的候选者或其图表失效。
         newerProofStatus=null;
         message(data.status.results_loading?(data.status.previous_result_count?'正在读取本轮结果，上次结果将逐步替换。':data.status.results_available?`已展示 ${data.status.results_through} ${data.status.progress_unit==='symbol_period'?'个标的周期':'只标的'}中通过核验的候选，正在读取新增结果。`:RESULTS_LOADING):'');
         if(data.status.results_loading&&!data.status.results_available)return;
@@ -1410,9 +1564,8 @@
       }catch(error){
         if(serial===state.serial){
           if(newerProofStatus){
-            // The status read has already superseded the displayed proof.
-            // A failed result read cannot keep those rows actionable. Preserve
-            // reviews/drafts and retry the verified list on the next poll.
+            // 状态读取已覆盖显示的证明。
+            // 读取的结果失败，无法将这些行视为可操作的。请保留reviews/drafts信息，并在下一次轮询时重新尝试处理已验证的列表。
             const previous=(state.data?.candidates||[]).map(row=>({...row,
               result_source:row.result_source||state.data.source,refresh_state:'limited',
               detail_loaded:true,evidence_chart_available:false}));
@@ -1540,8 +1693,7 @@
               }catch(error){
                 batch.state='error';batch.nextAt=Date.now()+quoteWait(error.retryAfterSeconds,15);
                 if(markQuoteReferences(market,batch.codes))renderQuoteDisplays();
-                // Honor explicit provider cooldowns, while an isolated batch
-                // failure must not prevent the remaining stocks from updating.
+                // 请遵守明确的供应商延迟时间规定，而单个批次的故障不应导致剩余库存无法更新。
                 if(error.status===429||Number(error.retryAfterSeconds)>0){request.cooldownUntil=batch.nextAt;break;}
               }
             }
@@ -1608,59 +1760,40 @@
       const f=state.filters,parts=f.origin==='watchlist'?['当前关注组图表']:[signalFilterText(),f.origin==='history'?'已退出一类点结构':'',
         !f.include_previous?'仅本轮结果':'',f.origin==='all'?'含当前关注组图表':''];
       if(f.market!=='all')parts.push(`市场：${MARKET_NAMES[f.market]||f.market}`);
-      if(f.point_status!=='all')parts.push(f.point_status==='waiting_lower'?'5m 已确认，待 1m':f.point_status==='main_forming'?'本周期结构形成中':f.point_status==='main_confirmed'?'仅本周期结构已确认':
-        f.point_status==='forming'?(fixedRoles?'仅条件待齐':'仅未确认'):(fixedRoles?'仅交易／短差已确认':'仅已确认'));
+      if(f.point_status==='confirmed')parts.push('仅已确认');
       if(f.query.trim())parts.push(`搜索：${f.query.trim()}`);
       if(f.sector)parts.push(`板块：${sectorNames()[f.sector]||'所选板块'}`);
-      if(f.center_order==='first')parts.push('仅首中枢三卖');
+      if(f.center_order==='verified_first')parts.push('仅看首中枢的三买、三卖');
       const clockName={structure:'主结构确认',trade:'交易条件齐备',anchor:'价格拐点'}[f.time_basis]||'主结构确认';
       if(f.age!=='all')parts.push(`${clockName}：${f.age==='0'?'本轮交易日':`最近 ${Number(f.age)+1} 个交易日`}`);
       if(f.gain!=='all')parts.push(`绝对价格距离 ≤ ${f.gain}%`);
       if(f.background!=='all')parts.push('30m '+({aligned:'顺势',countertrend:'逆势',range:'震荡',unverified:'待核验'}[f.background]||''));
       if(f.origin==='history'&&f.history_reason!=='all')parts.push(f.history_reason==='FIRST_ADVANCED_TO_SECOND'?'已推进到二类点':'后继反向线段完成');
       if(f.review!=='all')parts.push(f.review==='reviewed'?'已复核':'待复核');
-      if(f.higher!=='all')parts.push({aligned:'联动支持',turning:'转折候选',countertrend:'逆向风险',mixed:'信号分歧',independent:'本周期信号',unverified:'联动待核验'}[f.higher]);
+      if(f.higher!=='all')parts.push({aligned:'联动支持',turning:'转折候选',countertrend:'逆向风险',mixed:'信号分歧',independent:'本周期信号',insufficient:'联动依据不足',unverified:'联动待核验'}[f.higher]);
       if(f.sort==='distance')parts.push('按靠近拐点排序');
       if(f.sort==='recent')parts.push(`${clockName}从新到旧`);
       $('active-filter-summary').textContent=parts.filter(Boolean).join(' · ');
-      const help=$('period-link-selected-help');
-      if(help)help.textContent=f.higher==='all'?'当前保留全部联动情况；选择某一项，只过滤已有结果。':higherContextMeaning({category:f.higher});
     }
     function renderSignalSelection() {
-      if(fixedRoles&&state.filters.signal_period==='30m')state.filters.signal_period='5m';
-      if($('legacy-period-30m'))$('legacy-period-30m').hidden=fixedRoles;
-      const linkPlan=$('period-link-plan');
-      if(linkPlan)linkPlan.textContent=periodLinkPlan(state.filters.signal_period);
       const conditions=periodPointConditions(state.filters);
       const watchOnly=state.filters.origin==='watchlist';
-      const historical=state.filters.origin==='history',short=state.filters.signal_period==='1m';
-      if(!historical&&state.data){
-        const facet=filterRows(state.data.candidates||[],{...state.filters,higher:'all',include_previous:false},state.reviews.latest,sectorNames(),state.data.source);
-        const counts={};for(const row of facet){const category=row.higher_context?.category||'unverified';counts[category]=(counts[category]||0)+1;}
-        for(const option of $('higher-context-filter').options)
-          option.textContent=(option.value==='all'?'全部':PERIOD_LINK_HELP[option.value]?.label||option.value)+`（${option.value==='all'?facet.length:counts[option.value]||0}）`;
-      }
+      const historical=state.filters.origin==='history';
       $('current-results').setAttribute('aria-pressed',String(!historical));
       $('historical-results').setAttribute('aria-pressed',String(historical));
-      $('signal-filter-title').textContent=historical?'5m 已退出的一类结构':'筛选结果';
-      $('result-period-controls').hidden=historical;$('point-status-label').hidden=historical;
+      $('signal-filter-title').textContent=historical?state.filters.signal_period+' 已退出的一类结构':'筛选结果';
+      $('result-period-controls').hidden=false;$('point-status-label').hidden=historical;
       $('history-reason-label').hidden=!historical;
-      $('signal-selection-help').textContent=historical?'历史结构仅供复核，不进入当前候选；本视图独立保存筛选条件。':'选择周期、买卖点与确认状态；30m 背景保留在每个候选中。';
-      for(const id of ['distance-filter-label','background-filter-label','center-order-label','context-filter-controls','previous-results-label'])$(id).hidden=historical;
-      $('lower-status-label').hidden=historical||short;
+      $('signal-selection-help').textContent=historical?'历史结构仅供复核，不进入当前候选；本视图独立保存筛选条件。':'选择信号周期和买卖点类型。';
+      for(const id of ['distance-filter-label','center-order-label','previous-results-label'])$(id).hidden=historical;
       $('point-status-filter').disabled=historical;
-      for(const option of $('point-status-filter').options){
-        option.hidden=short&&['main_confirmed','waiting_lower'].includes(option.value);
-        if(option.value==='confirmed')option.textContent=short?'1m 结构已确认':'交易已确认（5m＋1m）';
-        if(option.value==='main_forming')option.textContent=short?'1m 结构形成中':'5m 结构形成中';
-      }
       for(const option of $('time-basis-filter').options)option.disabled=historical&&option.value==='trade';
       for(const option of $('sort-filter').options)option.disabled=historical&&option.value!=='recent';
-      $('center-order-filter').disabled=!state.filters.signal_points.includes('3sell');
-      $('center-order-label').hidden=historical||!state.filters.signal_points.includes('3sell');
+      $('center-order-filter').disabled=!state.filters.signal_points.some(p=>p==='3buy'||p==='3sell');
+      $('center-order-label').hidden=historical||!state.filters.signal_points.some(p=>p==='3buy'||p==='3sell');
       for(const input of document.querySelectorAll('[data-signal-period]')){
         input.checked=input.dataset.signalPeriod===state.filters.signal_period;
-        input.disabled=watchOnly||historical||(fixedRoles&&input.dataset.signalPeriod==='30m');
+        input.disabled=watchOnly;
       }
       for(const button of document.querySelectorAll('[data-signal-preset]')){
         const preset=applySignalPreset(state.filters,button.dataset.signalPreset);
@@ -1692,13 +1825,14 @@
         return missing.length?[frequency+' '+missing.map(c=>POINTS[c.point]).join('、')]:[];
       });
       let coverage='';
-      if(!watchOnly&&!historical&&uncovered.length)coverage=short
-        ?'本轮没有独立扫描 1m 短差。用于 5m 区间确认的 1m 证据不作为短差结果；可在计算设置开启额外扫描，或在监听页面查看实时短差。'
-        :`本轮未包含：${uncovered.join('；')}。新的正常扫描会计算六类点，已有批次仍按当时覆盖范围显示。`;
+      if(!watchOnly&&!historical&&uncovered.length)coverage='本轮未覆盖 '+uncovered.join('、')+'，可在计算设置中选择所需周期。';
       else if(!watchOnly&&(activeRun(state.data?.status?.status)||state.data?.status?.results_loading))
         coverage='选股进行中，本轮结果持续更新；上批记录保留在下方独立区域。';
       if(!historical&&state.filters.time_basis==='trade'&&settings?.recent_sessions)
         coverage+=(coverage?' ':'')+`本轮仅覆盖主结构最近 ${settings.recent_sessions} 个交易日确认的候选；交易时间筛选不会扩大计算范围。`;
+      const health=evaluationHealth(state.data?.status,state.data?.diagnostics,state.filters.signal_period);
+      if(!watchOnly&&!historical&&state.data?.status?.source_current!==false&&health.incomplete)
+        coverage=evaluationMessage(health)+'。'+(health.policy?'策略缺失的周期不能判为无信号。':'')+(coverage?' '+coverage:'');
       $('signal-coverage-message').textContent=coverage;
       $('signal-coverage-message').hidden=!coverage;
     }
@@ -1717,7 +1851,7 @@
       applySignalFilter({...state.filters,signal_points:Object.keys(POINTS).filter(p=>selected.has(p))});
     });
     for(const input of document.querySelectorAll('[data-signal-period]'))input.addEventListener('change',()=>{
-      if(input.checked)switchResultView('screening',input.dataset.signalPeriod);
+      if(input.checked)switchResultView(state.filters.origin==='history'?'history':'screening',input.dataset.signalPeriod);
     });
     for(const button of document.querySelectorAll('[data-signal-preset]'))button.addEventListener('click',()=>{
       applySignalFilter(applySignalPreset(state.filters,button.dataset.signalPreset));
@@ -1787,9 +1921,8 @@
       const stage=$('chart-stage');
       const viewport=window.visualViewport?.height||window.innerHeight;
       const nav=document.querySelector('.app-nav')?.getBoundingClientRect().height||0;
-      // Give the chart itself a viewport of space below the navigation.
-      // The controls above it and the structure conclusion below it remain
-      // reachable by scrolling the page.
+      // 给图表本身一个位于导航下方的空间视口。
+      // 上方的控件和下方的结构结论可通过滚动页面保持可达。
       const height=Math.max(Math.min(260,viewport*.4),viewport-nav-24);
       stage.style.height='';
       stage.style.setProperty('--chart-auto-height',`${Math.floor(height)}px`);
@@ -1878,10 +2011,6 @@
     syncFilterControls();
     $('signal-search').value=state.filters.query;
     $('include-previous').checked=state.filters.include_previous;
-    const linkGlossary=$('period-link-glossary');
-    if(linkGlossary)for(const definition of Object.values(PERIOD_LINK_HELP))
-      linkGlossary.append(node('dt',definition.label),node('dd',definition.meaning));
-    $('higher-context-filter')?.setAttribute('aria-describedby','period-link-selected-help');
     renderSignalSelection();renderActiveFilters();
     void refresh(true);void initWatch();
     const poll=async()=>{if(!document.hidden)await refresh(false);setTimeout(poll,5000);};setTimeout(poll,5000);

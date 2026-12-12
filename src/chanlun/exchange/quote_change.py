@@ -1,4 +1,4 @@
-"""Preserve unavailable quote changes without substituting a real zero."""
+"""行情缺少有效比较价时保留涨跌幅未知状态，零涨跌幅有其独立含义。"""
 import math
 
 

@@ -193,8 +193,8 @@
   --lay-color-fill-3: rgba(255,255,255,.12); /*深/灰底悬浮*/
   --lay-color-fill-4: rgba(255,255,255,.16);/*重/特殊场景*/
 
-  --lay-color-hover: var(--lay-color-fill-3); /*bg*/
-  --lay-color-active: var(--lay-color-fill-3); /*bg*/
+  --lay-color-hover: var(--lay-color-fill-3); /* // 图表、行情数据和前端接口背景色 */
+  --lay-color-active: var(--lay-color-fill-3); /* // 图表、行情数据和前端接口背景色 */
 
   --lay-shadow-1: 0 4px 6px rgba(0, 0, 0, 6%), 0 1px 10px rgba(0, 0, 0, 8%), 0 2px 4px rgba(0, 0, 0, 12%);/*基础/下层投影 卡片面板*/
   --lay-shadow-2: 0 8px 10px rgba(0, 0, 0, 12%), 0 3px 14px rgba(0, 0, 0, 10%), 0 5px 5px rgba(0, 0, 0, 16%);/*中层投影 下拉菜单,选择器*/
@@ -507,7 +507,7 @@ body .layui-table-tips .layui-layer-content{box-shadow:var(--lay-shadow-3)}
 .layui-carousel-ind ul li{background-color:var(--lay-color-gray-3);background-color: var(--lay-color-text-3)}
 .layui-carousel-ind ul li:hover{background-color: var(--lay-color-white)}
 .layui-carousel-ind ul li.layui-this{background-color: var(--lay-color-white)}
-/** fixbar **/
+/** 修复条* */
 .layui-fixbar li{background-color:var(--lay-color-black-5);color: var(--lay-color-text-1)}
 /** 表情面板 **/
 body .layui-util-face .layui-layer-content{background-color: var(--lay-color-bg-5);color:var(--lay-color-text-2)}
@@ -523,7 +523,7 @@ body .layui-util-face .layui-layer-content{background-color: var(--lay-color-bg-
 .layui-transfer-active .layui-btn{background-color:var( --lay-color-secondary);border-color:var( --lay-color-secondary);color: var(--lay-color-white)}
 .layui-transfer-active .layui-btn-disabled{background-color:var(--lay-color-gray-2);border-color:var(--lay-color-gray-3);color:var(--lay-color-gray-8)}
 .layui-transfer-data li:hover{background-color:var(--lay-color-active)}
-/* chrome 105 */
+/* 铬 105 */
 .layui-transfer-data li:hover:has([lay-filter="layTransferCheckbox"][disabled]){background-color:var(--lay-color-bg-2)}
 .layui-transfer-data .layui-none{color:var(--lay-color-gray-7)}
 /** 评分组件 **/
@@ -635,7 +635,7 @@ body .layui-util-face .layui-layer-content{background-color: var(--lay-color-bg-
 .layui-laydate-linkage.laydate-theme-grid .laydate-selected,.layui-laydate-linkage.laydate-theme-grid .laydate-selected:hover{background-color:var(--lay-color-gray-3)!important;color:var(--lay-color-primary)!important}
 .layui-laydate-linkage.laydate-theme-grid .laydate-selected.laydate-day-next,.layui-laydate-linkage.laydate-theme-grid .laydate-selected.laydate-day-prev{color:var(--lay-color-gray-6)!important}
 .layui-laydate.laydate-theme-circle .layui-laydate-content table td.layui-this{background-color:transparent!important}
-/*layer*/
+/* 层 */
 .layui-layer{background-color: var(--lay-color-bg-3);box-shadow:var(--lay-shadow-3)}
 .layui-layer-border{border:1px solid var(--lay-color-border-2);box-shadow:var(--lay-shadow-3)}
 .layui-layer-move{background-color: var(--lay-color-bg-5)}
@@ -691,7 +691,7 @@ body .layui-util-face .layui-layer-content{background-color: var(--lay-color-bg-
 .layui-layer-prompt .layui-layer-input{border:1px solid var(--lay-color-border-2);color:var(--lay-color-text-1);background-color:var(--lay-color-black)}
 .layui-layer-prompt .layui-layer-input:focus{outline:0}
 
-/*fix style*/
+/* 修复样式 */
 .layui-layer-loading{background:0 0;box-shadow:0 0}
 .layui-btn-primary{border-color:transparent}
 .layui-btn-group .layui-btn:first-child{border-left:none}

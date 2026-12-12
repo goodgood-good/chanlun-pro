@@ -1,4 +1,4 @@
-/* Shared trading workspace. Keep embedded TradingView documents independent. */
+/* 共享交易工作区。保持嵌入的TradingView文档独立。 */
 :root {
   --app-nav-height: 56px;
   --cp-accent: #2563eb;
@@ -38,7 +38,7 @@ body.cp-ui { background: var(--cp-bg); }
 .app-account-dot { height: 7px; width: 7px; border-radius: 50%; background: var(--cp-accent); flex-shrink: 0; }
 .app-nav a:focus-visible { outline: 2px solid var(--cp-accent); outline-offset: -3px; }
 
-/* Trading navigation lives in the sidebar menu; the chart keeps full height. */
+/* 交易导航位于侧边栏菜单中；图表则保持全高显示。 */
 body.cp-workbench { --app-nav-height: 0px; height: 100dvh; }
 .cp-workbench .cp-workbench-shell, .cp-workbench #chart_container { height: calc(100dvh - var(--app-nav-height)) !important; }
 .cp-workbench #chart_menu, .cp-workbench #chart_resize_handle { top: var(--app-nav-height) !important; }
@@ -49,7 +49,7 @@ body.cp-workbench { --app-nav-height: 0px; height: 100dvh; }
 .ca-sidebar-eyebrow { font-size: 10px; letter-spacing: 1.8px; }
 .ca-account-context { display: none; }
 
-/* Shared page hierarchy and compact controls. */
+/* 共享页面层级结构和紧凑控制元素。 */
 .cp-content-page main { padding: 22px 24px 36px; max-width: 1800px; }
 .cp-content-page .hero { margin-bottom: 16px; gap: 16px; }
 .cp-content-page .hero h1 { font-size: 25px; letter-spacing: -.5px; }
@@ -122,7 +122,7 @@ body.cp-workbench { --app-nav-height: 0px; height: 100dvh; }
 .cp-content-page .analysis > header h2 { font-size: 19px; }
 .cp-content-page .analysis > header p { margin-bottom: 0; }
 .cp-content-page .list-hidden { grid-template-columns: 1fr; }
-/* Full-chart mode gives the iframe the viewport, with only an exit/symbol row. */
+/* 全图表模式为iframe提供视口，仅包含退出/符号行。 */
 .cp-content-page.theater { --app-nav-height: 0px; overflow: hidden; }
 .cp-content-page.theater > .app-nav, .cp-content-page.theater .hero { display: none; }
 .cp-content-page.theater #dashboard-panel > :not(#workspace) { visibility: hidden; }

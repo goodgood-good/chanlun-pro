@@ -2,27 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-
-function loadDatafeeds() {
-  const sandbox = {
-    console, Math, JSON, Array, Object, String, Number, Boolean, Promise, Error, Map, Set,
-    fetch: () => Promise.reject(new Error('no network in test')),
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-    setInterval: () => 0,
-    clearInterval: () => {},
-  };
-  sandbox.globalThis = sandbox;
-  sandbox.self = sandbox;
-  sandbox.window = sandbox;
-  vm.createContext(sandbox);
-  const bundlePath = path.join(__dirname, '..', '..', 'datafeeds', 'udf', 'dist', 'bundle.js');
-  vm.runInContext(fs.readFileSync(bundlePath, 'utf8'), sandbox, { filename: 'bundle.js' });
-  return sandbox.Datafeeds;
-}
+const { loadDatafeeds } = require('./udf_test_helpers');
 
 function makeDatafeed() {
   const { UDFCompatibleDatafeed } = loadDatafeeds();
@@ -101,7 +81,7 @@ test('completed build installs structure and indicators without replacing candle
   assert.ok(Number.isNaN(after.higher_macd_dif[0]));
   assert.deepEqual(after.higher_macd_dif.slice(1), [0, 1]);
   assert.equal(after.initial_structure_build_id, undefined);
-  // A slower request carrying the original preview must not undo completion.
+  // 一个较慢的请求携带原始预览不得撤销完成。
   history.applyChanlunUpdate(preview, BASE_PARAMS);
   assert.strictEqual(history.bars_result.get(RESULT_KEY), after);
 });
@@ -243,8 +223,7 @@ test('backward history merge preserves recent bars while adding older bars', () 
   const times = history.bars_result.get(RESULT_KEY).bars.map((bar) => bar.time);
   assert.ok(times.includes((500 - 300) * 1000));
   assert.ok(times.includes((5500 - 300) * 1000));
-  // Strict/MACD identity keeps the unmodified market-close timestamps while
-  // only the TradingView Bar coordinates use the interval opening time.
+  // 严格/MACD 一致性保持未修改的市场收盘时间戳，而仅 TradingView 条形图坐标使用区间开盘时间。
   const rawTimes = history.bars_result.get(RESULT_KEY).times;
   assert.ok(rawTimes.includes(500 * 1000));
   assert.ok(rawTimes.includes(5500 * 1000));

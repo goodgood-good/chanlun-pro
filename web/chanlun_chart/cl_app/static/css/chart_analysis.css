@@ -1236,7 +1236,7 @@ html.cl-theme-dark #chart_menu {
   }
 }
 
-/* Native center overview */
+/* 原生中心概览 */
 .ca-chart-target {display:flex;flex-direction:column;gap:4px;margin:8px 0;font-size:12px;}
 .ca-chart-target select {width:100%;min-width:0;min-height:34px;padding:5px 7px;border:1px solid var(--cp-border,#94a3b8);border-radius:5px;background:var(--cp-surface,#fff);color:inherit;}
 .ca-native-counts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0;font-size:12px;}
@@ -1257,4 +1257,3 @@ html.cl-theme-dark #chart_menu {
 #ca-overview .ca-native-centers th,#ca-overview .ca-native-centers td {border:0;border-bottom:1px solid var(--cp-border,#e5e7eb);}
 .ca-point-exit {padding:8px 3px;border-bottom:1px solid var(--cp-border,#e5e7eb);font-size:12px;overflow-wrap:anywhere;}
 .ca-point-exit p {margin:4px 0;line-height:1.6;}
-#ca-point-exit-sources {overflow-wrap:anywhere;}

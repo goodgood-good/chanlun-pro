@@ -1,4 +1,4 @@
-"""Explicit quote-only preferences leave watchlists and chart data intact."""
+"""单独保存“仅看行情”偏好，沿用现有自选与图表数据。"""
 from functools import lru_cache
 import os
 

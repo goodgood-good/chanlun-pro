@@ -1,8 +1,8 @@
-"""Public provider failures without importing optional exchange SDKs."""
+"""定义行情提供方的公共异常，使异常处理无需加载可选的交易所 SDK。"""
 
 
 class USmartAPIError(RuntimeError):
-    """uSMART HTTP or business failure, excluding credentials and request bodies."""
+    """uSMART HTTP 或业务失败，排除凭证和请求体。"""
 
     def __init__(self, message: str, *, code=None, status_code: int | None = None, retry_after=None):
         super().__init__(message)
@@ -35,7 +35,7 @@ class SourcePreparationPending(USmartHistoryPending):
 
 
 class LongbridgeConnectionLimitError(RuntimeError):
-    """The provider rejected a quote connection; data is unavailable, not empty."""
+    """提供商拒绝了报价连接；数据无法获取，并非为空。"""
 
     code = "longbridge_connection_limit"
     retry_after = 30

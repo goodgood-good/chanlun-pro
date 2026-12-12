@@ -56,7 +56,7 @@ def _do_revalidate(
 def submit_revalidation(
     market: str, code: str, frequency: str, cl_config: dict, cache_key: str
 ) -> bool:
-    """Start one bounded background attempt for a cache key."""
+    """启动一个有上限的后台尝试以处理缓存键。"""
     with _lock:
         if _closed or cache_key in _active_attempts:
             return False
@@ -143,7 +143,7 @@ def start_revalidation_runtime():
 
 
 def shutdown_revalidation(wait=False, timeout=1.0):
-    """Reject new attempts and optionally join active daemon attempts briefly."""
+    """拒绝新的尝试，并可选地短暂加入活动的守护进程尝试。"""
     global _closed
     with _lock:
         _closed = True

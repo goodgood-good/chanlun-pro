@@ -51,6 +51,7 @@ function page(fetch, preferences, autoQuotes=false, strictTemplate=false, phone=
   const get = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
   for (const [id, value] of Object.entries({scope:'all_a', codes:'', recent:'5', anchor:'20', workers:'12', 'max-gain':'10','chart-layout':'single',
     'screen-strategy':'5m_with_1m_confirmation','screen-frequency':'5m','screen-grade':'0'})) get(id).value = value;
+  for(const period of ['5m','30m'])get('scan-'+period).checked=true;
   get('exclude-st').checked = true;
   get('auto-quotes').checked = autoQuotes;
   const frequency = ['1m','5m','30m'].map(value => ({value,checked:value!=='1m'}));
@@ -122,6 +123,19 @@ function page(fetch, preferences, autoQuotes=false, strictTemplate=false, phone=
 const response = (value, status=200) => ({ok:status>=200&&status<300, status, redirected:false, json:async () => value});
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 
+test('an outdated running reader blocks stale candidates and explains why counts are unavailable',async()=>{
+  const latest=withCandidate();
+  Object.assign(latest.status,{runtime_current:false,restart_required:true,source_current:false,
+    current_reader_revision:'new-disk-contract',runtime_message:'运行中的选股服务尚未加载新版规则，请重启应用后复核结果。'});
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.equal(ui.get('signal-list').children.length,0);
+  assert.equal(ui.get('signal-count').textContent,'—');
+  assert.equal(ui.get('start').disabled,true);
+  assert.match(ui.get('run-status').textContent,/服务待重启/);
+  assert.match(ui.get('queue-empty').textContent,/重启应用/);
+  assert.equal(ui.get('selected-detail').hidden,true);
+});
+
 test('period progress explains work before every period of a symbol finishes',async()=>{
   const latest=withCandidate();
   Object.assign(latest.status,{status:'running',progress_unit:'symbol_period',completed:4,total:6,
@@ -154,26 +168,59 @@ test('resumed noon screening shows preserved progress while still running',async
   assert.doesNotMatch(ui.get('run-status').textContent,/本次筛选完成/);
 });
 
-test('the active fixed-role page migrates a saved 30m view to 5m and keeps point preferences',async()=>{
-  assert.match(template,/data-timeframe-policy="30m_background_5m_trade_1m_short_v2"/);
+test('工作台恢复 30m 视图 and keeps point preferences',async()=>{
+  assert.match(template,/data-timeframe-policy="independent_5m_30m_v1"/);
   const session=sessionFixture();saveView(session,{signal_period:'30m',signal_points:['3buy']});
   const ui=page(async url=>dispatch(withCandidate(),url),undefined,false,true,false,session,'tester',true);
   await settle();
-  assert.deepEqual(selectedSignals(ui),{signal_period:'5m',signal_points:['3buy']});
-  assert.equal(ui.get('legacy-period-30m').hidden,true);
-  assert.equal(ui.signalPeriods.find(r=>r.dataset.signalPeriod==='30m').disabled,true);
+  assert.deepEqual(selectedSignals(ui),{signal_period:'30m',signal_points:['3buy']});
+  assert.equal(templateIds.has('signal-period-1m'),false);
+  assert.equal(ui.signalPeriods.find(r=>r.dataset.signalPeriod==='30m').disabled,false);
 });
 
-test('the active page always requests the trade and background clocks with optional full short scanning',async()=>{
+for(const periods of [['5m'],['30m'],['5m','30m'],[]])test('选股表单只提交所选周期 '+periods.join('/'),async()=>{
+  let submitted;const latest=result();
+  const ui=page(async(url,options)=>{
+    if(url==='/screening/start'){submitted=JSON.parse(options.body);return response({...latest.status,run_id:'next',status:'starting'});}
+    return dispatch(latest,url);
+  },undefined,false,true);
+  await settle();
+  for(const p of ['5m','30m'])ui.get('scan-'+p).checked=periods.includes(p);
+  await ui.get('screen-form').listeners.submit({preventDefault(){}});
+  if(periods.length){
+    assert.deepEqual(submitted.frequencies,periods);
+    assert.equal(submitted.timeframe_policy,'independent_5m_30m_v1');
+  }else{
+    assert.equal(submitted,undefined);assert.match(ui.get('page-message').textContent,/至少选择一个/);
+  }
+});
+
+test('weak secondary selection is explicitly restored and submitted without enabling it by default',async()=>{
   let submitted;const latest=result();
   const ui=page(async(url,options)=>{
     if(url==='/screening/start'){submitted=JSON.parse(options.body);return response({...latest.status,run_id:'next',status:'starting'});}
     return dispatch(latest,url);
   },undefined,false,true,false,null,'tester',true);
-  await settle();ui.get('scan-short-term').checked=true;
+  await settle();
+  assert.match(template,/id="include-weak-second"/);
+  assert.equal(ui.get('include-weak-second').checked,false);
+  ui.get('include-weak-second').checked=true;
   await ui.get('screen-form').listeners.submit({preventDefault(){}});
-  assert.deepEqual(submitted.frequencies,['5m','1m']);
-  assert.equal(submitted.timeframe_policy,'30m_background_5m_trade_1m_short_v2');
+  assert.equal(submitted.include_weak_second,true);
+  latest.status.settings={...latest.status.settings,include_weak_second:true};
+  const restored=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);
+  await settle();
+  assert.equal(restored.get('include-weak-second').checked,true);
+});
+
+test('native weak points and adjacent center movement are described explicitly',async()=>{
+  const latest=withCandidate(),candidate=latest.candidates[0];
+  Object.assign(candidate.point,{point_type:'2buy',evidence_scope:'native_center_signal',variant:'weak_divergence'});
+  Object.assign(candidate,{operating_role:'trade',background_30m:{direction:'down',alignment:'countertrend'}});
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.match(elementText(ui.get('signal-list')),/弱二类/);
+  assert.match(elementText(ui.get('signal-list')),/30m 中枢下移.*逆势风险/);
+  assert.doesNotMatch(elementText(ui.get('signal-list')),/30m 中枢下移.*顺势/);
 });
 
 test('a confirmed main point without lower proof is waiting in the active view and keeps countertrend context',async()=>{
@@ -209,23 +256,19 @@ test('five confirmed 5m first buys remain inspectable while zero have lower conf
   const before=JSON.stringify(latest.candidates),session=sessionFixture();
   const ui=page(async url=>dispatch(latest,url),undefined,false,true,false,session,'tester',true);await settle();
   chooseSignal(ui,'5m',['1buy']);
-  assert.match(elementText(ui.get('point-counts')),/一买 13 · 5m 结构已确认 5 · 5m 交易已确认 0/);
+  assert.match(elementText(ui.get('point-counts')),/一买 0/);
   choose(ui,'point-status-filter','confirmed');assert.deepEqual(displayedIds(ui),[]);
-  choose(ui,'point-status-filter','main_confirmed');
-  assert.deepEqual(displayedIds(ui),Array.from({length:5},(_,i)=>'first-'+i));
+  choose(ui,'point-status-filter','all');assert.equal(displayedIds(ui).length,13);
   assert.match(elementText(ui.get('signal-list')),/5m 已确认 · 待 1m 确认/);
-  assert.match(ui.get('active-filter-summary').textContent,/本周期结构已确认/);
-  choose(ui,'point-status-filter','waiting_lower');assert.equal(displayedIds(ui).length,5);
-  choose(ui,'point-status-filter','main_forming');assert.equal(displayedIds(ui).length,8);
   assert.equal(JSON.stringify(latest.candidates),before,'display filters cannot authorize or rewrite a trade');
 });
 
-test('structural confirmation filter persists independently of trade confirmation',()=>{
+test('旧的联合确认筛选迁移后保留买卖点类型',()=>{
   const saved=normalizeViewState({version:4,filters:{signal_period:'5m',signal_points:['1buy'],point_status:'main_confirmed'}});
-  assert.equal(saved.filters.point_status,'main_confirmed');
+  assert.equal(saved.filters.point_status,'all');
   assert.deepEqual(saved.filters.signal_points,['1buy']);
 });
-const SIGNAL_PERIODS=['1m','5m','30m'];
+const SIGNAL_PERIODS=['5m','30m'];
 const SIGNAL_POINTS=['1buy','2buy','3buy','1sell','2sell','3sell'];
 const defaultSignals=()=>({signal_period:'5m',signal_points:[...SIGNAL_POINTS]});
 const selectedSignals=ui=>({signal_period:ui.signalPeriods.find(radio=>radio.checked)?.dataset.signalPeriod,
@@ -327,6 +370,136 @@ function dispatch(latest, url) {
   throw new Error('Unexpected endpoint: '+url);
 }
 
+function evaluationResult(summary,status='completed') {
+  const latest=result('evaluation','5m',status);
+  Object.assign(latest.status,{total:summary.processed_periods,completed:summary.processed_periods,
+    error_count:summary.failed_periods||0,error_symbol_count:summary.failed_periods||0,evaluation_summary:summary});
+  latest.status.settings.point_types=['1buy','2buy','3buy','1sell','2sell','3sell'];
+  return latest;
+}
+
+test('completed unavailable policy is prominent instead of a successful zero-signal result',async()=>{
+  const latest=evaluationResult({processed_periods:4,verified_periods:0,policy_unavailable_periods:4,
+    evaluation_failed_periods:4,data_failed_periods:0,source_waiting_periods:0,failed_periods:4});
+  const ui=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);await settle();
+  assert.match(ui.get('run-status').textContent,/信号无法判定.*结果不完整/);
+  assert.doesNotMatch(ui.get('run-status').textContent,/本次筛选完成/);
+  assert.match(ui.get('run-detail').textContent,/有效核验 0 \/ 4.*0%/);
+  assert.match(ui.get('queue-empty').textContent,/不能据此认定市场没有买点/);
+  assert.match(ui.get('signal-coverage-message').textContent,/信号策略.*无法判定买卖点/);
+  assert.equal(ui.get('signal-coverage-message').hidden,false);
+});
+
+test('source rejections and pending proof are readable, bounded diagnostics and never become candidates',async()=>{
+  const latest=withCandidate(),before=JSON.stringify(latest.candidates);
+  const rejected={code:'SH.601798',name:'蓝科高新',frequency:'5m',point_id:'rejected-point',center_id:'old-center',
+    point_type:'3sell',anchor_at:1793590200,available_at:1793669700,reason:'SOURCE_CENTER_OWNERSHIP_UNVERIFIED',status:'rejected'};
+  latest.diagnostics={reason_labels:{SOURCE_CENTER_OWNERSHIP_UNVERIFIED:'信号中枢归属未核验',
+    SOURCE_TREND_UNAVAILABLE:'固定划分趋势证据待齐',SOURCE_PARENT_PENDING:'来源一类点证据待齐'},
+    source_rejections:Array.from({length:24},(_,i)=>({...rejected,point_id:'rejected-point-'+i})),
+    source_pending:[{...rejected,point_id:'pending-point',point_type:'2buy',status:'pending',
+      reason:'SOURCE_PARENT_PENDING',parent_reason:'SOURCE_TREND_UNAVAILABLE'},
+      {code:'legacy',status:'unverified'}]};
+  const ui=page(async url=>dispatch(latest,url),undefined,false,true);await settle();
+  assert.match(ui.get('source-rejections-summary').textContent,/来源规则拒绝（未发布）.*24 条.*前 20 条/);
+  assert.match(ui.get('source-pending-summary').textContent,/证据待齐（未发布）.*2 条/);
+  assert.equal(ui.get('source-rejections').children.length,20);
+  const rejectedText=elementText(ui.get('source-rejections')),pendingText=elementText(ui.get('source-pending'));
+  assert.match(rejectedText,/SH\.601798 蓝科高新 · 5m 三卖.*拐点.*候选时刻.*信号中枢归属未核验.*点 rejected-point-0.*中枢 old-center/);
+  assert.doesNotMatch(rejectedText,/SOURCE_CENTER_OWNERSHIP_UNVERIFIED|rejected-point-20/);
+  assert.match(pendingText,/二买.*来源一类点证据待齐.*关联原因：固定划分趋势证据待齐/);
+  assert.match(pendingText,/legacy.*周期待记录.*类型待记录.*原因待记录/);
+  assert.deepEqual(displayedIds(ui),latest.candidates.map(row=>row.id));
+  assert.equal(JSON.stringify(latest.candidates),before);
+});
+
+test('older responses without source diagnostics keep their diagnostic sections hidden',async()=>{
+  const ui=page(async url=>dispatch(withCandidate(),url),undefined,false,true);await settle();
+  for(const id of ['source-rejections','source-pending']){
+    assert.equal(ui.get(id).hidden,true);
+    assert.equal(ui.get(id+'-summary').hidden,true);
+    assert.equal(ui.get(id).children.length,0);
+  }
+});
+
+test('old result errors still distinguish unavailable policy from market data failure',async()=>{
+  const latest=result('old-evaluation','5m');
+  Object.assign(latest.status,{error_count:1,error_symbol_count:1,
+    input_coverage:{processed_periods:1,verified_periods:0,failed_periods:1}});
+  latest.diagnostics={errors:[{market:'a',code:'SH.600000',frequency:'5m',reasons:['SOURCE_SIGNAL_POLICY_UNAVAILABLE']}]};
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.match(ui.get('run-status').textContent,/信号无法判定/);
+  assert.match(ui.get('queue-empty').textContent,/信号策略缺少完整证据/);
+  assert.doesNotMatch(ui.get('queue-empty').textContent,/行情数据核验失败/);
+});
+
+test('data failures and evidence failures have distinct completed empty states',async()=>{
+  for(const [field,label] of [['data_failed_periods','数据核验失败'],['evaluation_failed_periods','计算核验失败']]){
+    const latest=evaluationResult({processed_periods:2,verified_periods:0,policy_unavailable_periods:0,
+      evaluation_failed_periods:0,data_failed_periods:0,source_waiting_periods:0,failed_periods:2,[field]:2});
+    const ui=page(async url=>dispatch(latest,url));await settle();
+    assert.match(ui.get('run-status').textContent,new RegExp(label));
+    assert.match(ui.get('queue-empty').textContent,/核验失败的部分不能判为无信号/);
+    assert.doesNotMatch(ui.get('queue-empty').textContent,/信号策略/);
+  }
+});
+
+test('valid no-signal coverage remains successful without an unavailable-policy warning',async()=>{
+  const latest=evaluationResult({processed_periods:3,verified_periods:3,no_signal_periods:3,
+    policy_unavailable_periods:0,evaluation_failed_periods:0,data_failed_periods:0,source_waiting_periods:0,failed_periods:0});
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.equal(ui.get('run-status').textContent,'本次筛选完成');
+  assert.match(ui.get('queue-empty').textContent,/有效核验 3 \/ 3.*已核验范围内没有符合选股条件/);
+  assert.equal(ui.get('signal-coverage-message').hidden,true);
+});
+
+test('partial evaluation keeps verified candidates and reports coverage even below old error threshold',async()=>{
+  const latest=evaluationResult({processed_periods:10,verified_periods:9,policy_unavailable_periods:1,
+    evaluation_failed_periods:1,data_failed_periods:0,source_waiting_periods:0,failed_periods:1});
+  latest.candidates=withCandidate().candidates;
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.match(ui.get('run-status').textContent,/本次筛选完成.*结果不完整/);
+  assert.match(ui.get('run-detail').textContent,/有效核验 9 \/ 10.*90%/);
+  assert.equal(displayedIds(ui).length,1);
+  assert.equal(ui.get('queue-empty').hidden,true);
+});
+
+test('running failures retain progress and the selected period reports its own evaluation coverage',async()=>{
+  const unavailable={processed_periods:2,verified_periods:0,policy_unavailable_periods:2,
+    evaluation_failed_periods:2,data_failed_periods:0,source_waiting_periods:0,failed_periods:2};
+  const latest=evaluationResult({...unavailable,processed_periods:4,verified_periods:2,
+    by_frequency:{'5m':unavailable}},'running');
+  latest.candidates=withCandidate().candidates.map(row=>({...row,frequency:'1m'}));
+  const ui=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);await settle();
+  assert.equal(ui.get('run-status').textContent,'正在选股');
+  assert.match(ui.get('run-detail').textContent,/有效核验 2 \/ 4/);
+  assert.match(ui.get('queue-empty').textContent,/选股正在执行.*5m 有效核验 0 \/ 2/);
+  assert.match(ui.get('signal-coverage-message').textContent,/5m 有效核验 0 \/ 2/);
+});
+
+test('source preparation waiting is neither a policy failure nor a valid zero result',async()=>{
+  const latest=evaluationResult({processed_periods:1,verified_periods:0,policy_unavailable_periods:0,
+    evaluation_failed_periods:0,data_failed_periods:0,source_waiting_periods:1,failed_periods:0});
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.match(ui.get('run-status').textContent,/行情准备未完成/);
+  assert.match(ui.get('queue-empty').textContent,/行情准备完成并通过核验后才能判断/);
+  assert.doesNotMatch(ui.get('queue-empty').textContent,/核验失败|信号策略/);
+});
+
+test('partially available signal evidence preserves valid rows without claiming complete no-signal coverage',async()=>{
+  const latest=evaluationResult({processed_periods:2,verified_periods:2,partial_periods:2,
+    policy_unavailable_periods:0,evaluation_failed_periods:0,data_failed_periods:0,source_waiting_periods:0,failed_periods:0});
+  const empty=page(async url=>dispatch(latest,url));await settle();
+  assert.match(empty.get('run-status').textContent,/结果不完整/);
+  assert.match(empty.get('queue-empty').textContent,/仅部分信号证据可用.*证据不足的信号类型仍不能判为无信号/);
+  assert.doesNotMatch(empty.get('queue-empty').textContent,/已核验范围内没有符合选股条件/);
+  latest.candidates=withCandidate().candidates;
+  const filled=page(async url=>dispatch(latest,url));await settle();
+  assert.equal(displayedIds(filled).length,1);
+  assert.match(filled.get('signal-coverage-message').textContent,/仅部分信号证据可用/);
+  assert.doesNotMatch(filled.get('signal-coverage-message').textContent,/数据核验失败/);
+});
+
 test('pending evidence loads show progress and poll until the same run is ready', async () => {
   let latest=result(); latest.status.results_loading=true;
   const ui=page(async url=>url.startsWith('/screening/workbench')?response(latest,latest.status.results_loading?202:200):dispatch(latest,url));
@@ -344,15 +517,32 @@ test('pending evidence loads show progress and poll until the same run is ready'
 test('memory throttling updates the running status without clearing displayed results',async()=>{
   let latest=withCandidate();latest.status={...latest.status,status:'running',resource_mode:'normal',effective_workers:14};
   const ui=page(async url=>dispatch(latest,url));await settle();
-  latest={...latest,status:{...latest.status,resource_mode:'waiting',effective_workers:0}};
+  latest={...latest,status:{...latest.status,resource_mode:'waiting',effective_workers:0,available_memory_mb:536}};
   await ui.timers[0]();await settle();
   assert.match(ui.get('run-detail').textContent,/内存保护.*暂缓新计算/);
+  assert.match(ui.get('run-status').textContent,/等待系统内存/);
+  assert.match(ui.get('run-detail').textContent,/实际并行 0 进程/);
+  assert.match(ui.get('run-detail').textContent,/当前可用 536 MB/);
   assert.equal(ui.get('signal-list').children.length,1);
   assert.equal(ui.get('cancel').disabled,false);
+  latest={...latest,status:{...latest.status,available_memory_mb:420}};
+  await ui.timers[0]();await settle();
+  assert.match(ui.get('run-detail').textContent,/当前可用 420 MB/);
   latest={...latest,status:{...latest.status,resource_mode:'normal',effective_workers:4}};
   await ui.timers[0]();await settle();
   assert.doesNotMatch(ui.get('run-detail').textContent,/内存保护/);
+  assert.doesNotMatch(ui.get('run-status').textContent,/等待系统内存/);
   assert.equal(ui.get('signal-list').children.length,1);
+});
+
+test('memory waiting explains an empty result without claiming a completed no-signal scan',async()=>{
+  const latest=result('memory-wait','5m','running');
+  Object.assign(latest.status,{completed:1,total:5404,resource_mode:'waiting',effective_workers:0,available_memory_mb:495});
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.match(ui.get('run-status').textContent,/等待系统内存/);
+  assert.match(ui.get('queue-empty').textContent,/系统可用内存不足.*尚未完成.*自动继续/);
+  assert.match(ui.get('run-detail').textContent,/实际并行 0 进程/);
+  assert.equal(ui.get('cancel').disabled,false);
 });
 
 test('an empty page continues checking a late previous cache even without new scan progress',async()=>{
@@ -603,7 +793,7 @@ test('a delayed poll cannot overwrite a run started from the latest-results page
   resolveOld(response(result('old','30m').status));await pendingPoll;await settle();
   assert.equal(submitted.max_anchor_gain_pct,8);
   assert.equal(submitted.workers,16);
-  assert.deepEqual(submitted.frequencies,['5m']);
+  assert.deepEqual(submitted.frequencies,['5m','30m']);
   assert.deepEqual(submitted.point_types,['1buy','2buy','3buy','1sell','2sell','3sell']);
   assert.match(ui.get('diagnostics').textContent,/new/);
   assert.match(ui.get('run-detail').textContent,/5m/);
@@ -625,21 +815,21 @@ test('the form has fixed period roles and no retired algorithm controls',async()
     assert.equal(templateIds.has(id),false);
   await ui.get('screen-form').listeners.submit({preventDefault(){}});
   assert.equal(submitted.strategy,'direct_structural');
-  assert.deepEqual(submitted.frequencies,['5m']);
+  assert.deepEqual(submitted.frequencies,['5m','30m']);
   assert.deepEqual(submitted.structural_levels,[0]);
   assert.deepEqual(submitted.point_types,SIGNAL_POINTS);
   assert.equal(submitted.minimum_operating_frequency,undefined);
 });
 
-test('the explicit short-term switch adds an independent 1m scan',async()=>{
+test('只选 30m 时发起独立扫描',async()=>{
   const latest=result();let submitted;
   const ui=page(async(url,options)=>{
     if(url==='/screening/start'){submitted=JSON.parse(options.body);return response({...latest.status,status:'starting'});}
     return dispatch(latest,url);
   });
-  await settle();ui.get('scan-short-term').checked=true;
+  await settle();ui.get('scan-5m').checked=false;
   await ui.get('screen-form').listeners.submit({preventDefault(){}});
-  assert.deepEqual(submitted.frequencies,['5m','1m']);
+  assert.deepEqual(submitted.frequencies,['30m']);
 });
 
 test('a named scan group is explicit and independent of the group opened for charts',async()=>{
@@ -676,7 +866,7 @@ test('selected minimum-period MACD risk is visible without renaming a formal poi
   const data=withCandidate(),row=data.candidates[0];
   row.point.status='confirmed';
   row.operational_macd_risk={
-    rule_id:'U176',physical_frequency:'5m',declared_minimum_frequency:'5m',
+    physical_frequency:'5m',declared_minimum_frequency:'5m',
     risk_filter_state:'basic_avoid_on_selected_period',known_at:200,
     formal_structure_independent:true,tradable:false,
   };
@@ -684,7 +874,7 @@ test('selected minimum-period MACD risk is visible without renaming a formal poi
   assert.match(ui.get('decision-title').textContent,/MACD基础避险/);
   assert.match(ui.get('selected-tags').textContent,/三买.*已确认/);
   assert.ok(ui.get('evidence-risk').children.some(e=>/MACD 黄白线均在零轴下/.test(e.textContent)));
-  assert.match(ui.get('stage-counts').textContent,/筛选已通过 1/);
+  assert.match(ui.get('stage-counts').textContent,/本轮已确认 1 条/);
   assert.equal(templateIds.has('risk-filter'),false);
   assert.equal(ui.get('visible-count').textContent,'1 条');
 });
@@ -794,20 +984,19 @@ for(const phone of [false,true])test('single period and six point controls apply
   const latest=crossPeriodCandidates(),calls=[];
   const ui=page(async(url,options)=>{calls.push({url,method:options?.method||'GET'});return dispatch(latest,url);},undefined,false,true,phone);
   await settle();
-  assert.equal(ui.signalCells.length,6);assert.equal(ui.signalPeriods.length,3);assert.equal(ui.signalPresets.length,3);
+  assert.equal(ui.signalCells.length,6);assert.equal(ui.signalPeriods.length,2);assert.equal(ui.signalPresets.length,3);
   assert.deepEqual(selectedSignals(ui),defaultSignals());assert.deepEqual(displayedIds(ui),['a5']);
   assert.ok(ui.signalPeriods.every(radio=>radio.type==='radio'));
   assert.match(template,/<section\b[^>]*class="[^"]*chart-filters/);
   assert.equal(ui.get('include-previous').checked,true);
-  setPeriod(ui,'1m');assert.deepEqual(displayedIds(ui),['a1','b1']);
   preset(ui,'none');setSignal(ui,'1buy');
-  assert.deepEqual(selectedSignals(ui),{signal_period:'1m',signal_points:['1buy']});
+  assert.deepEqual(selectedSignals(ui),{signal_period:'5m',signal_points:['1buy']});
   setPeriod(ui,'30m');assert.deepEqual(selectedSignals(ui),{signal_period:'30m',signal_points:['1buy']});
   assert.deepEqual(displayedIds(ui),[],'changing period does not silently reselect point types');
   setSignal(ui,'3buy');assert.deepEqual(displayedIds(ui),['a30','b30']);
   assert.deepEqual(selectedSignals(ui),{signal_period:'30m',signal_points:['1buy','3buy']});
   preset(ui,'sell');assert.deepEqual(selectedSignals(ui),{signal_period:'30m',signal_points:['1sell','2sell','3sell']});
-  setPeriod(ui,'5m');assert.deepEqual(displayedIds(ui),['a5']);
+  setPeriod(ui,'5m');assert.deepEqual(displayedIds(ui),[]);
   ui.get('reset').click();assert.deepEqual(selectedSignals(ui),defaultSignals());assert.deepEqual(displayedIds(ui),['a5']);
   ui.get('include-previous').click();preset(ui,'none');ui.get('reset').click();
   assert.deepEqual(selectedSignals(ui),defaultSignals());assert.equal(ui.get('include-previous').checked,true);
@@ -834,7 +1023,7 @@ test('individual type adjustments preserve one active radio and clear unmatched 
   preset(ui,'buy');setSignal(ui,'2buy',false);
   assert.ok(ui.signalPresets.every(button=>button.getAttribute('aria-pressed')==='false'));
   assert.deepEqual(selectedSignals(ui),{signal_period:'5m',signal_points:['1buy','3buy']});
-  for(const period of ['30m','1m','5m']){
+  for(const period of ['30m','5m']){
     setPeriod(ui,period);assert.equal(ui.signalPeriods.filter(radio=>radio.checked).length,1);
     assert.deepEqual(selectedSignals(ui),{signal_period:period,signal_points:['1buy','3buy']});
   }
@@ -845,7 +1034,7 @@ test('individual type adjustments preserve one active radio and clear unmatched 
 
 test('switching physical periods preserves explicit empty points until a point or preset is chosen',async()=>{
   const ui=page(async url=>dispatch(crossPeriodCandidates(),url));await settle();preset(ui,'none');
-  for(const period of ['1m','30m','5m']){
+  for(const period of ['30m','5m']){
     setPeriod(ui,period);assert.deepEqual(selectedSignals(ui),{signal_period:period,signal_points:[]});
     assert.deepEqual(displayedIds(ui),[]);
   }
@@ -901,7 +1090,7 @@ test('the always-visible summary describes selected pairs and advanced filters',
   preset(ui,'none');setPeriod(ui,'30m');setSignal(ui,'3buy');setSignal(ui,'3sell');
   for(const text of ['三卖','30m','三买'])assert.ok(summary().includes(text));
   assert.doesNotMatch(summary(),/5m/);
-  choose(ui,'market-filter','a');choose(ui,'center-order-filter','first');choose(ui,'age-filter','2');
+  choose(ui,'market-filter','a');choose(ui,'center-order-filter','verified_first');choose(ui,'age-filter','2');
   choose(ui,'gain-filter','3');choose(ui,'review-filter','pending');choose(ui,'sort-filter','distance');
   ui.get('signal-search').value='SH.600000';ui.get('signal-search').listeners.input();
   sectorCard(ui,'technology').click();
@@ -918,14 +1107,14 @@ test(`${action} returns the queue to page one and selects a card on that page`,a
   const latest=withCandidate(),base=latest.candidates[0];
   latest.status.settings={...latest.status.settings,frequencies:['1m','5m','30m']};
   latest.candidates=Array.from({length:121},(_,index)=>({...base,id:String(index),name:'Stock '+index,sectors:['technology']}));
-  if(action==='period')latest.candidates.push(...latest.candidates.map(row=>({...row,id:'one'+row.id,frequency:'1m'})));
+  if(action==='period')latest.candidates.push(...latest.candidates.map(row=>({...row,id:'one'+row.id,frequency:'30m'})));
   latest.sectors=[{id:'technology',name:'科技',symbol_count:121,signal_count:121,member_count:121}];
   const ui=page(async url=>dispatch(latest,url));await settle();
   if(action==='reset')choose(ui,'market-filter','a');
   ui.get('queue-next').click();ui.get('queue-next').click();await settle();
   assert.match(ui.get('queue-page').textContent,/3 \/ 3/);
   assert.match(ui.get('selected-title').textContent,/Stock 100/);
-  if(action==='period')setPeriod(ui,'1m');
+  if(action==='period')setPeriod(ui,'30m');
   else if(action==='preset')preset(ui,'buy');
   else if(action==='cell')setSignal(ui,'1buy',false);
   else if(action==='include-previous')ui.get('include-previous').click();
@@ -984,13 +1173,13 @@ test('coverage follows the single selected period and its point choices',async()
   assert.deepEqual(displayedIds(ui),['a30','b30']);
   const coverage=ui.get('signal-coverage-message').textContent;
   assert.match(coverage,/30m 三卖/);assert.doesNotMatch(coverage,/30m 三买/);
-  chooseSignal(ui,'1m',['3buy','3sell']);
-  assert.deepEqual(selectedSignals(ui),{signal_period:'1m',signal_points:['3buy','3sell']});
+  chooseSignal(ui,'5m',['3buy','3sell']);
+  assert.deepEqual(selectedSignals(ui),{signal_period:'5m',signal_points:['3buy','3sell']});
   assert.deepEqual(displayedIds(ui),[]);
-  assert.match(ui.get('signal-coverage-message').textContent,/1m/);
+  assert.match(ui.get('signal-coverage-message').textContent,/5m/);
   assert.doesNotMatch(ui.get('signal-coverage-message').textContent,/30m/);
   setSignal(ui,'3sell',false);
-  assert.match(ui.get('signal-coverage-message').textContent,/没有独立扫描 1m/);
+  assert.match(ui.get('signal-coverage-message').textContent,/本轮未覆盖 5m/);
   assert.match(ui.get('active-filter-summary').textContent,/三买/);
   setPeriod(ui,'5m');preset(ui,'all');assert.match(ui.get('signal-coverage-message').textContent,/5m 全部类型/);
   setPeriod(ui,'30m');preset(ui,'buy');assert.match(ui.get('signal-coverage-message').textContent,/30m.*一买.*二买/);
@@ -1002,7 +1191,7 @@ test('export freezes the canonical period points and history while subsequent co
   const ui=page(async url=>url==='/screening/workbench?compact=0'?new Promise(resolve=>{release=resolve;}):dispatch(latest,url));await settle();
   preset(ui,'none');setPeriod(ui,'30m');setSignal(ui,'3buy');
   const exportJob=ui.get('export').listeners.click();await settle();
-  setSignal(ui,'3sell');preset(ui,'buy');chooseSignal(ui,'1m',['1buy']);ui.get('include-previous').click();
+  setSignal(ui,'3sell');preset(ui,'buy');chooseSignal(ui,'5m',['1buy']);ui.get('include-previous').click();
   assert.equal(ui.get('export').disabled,true,'changing displayed filters cannot reopen an inflight export');
   release(response({...latest,compact:false}));await exportJob;
   const exported=JSON.parse(await ui.exports[0].text());
@@ -1010,7 +1199,7 @@ test('export freezes the canonical period points and history while subsequent co
   assert.equal(exported.filters.include_previous,true);
   for(const old of ['signal_selection','period_points','period_match','frequency','point'])assert.equal(Object.hasOwn(exported.filters,old),false);
   assert.deepEqual(exported.candidates.map(row=>row.id),['a30','b30']);
-  assert.deepEqual(displayedIds(ui),['a1','b1']);
+  assert.deepEqual(displayedIds(ui),[]);
 });
 
 test('export rechecks selected rows against fresh full results of the same run',async()=>{
@@ -1108,7 +1297,7 @@ test('a hidden retained view can be recovered before the new batch produces its 
   latest.candidates[0]={...latest.candidates[0],refresh_state:'pending',result_source:'old',detail_loaded:true};
   const ui=page(async url=>dispatch(latest,url));await settle();
   ui.get('include-previous').click();
-  chooseSignal(ui,'1m',['1buy']);
+  chooseSignal(ui,'30m',['1buy']);
   assert.equal(ui.get('previous-list').children.length,0);
   assert.equal(ui.get('queue-show-available').hidden,false);
   assert.match(ui.get('queue-show-available').textContent,/显示 5m 上批 1 条/);
@@ -1144,7 +1333,7 @@ test('third-sell first-center control and evidence use verified history for nati
   assert.equal(ui.get('signal-list').children.length,3);
   assert.match(ui.get('evidence-established').children.map(e=>e.textContent).join(' '),/下跌操作段第 3 个中枢/);
   assert.doesNotMatch(ui.get('evidence-established').children.map(e=>e.textContent).join(' '),/向上序列第 1 个中枢/);
-  choose(ui,'center-order-filter','first');
+  choose(ui,'center-order-filter','verified_first');
   assert.deepEqual(displayedIds(ui),['verified-first']);
   assert.match(ui.get('evidence-established').children.map(e=>e.textContent).join(' '),/首中枢.*序列已核验/);
 });
@@ -1160,12 +1349,11 @@ test('third-class counts distinguish confirmed points from incomplete lower conf
   const ui=page(async url=>dispatch(data,url));await settle();
   assert.match(ui.get('third-breakdown').textContent,/三类点线索 4 条：5m 与 1m 均确认 2 · 5m 已确认、1m 待齐 1 · 5m 尚在形成 1/);
   assert.equal(ui.get('visible-count').textContent,'4 条');
-  ui.get('lower-status-filter').value='confirmed';ui.get('lower-status-filter').listeners.change();
+  ui.get('point-status-filter').value='confirmed';ui.get('point-status-filter').listeners.change();
   assert.equal(ui.get('visible-count').textContent,'2 条');
-  ui.get('center-order-filter').value='first';ui.get('center-order-filter').listeners.change();
+  ui.get('center-order-filter').value='verified_first';ui.get('center-order-filter').listeners.change();
   assert.equal(ui.get('visible-count').textContent,'1 条');
   ui.get('point-status-filter').value='all';ui.get('point-status-filter').listeners.change();
-  ui.get('lower-status-filter').value='all';ui.get('lower-status-filter').listeners.change();
   ui.get('center-order-filter').value='all';ui.get('center-order-filter').listeners.change();
   assert.equal(ui.get('visible-count').textContent,'4 条');
 });
@@ -1229,7 +1417,7 @@ test('confirmed higher third buy keeps an entry-proof waiting stage', async () =
   assert.match(ui.get('selected-tags').textContent,/正式三买已确认 · 入场证待核/);
   assert.match(ui.get('decision-title').textContent,/次次级入场证待核/);
   assert.match(ui.get('decision-detail').textContent,/不能列为已选入场候选/);
-  assert.match(ui.get('stage-counts').textContent,/筛选已通过 0 · 条件待齐 1/);
+  assert.match(ui.get('stage-counts').textContent,/本轮已确认 0 条 · 待确认 1 条/);
   assert.match(ui.get('third-breakdown').textContent,/入场证待核 1/);
   assert.ok(ui.get('evidence-missing').children.some(e=>e.textContent==='次次级入场证仍待核验'));
   choose(ui,'point-status-filter','main_confirmed');
@@ -1247,8 +1435,9 @@ test('age, price distance and sort refine confirmed evidence without changing th
   ];
   const base={market:'all',origin:'screening',...defaultSignals(),include_previous:true,stage:'all',review:'all',sector:'',query:'',
     point_status:'confirmed',lower_status:'all',center_order:'all',age:'all',gain:'all',sort:'distance'};
-  assert.deepEqual(filterRows(rows,base).map(r=>r.id),['near','next','older']);
-  assert.deepEqual(filterRows(rows,{...base,age:'1',gain:'3',center_order:'first'}).map(r=>r.id),['near']);
+  assert.deepEqual(filterRows(rows,base).map(r=>r.id),['next','older']);
+  assert.deepEqual(filterRows(rows,{...base,age:'1',gain:'3',center_order:'verified_first'}).map(r=>r.id),[]);
+  assert.deepEqual(filterRows(rows,{...base,point_status:'main_confirmed',age:'1',gain:'3',center_order:'verified_first'}).map(r=>r.id),['near']);
   assert.deepEqual(filterRows(rows,{...base,lower_status:'confirmed'}).map(r=>r.id),['next','older']);
   assert.equal(rows[1].point.status,'confirmed');
 });
@@ -1279,6 +1468,90 @@ test('selected 5m and confirming 1m points display separate exit references', as
   assert.equal(row.point.invalidation_price,11);
 });
 
+test('center-turn proof labels are readable and describe the signal input',async()=>{
+  const latest=withCandidate(),row=latest.candidates[0];
+  Object.assign(row.point,{evidence_scope:'native_center_signal',
+    evidence_codes:['source_center_turn_proven','source_single_center_owner']});
+  const before=JSON.stringify(row.point);
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  const evidence=elementText(ui.get('evidence-established'));
+  assert.match(evidence,/中枢转折证据已核验/);
+  assert.match(evidence,/信号的唯一中枢归属已核验/);
+  assert.doesNotMatch(evidence,/source_center_turn_proven|source_single_center_owner/);
+  assert.match(ui.get('decision-detail').textContent,/信号由本周期的确认线段和中枢生成/);
+  assert.match(elementText(ui.get('signal-list')),/本周期中枢信号/);
+  assert.doesNotMatch(elementText(ui.get('signal-list')),/信号由本周期的确认线段和中枢生成/);
+  assert.equal(JSON.stringify(row.point),before);
+});
+
+test('proof-scope wording is not added to unrelated candidate evidence',async()=>{
+  const latest=withCandidate();delete latest.candidates[0].point.evidence_scope;
+  const ui=page(async url=>dispatch(latest,url));await settle();
+  assert.doesNotMatch(ui.get('decision-detail').textContent,/图中固定划分|递归走势级别证明/);
+});
+
+test('recorded late lower confirmations always show the joint clock on default cards and details',async()=>{
+  const recorded=JSON.parse(fs.readFileSync(path.join(__dirname,'../../../../../../tests/fixtures/screening_presenter_76a.json'),'utf8'));
+  const late=recorded.rows.filter(row=>row.lower_later);
+  assert.equal(late.length,8);
+  const format=stamp=>new Date(stamp*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+  for(const original of late){
+    const latest=withCandidate(),row=structuredClone(original),before=JSON.stringify(row);
+    latest.candidates=[row];
+    const ui=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);await settle();
+    const witness=row.nested_confirmation.point||row.nested_confirmation.divergence;
+    const detail=ui.get('decision-detail').textContent,card=elementText(ui.get('signal-list'));
+    assert.ok(detail.includes('5m 主结构可知 '+format(row.point.available_at)),row.code);
+    assert.ok(detail.includes('证据可知 '+format(witness.available_at)),row.code);
+    assert.ok(detail.includes('联合条件齐备 '+format(row.selection_available_at)),row.code);
+    assert.ok(card.includes('联合条件齐备 '+format(row.selection_available_at)),row.code);
+    assert.ok(!card.includes('联合条件齐备 '+format(row.point.available_at)),row.code);
+    assert.equal(JSON.stringify(row),before);
+  }
+});
+
+test('all thirty recorded internal comparisons retain their historical purpose and real MACD period',async()=>{
+  const recorded=JSON.parse(fs.readFileSync(path.join(__dirname,'../../../../../../tests/fixtures/screening_presenter_76a.json'),'utf8'));
+  const internal=recorded.rows.filter(row=>row.nested_confirmation.evidence_type==='internal_divergence');
+  assert.equal(internal.length,30);
+  for(const original of internal){
+    const latest=withCandidate(),row=structuredClone(original);latest.candidates=[row];
+    // 如果某个过时的或误附上的点计划改变了被冻结的内部比较类型，那么这种点计划就不应该被视作一个独立的buy/sell点。
+    row.confirmation_exit_plan={point_status:'confirmed',stop_loss:{price:999,trigger:'lt'},take_profit:{price:1000}};
+    const ui=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);await settle();
+    const detail=ui.get('decision-detail').textContent,exits=elementText(ui.get('confirmation-exit-detail'));
+    assert.match(detail,/1m 线段内部力度比较，使用 5m MACD/);
+    assert.match(detail,/目标区间的历史确认依据/);
+    assert.match(exits,/内部比较没有独立买卖点退出计划/);
+    assert.doesNotMatch(exits,/1m 确认点独立参考|999|1000|依据不足/);
+    assert.match(elementText(ui.get('evidence-established')),/5m MACD 柱面积/);
+    assert.equal(row.nested_confirmation.point,null);
+  }
+});
+
+test('compact cards use the supplied evidence clock and MACD frequency without inventing a point',async()=>{
+  const latest=withCandidate(),row=latest.candidates[0];
+  Object.assign(row,{operating_role:'trade',timeframe_policy:'30m_background_5m_trade_1m_short_v2',
+    selection_available_at:500,nested_confirmation:{state:'confirmed',frequency:'1m',evidence_type:'internal_divergence',
+      evidence_available_at:500,strength_frequency:'5m'}});
+  const ui=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);await settle();
+  assert.match(elementText(ui.get('signal-list')),/联合条件齐备.*1m 线段内部力度比较，使用 5m MACD/);
+  assert.match(ui.get('decision-detail').textContent,/1m 内部比较证据可知/);
+  assert.doesNotMatch(ui.get('decision-detail').textContent,/1m 买卖点证据可知/);
+});
+
+test('missing joint timestamps and forming main structures cannot display an invented ready time',async()=>{
+  const latest=withCandidate(),row=latest.candidates[0];
+  Object.assign(row,{operating_role:'trade',timeframe_policy:'30m_background_5m_trade_1m_short_v2',
+    nested_confirmation:{state:'confirmed',frequency:'1m',evidence_type:'native_point',point:{available_at:500}}});
+  const missing=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);await settle();
+  assert.match(elementText(missing.get('signal-list')),/联合条件齐备时刻待核验/);
+  row.stage='approaching';row.point.status='approaching';row.selection_available_at=500;
+  const forming=page(async url=>dispatch(latest,url),undefined,false,true,false,null,'tester',true);await settle();
+  assert.match(forming.get('decision-detail').textContent,/5m 主结构预警可知.*1m 买卖点证据可知.*联合条件尚未齐备/);
+  assert.doesNotMatch(elementText(forming.get('signal-list')),/联合条件齐备 \d/);
+});
+
 function chartWidget(resolution='5',ready=true) {
   const listeners=new Set(), pending=[], requests=[];
   const subscription={subscribe(_owner,fn){listeners.add(fn);},unsubscribe(_owner,fn){listeners.delete(fn);}};
@@ -1307,7 +1580,7 @@ test('chart toolbar and workbench periods stay synchronized across result refres
   const widget=chartWidget(),frame=loadChart(ui,[widget]),src=frame.src;
   widget.activeChart().setResolution('1');
   assertPeriod(ui,'1m');assert.equal(ui.get('chart-frequency').textContent,'图表周期：1m');
-  assert.match(ui.get('selected-tags').textContent,/^5m/); // Signal level is immutable.
+  assert.match(ui.get('selected-tags').textContent,/^5m/); // 信号级别是不可变的。
   data={...data,status:{...data.status,cutoff_current:false,freshness_state:'stale'}};
   await ui.timers[0]();await settle();
   assertPeriod(ui,'1m');assert.equal(widget.activeChart().resolution(),'1');assert.equal(frame.src,src);
@@ -1373,7 +1646,7 @@ test('old interval events and delayed ready callbacks cannot change a replacemen
   ui.get('chart-reload').listeners.click();assert.equal(old.listeners.size,0);
   const pending=chartWidget('1',false);loadChart(ui,[pending]);
   ui.periods.find(p=>p.dataset.frequency==='30m').listeners.click();
-  // An iframe replacement must stop callbacks already queued by the old document.
+  // 替换iframe的操作必须停止旧文档已经排队处理的回调函数。
   ui.get('chart-reload').listeners.click();
   const replacement=chartWidget('30');loadChart(ui,[replacement]);
   pending.ready();old.activeChart().setResolution('1');lateEvent('1');
@@ -1404,7 +1677,7 @@ test('completed or unverified confirmation segments explain exclusions without s
   await settle();
   assert.match(ui.get('diagnostic-reasons').textContent,/CONFIRMING_SEGMENT_COMPLETED：3/);
   assert.match(ui.get('diagnostic-reasons').textContent,/CONFIRMING_SEGMENT_MISSING：2/);
-  assert.match(ui.get('stage-counts').textContent,/筛选已通过 0/);
+  assert.match(ui.get('stage-counts').textContent,/本轮已确认 0 条/);
   assert.equal(requests.includes('/screening/start'),false);
 });
 
@@ -1413,7 +1686,7 @@ test('waiting candidates use the shared analysis chart and never claim confirmat
   row.stage='approaching'; row.observation_validation='legacy_not_rechecked'; row.evidence_chart_available=false;
   row.point.confirmed_at=null; row.point.missing_conditions=['terminal_unit_locked'];
   const ui=page(async url=>dispatch(data,url));await settle();
-  assert.equal(ui.get('selected-detail').hidden,false); // Unconfirmed candidates are included by default.
+  assert.equal(ui.get('selected-detail').hidden,false); // 未确认的候选项默认包含在内。
   ui.get('point-status-filter').value='all';ui.get('point-status-filter').listeners.change();
   const chart=new URL(ui.get('chart-frame').src,'http://local');
   assert.equal(chart.pathname,'/');assert.equal(chart.searchParams.get('code'),row.code);
@@ -1422,7 +1695,7 @@ test('waiting candidates use the shared analysis chart and never claim confirmat
   assert.match(ui.get('decision-title').textContent,/未确认预警.*三买尚未确认/);
   assert.match(ui.get('decision-detail').textContent,/预警/);
   assert.doesNotMatch(ui.get('decision-detail').textContent,/确认间隔/);
-  assert.match(ui.get('stage-counts').textContent,/筛选已通过 0 · 条件待齐 1/);
+  assert.match(ui.get('stage-counts').textContent,/本轮已确认 0 条 · 待确认 1 条/);
   assert.ok(ui.get('evidence-missing').children.some(e=>e.textContent==='等待末段完成并锁定'));
   choose(ui,'point-status-filter','confirmed');
   assert.equal(ui.get('selected-detail').hidden,true);
@@ -1437,13 +1710,13 @@ test('a confirmed 5m chart point still waits when 1m confirmation is missing', a
   row.nested_confirmation={state:'waiting',frequency:'1m',interval:{start_after:60,end_at:100},point:null};
   row.confirmation_segment={state:'in_progress',segment:{direction:'up'}};
   const ui=page(async url=>dispatch(data,url));await settle();
-  assert.match(ui.get('decision-title').textContent,/5m 买卖点已确认 · 区间内 1m 结构确认待齐/);
-  assert.match(ui.get('decision-detail').textContent,/5m 已确认；1m 等待确认/);
+  assert.match(ui.get('decision-title').textContent,/5m 买卖点已确认 · 区间内 1m 证据待齐/);
+  assert.match(ui.get('decision-detail').textContent,/5m 主结构可知.*1m 买卖点证据可知 尚待确认.*联合条件尚未齐备/);
   assert.match(ui.get('selected-tags').textContent,/已确认/);
   assert.match(ui.get('decision-detail').textContent,/后继向上线段进行中/);
   assert.doesNotMatch(ui.get('decision-title').textContent,/买点尚未确认/);
-  assert.match(ui.get('stage-counts').textContent,/筛选已通过 0 · 条件待齐 1/);
-  assert.ok(ui.get('evidence-missing').children.some(e=>e.textContent==='等待对应区间内的 1m 买卖点确认'));
+  assert.match(ui.get('stage-counts').textContent,/本轮已确认 0 条 · 待确认 1 条/);
+  assert.ok(ui.get('evidence-missing').children.some(e=>e.textContent==='等待对应区间内的 1m 买卖点或内部力度比较证据'));
 });
 
 test('nested evidence switches physical periods while retaining the main candidate identity', async () => {
@@ -1762,21 +2035,20 @@ test('watch chart navigation preserves age distance lower-check and status filte
     if(url.startsWith('/get_zixuan_stocks/a/'))return response({data:[{market:'us',code:'AAPL.US',name:'Apple'}]});
     return dispatch(latest,url);
   });await settle();
-  for(const [id,value] of [['age-filter','0'],['gain-filter','1'],['lower-status-filter','confirmed'],['point-status-filter','forming']]) {
+  for(const [id,value] of [['age-filter','0'],['gain-filter','1'],['point-status-filter','forming']]) {
     ui.get(id).value=value;ui.get(id).listeners.change();
   }
   assert.equal(ui.get('signal-list').children.length,0);
   ui.get('watch-list').children[0].click();await settle();
   assert.equal(ui.get('age-filter').value,'0');
   assert.equal(ui.get('gain-filter').value,'1');
-  assert.equal(ui.get('lower-status-filter').value,'confirmed');
   assert.equal(ui.get('point-status-filter').value,'forming');
   assert.equal(ui.get('selected-title').textContent,'Apple · AAPL.US');
   assert.equal(ui.get('watch-list').children.find(row=>row.dataset.watchId==='watch:us:AAPL.US').getAttribute('aria-pressed'),'true');
 });
 
 for(const phone of [false,true])
-for(const filters of [[['background-filter','countertrend']],[['higher-context-filter','aligned']],[['background-filter','countertrend'],['higher-context-filter','aligned']]])
+for(const filters of [[['market-filter','a']],[['time-basis-filter','anchor']],[['market-filter','a'],['time-basis-filter','anchor']]])
 test(`${phone?'phone':'desktop'} watchlist clicks preserve ${filters.map(([id])=>id).join(' and ')} and keep the requested stock`,async()=>{
   const latest=withCandidate();
   latest.candidates[0].background_30m={alignment:'countertrend'};
@@ -1819,7 +2091,6 @@ test(`${phone?'phone':'desktop'} watchlist chart opens while initial results are
   assert.equal(ui.get('review-fields').disabled,true);
   assert.equal(ui.get('chart-source').value,'live');
   assert.equal(ui.get('chart-source').disabled,true);
-  assert.equal(ui.get('exit-price-sources').children.length,0);
   assert.equal(ui.get('confirmation-exit-detail').children.length,0);
   ui.periods.find(button=>button.dataset.frequency==='30m').listeners.click();
   const chart=ui.get('chart-frame').src,params=new URL(chart,'http://local').searchParams;
@@ -2213,14 +2484,14 @@ function saveView(session,filters={},watch_group='',user='tester'){
 }
 const readView=(session,user='tester')=>JSON.parse(session.getItem(viewKey(user)));
 
-test('5m buy confirmation survives edits in 1m and a page reload',async()=>{
+test('5m buy confirmation survives edits in 30m and a page reload',async()=>{
   const session=sessionFixture(),data=crossPeriodCandidates(),base=data.candidates[1];
   data.candidates.push({...base,id:'five-buy',point:{...base.point,point_id:'five-buy',point_type:'1buy'}});
   const open=()=>page(async url=>dispatch(data,url),undefined,false,true,false,session,'tester',true);
   const ui=open();await settle();preset(ui,'buy');choose(ui,'point-status-filter','confirmed');
   const trade=readView(session).filters;
   assert.deepEqual(displayedIds(ui),['five-buy']);
-  setPeriod(ui,'1m');preset(ui,'all');choose(ui,'point-status-filter','all');
+  setPeriod(ui,'30m');preset(ui,'all');choose(ui,'point-status-filter','all');
   const short=readView(session).filters;
   setPeriod(ui,'5m');
   assert.deepEqual(displayedIds(ui),['five-buy']);
@@ -2229,7 +2500,7 @@ test('5m buy confirmation survives edits in 1m and a page reload',async()=>{
   assert.equal(ui.get('point-status-filter').value,'confirmed');
   const reopened=open();await settle();
   assert.deepEqual(displayedIds(reopened),['five-buy']);
-  setPeriod(reopened,'1m');assert.deepEqual(readView(session).filters,short);
+  setPeriod(reopened,'30m');assert.deepEqual(readView(session).filters,short);
   setPeriod(reopened,'5m');assert.deepEqual(readView(session).filters,trade);
 });
 
@@ -2237,33 +2508,32 @@ test('each visited period restores all of its refinements instead of inheriting 
   const session=sessionFixture(),data=crossPeriodCandidates();
   const ui=page(async url=>dispatch(data,url),undefined,false,true,false,session,'tester',true);await settle();
   const refinements=[['market-filter','a','us'],['review-filter','reviewed','pending'],
-    ['background-filter','countertrend','aligned'],['time-basis-filter','trade','anchor'],
-    ['center-order-filter','first','all'],['age-filter','2','4'],['gain-filter','3','1'],
-    ['sort-filter','distance','linkage'],['higher-context-filter','mixed','unverified']];
+    ['time-basis-filter','trade','anchor'],
+    ['center-order-filter','verified_first','all'],['age-filter','2','4'],['gain-filter','3','1'],
+    ['sort-filter','distance','recent']];
   for(const [id,trade] of refinements)choose(ui,id,trade);
-  choose(ui,'lower-status-filter','confirmed');ui.get('include-previous').click();
+  ui.get('include-previous').click();
   const trade=readView(session).filters;
-  setPeriod(ui,'1m');
-  assert.equal(ui.get('lower-status-filter').value,'all');
+  setPeriod(ui,'30m');
   for(const [id,,short] of refinements)choose(ui,id,short);
   ui.get('include-previous').click();const short=readView(session).filters;
   setPeriod(ui,'5m');assert.deepEqual(readView(session).filters,trade);
   for(const [id,value] of refinements)assert.equal(ui.get(id).value,value);
   assert.equal(ui.get('include-previous').checked,false);
-  setPeriod(ui,'1m');assert.deepEqual(readView(session).filters,short);
+  setPeriod(ui,'30m');assert.deepEqual(readView(session).filters,short);
   for(const [id,,value] of refinements)assert.equal(ui.get(id).value,value);
   assert.equal(ui.get('include-previous').checked,true);
 });
 
 test('empty selections remain local when browser storage is unavailable and reset affects only the open view',async()=>{
   const ui=page(async url=>dispatch(crossPeriodCandidates(),url),undefined,false,true,false,null,'tester',true);
-  await settle();preset(ui,'none');setPeriod(ui,'1m');preset(ui,'buy');
-  assert.deepEqual(displayedIds(ui),['a1','b1']);
+  await settle();preset(ui,'none');setPeriod(ui,'30m');preset(ui,'buy');
+  assert.deepEqual(displayedIds(ui),['a30','b30']);
   setPeriod(ui,'5m');assert.deepEqual(selectedSignals(ui),{signal_period:'5m',signal_points:[]});
   assert.deepEqual(displayedIds(ui),[]);
   ui.get('reset').click();assert.deepEqual(displayedIds(ui),['a5']);
-  setPeriod(ui,'1m');assert.deepEqual(selectedSignals(ui),{signal_period:'1m',signal_points:['1buy','2buy','3buy']});
-  assert.deepEqual(displayedIds(ui),['a1','b1']);
+  setPeriod(ui,'30m');assert.deepEqual(selectedSignals(ui),{signal_period:'30m',signal_points:['1buy','2buy','3buy']});
+  assert.deepEqual(displayedIds(ui),['a30','b30']);
 });
 
 test('unconfirmed native signals are visible by default and their status filter survives reload',async()=>{
@@ -2275,12 +2545,12 @@ test('unconfirmed native signals are visible by default and their status filter 
   latest.status.settings={alert_mode:'native_center_signals',frequencies:['5m']};
   const session=sessionFixture(),ui=page(async url=>dispatch(latest,url),undefined,false,true,false,session);
   await settle();assert.equal(ui.get('point-status-filter').value,'all');
-  assert.equal(displayedIds(ui).length,2);assert.match(ui.get('stage-counts').textContent,/未确认预警 1 条/);
-  choose(ui,'point-status-filter','main_forming');
-  assert.deepEqual(displayedIds(ui),['native-preview']);assert.match(ui.get('active-filter-summary').textContent,/结构形成中/);
+  assert.equal(displayedIds(ui).length,2);assert.match(ui.get('stage-counts').textContent,/待确认 1 条/);
+  choose(ui,'point-status-filter','confirmed');
+  assert.deepEqual(displayedIds(ui),[latest.candidates[0].id]);assert.match(ui.get('active-filter-summary').textContent,/仅已确认/);
   const restored=page(async url=>dispatch(latest,url),undefined,false,true,false,session);await settle();
-  assert.equal(restored.get('point-status-filter').value,'main_forming');
-  assert.deepEqual(displayedIds(restored),['native-preview']);
+  assert.equal(restored.get('point-status-filter').value,'confirmed');
+  assert.deepEqual(displayedIds(restored),[latest.candidates[0].id]);
   restored.get('reset').click();assert.equal(restored.get('point-status-filter').value,'all');
   assert.equal(displayedIds(restored).length,2);
 });
@@ -2298,7 +2568,7 @@ test('stored views normalize only visible filters and distinguish an empty selec
   for(const invalid of [null,{},[],{version:9,filters:{}},{version:2,filters:[]},{version:2,filters:'all'}])
     assert.deepEqual(normalizeViewState(invalid),defaults);
   const view=normalizeViewState({version:2,watch_group:'  长期关注  ',filters:{query:'  SH.600000  ',sector:' tech ',market:'bad',
-    origin:'watchlist',review:'reviewed',center_order:'first',age:'3',gain:'1',sort:'distance',include_previous:false,
+    origin:'watchlist',review:'reviewed',center_order:'verified_first',age:'3',gain:'1',sort:'distance',include_previous:false,
     signal_period:'30m',signal_points:['3sell','1buy','1buy','bad'],signal_selection:{'5m':['3buy']},
     stage:'closed',risk:'blocked',point_status:'all',lower_status:'missing',higher:'missing',point:'1sell',frequency:'d'}});
   assert.equal(view.watch_group,'长期关注');assert.equal(view.filters.query,'SH.600000');assert.equal(view.filters.sector,'tech');
@@ -2314,9 +2584,9 @@ test('stored views normalize only visible filters and distinguish an empty selec
 test('view persistence is account scoped and background refresh does not rewrite it',async()=>{
   const session=sessionFixture(),data=crossPeriodCandidates(),alice='alice/甲',bob='bob';
   const first=page(async url=>dispatch(data,url),undefined,false,true,false,session,alice);await settle();
-  chooseSignal(first,'1m',['1buy']);choose(first,'market-filter','a');
+  chooseSignal(first,'30m',['3buy']);choose(first,'market-filter','a');
   first.get('include-previous').click();
-  assert.deepEqual(signalFields(readView(session,alice).filters),{signal_period:'1m',signal_points:['1buy']});
+  assert.deepEqual(signalFields(readView(session,alice).filters),{signal_period:'30m',signal_points:['3buy']});
   assert.equal(readView(session,alice).version,5);
   const saved=session.getItem(viewKey(alice)),writes=session.writes.filter(write=>write.key===viewKey(alice)).length;
   await first.timers[0]();await settle();first.get('refresh').click();await settle();
@@ -2326,12 +2596,12 @@ test('view persistence is account scoped and background refresh does not rewrite
   assert.deepEqual(selectedSignals(other),defaultSignals());assert.equal(other.get('market-filter').value,'all');
   assert.equal(session.getItem(viewKey(bob)),null);
   const restored=page(async url=>dispatch(data,url),undefined,false,true,false,session,alice);await settle();
-  assert.deepEqual(displayedIds(restored),['a1','b1']);assert.equal(restored.get('market-filter').value,'a');
+  assert.deepEqual(displayedIds(restored),['a30','b30']);assert.equal(restored.get('market-filter').value,'a');
   assert.equal(restored.get('include-previous').checked,false);assert.equal(restored.get('advanced-filter-summary').textContent,'更多条件 · 1');
 });
 
 for(const [label,legacy,expected,ids] of [
-  ['single',{'1m':['1buy']},{signal_period:'1m',signal_points:['1buy']},['a1','b1']],
+  ['single',{'1m':['1buy']},{signal_period:'5m',signal_points:['1buy']},[]],
   ['prefer five',{'1m':['1buy'],'5m':['3sell'],'30m':['3buy']},{signal_period:'5m',signal_points:['3sell']},['a5']],
   ['prefer thirty',{'1m':['1buy'],'30m':['3buy']},{signal_period:'30m',signal_points:['3buy']},['a30','b30']],
   ['empty',{}, {signal_period:'5m',signal_points:[]},[]],
@@ -2374,9 +2644,9 @@ test('switching an empty filter still saves its physical period and restores the
 test('anonymous pages neither restore nor persist browser storage',async()=>{
   const session=sessionFixture();saveView(session,{signal_points:[]},'','');session.reads.length=0;session.writes.length=0;
   const ui=page(async url=>dispatch(crossPeriodCandidates(),url),undefined,false,true,false,session,'');await settle();
-  setPeriod(ui,'1m');ui.get('reset').click();
+  setPeriod(ui,'30m');ui.get('reset').click();
   assert.deepEqual(session.reads,[]);assert.deepEqual(session.writes,[]);
-  assert.deepEqual(displayedIds(ui),['a1','b1']);
+  assert.deepEqual(displayedIds(ui),['a30','b30']);
 });
 
 for(const stored of ['{broken',JSON.stringify({version:9,filters:{signal_points:[]}}),JSON.stringify({version:2,filters:[]})])
@@ -2431,11 +2701,11 @@ for(const phone of [false,true])test('restored filters apply before selecting th
 test('reset clears visible and hidden refinements, closes advanced conditions, and survives reload',async()=>{
   const session=sessionFixture(),data=crossPeriodCandidates();
   const ui=page(async url=>dispatch(data,url),undefined,false,true,false,session);await settle();
-  for(const [id,value] of [['market-filter','us'],['origin-filter','all'],['review-filter','reviewed'],['center-order-filter','first'],
-    ['age-filter','3'],['gain-filter','3'],['sort-filter','distance'],['risk-filter','blocked'],['point-status-filter','all'],['lower-status-filter','missing'],['higher-context-filter','unverified']])choose(ui,id,value);
+  for(const [id,value] of [['market-filter','us'],['origin-filter','all'],['review-filter','reviewed'],['center-order-filter','verified_first'],
+    ['age-filter','3'],['gain-filter','3'],['sort-filter','distance'],['risk-filter','blocked'],['point-status-filter','all']])choose(ui,id,value);
   ui.get('signal-search').value='missing';ui.get('signal-search').listeners.input();ui.get('include-previous').click();
   preset(ui,'none');ui.get('advanced-filters').open=true;
-  assert.equal(ui.get('advanced-filter-summary').textContent,'更多条件 · 8','the visible linkage condition counts; hidden legacy predicates do not');
+  assert.equal(ui.get('advanced-filter-summary').textContent,'更多条件 · 6','只统计目前可选择的筛选条件');
   ui.get('reset').click();
   assert.equal(ui.get('advanced-filters').open,false);
   assert.equal(ui.get('reset').disabled,true);assert.equal(ui.get('advanced-filter-summary').textContent,'更多条件');
@@ -2574,7 +2844,7 @@ function sectorPageCase(){
     symbol_count:999,signal_count:999,member_count:10000,historical_rank:25-index,historical_regime:'up'}));
   data.sectors.push(...Array.from({length:6},(_,index)=>({id:'qmt-gics4:'+index,name:'细分 '+index,member_count:100})),
     {id:'legacy-sector',name:'旧目录',member_count:10},{id:'empty-sector',name:'空目录',member_count:10});
-  data.candidates=Array.from({length:25},(_,index)=>['5m','1m'].map(frequency=>({...base,
+  data.candidates=Array.from({length:25},(_,index)=>['5m','30m'].map(frequency=>({...base,
     id:frequency+'-'+index,name:'标的 '+index,code:'SH.'+(601000+index),frequency,sectors:[industryId(index)],
     result_source:data.source,evidence_available:true,selection_available_at:frequency==='5m'?1000+index:2000+25-index,
     point:{...base.point,point_id:frequency+'-'+index,status:'confirmed',available_at:100+index}}))).flat();
@@ -2634,7 +2904,7 @@ test('board search level and matches controls leave filters and candidate select
 
 test('candidate period point and advanced changes recompute sector ranks from page one',async()=>{
   const data=sectorPageCase(),ui=page(async url=>dispatch(data,url),undefined,false,true);await settle();
-  ui.get('sector-next').click();setPeriod(ui,'1m');assert.deepEqual(sectorIds(ui),[0,1,2,3,4,5].map(industryId));
+  ui.get('sector-next').click();setPeriod(ui,'30m');assert.deepEqual(sectorIds(ui),[0,1,2,3,4,5].map(industryId));
   assert.match(ui.get('sector-page').textContent,/1\s*\/\s*5/);
   ui.get('sector-next').click();preset(ui,'sell');assert.deepEqual(sectorIds(ui),[]);assert.equal(ui.get('sector-empty').hidden,false);
   preset(ui,'all');ui.get('sector-next').click();choose(ui,'market-filter','us');assert.deepEqual(sectorIds(ui),[]);
@@ -2751,4 +3021,26 @@ test('saving a review invalidates pending-review sector membership even when the
   await ui.get('review-form').listeners.submit({preventDefault(){}});await settle();
   assert.equal(writes.length,1);assert.equal(writes[0].candidate_id,'first');
   assert.deepEqual(sectorIds(ui),[industryId(1)]);assert.deepEqual(displayedIds(ui),['second']);
+});
+
+test('统计、筛选与导出按已确认点位计数，标的跨周期只计一只',async()=>{
+  const data=withCandidate(),base=data.candidates[0];
+  data.status.settings={...data.status.settings,frequencies:['5m','30m'],timeframe_policy:'independent_5m_30m_v1'};
+  const candidate=(id,frequency,kind,stage,extra={})=>({...base,id,frequency,stage,
+    point:{...base.point,point_id:id,point_type:kind,status:'confirmed'},...extra});
+  data.candidates=[candidate('five','5m','1buy','confirmed'),candidate('thirty','30m','2buy','confirmed'),
+    candidate('sell','30m','3sell','confirmed',{code:'SH.600001'}),
+    candidate('waiting','5m','3sell','approaching'),
+    candidate('previous','5m','3buy','confirmed',{refresh_state:'pending',result_source:'older'})];
+  const ui=page(async url=>dispatch(data,url));await settle();
+  assert.equal(ui.get('symbol-count').textContent,2);
+  assert.equal(ui.get('signal-count').textContent,3);
+  assert.match(ui.get('signal-breakdown').textContent,/买点 2 条 · 卖点 1 条 · 5m 1 条 · 30m 2 条/);
+  assert.match(ui.get('stage-counts').textContent,/已确认 3 条 · 待确认 1 条/);
+  chooseSignal(ui,'30m',['2buy','3sell']);choose(ui,'point-status-filter','confirmed');
+  assert.deepEqual(displayedIds(ui).sort(),['sell','thirty']);
+  await ui.get('export').listeners.click();
+  const exported=JSON.parse(await ui.exports[0].text());
+  assert.deepEqual(exported.candidates.map(row=>row.id).sort(),['sell','thirty']);
+  assert.equal(exported.previous_candidates.length,0);
 });

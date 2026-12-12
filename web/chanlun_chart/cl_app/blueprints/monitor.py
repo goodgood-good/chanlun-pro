@@ -1,4 +1,4 @@
-"""Authenticated controls for persistent screening and signal monitoring."""
+"""提供需登录的持续选股与信号监听控制接口。"""
 
 from flask import Blueprint, jsonify, render_template, request, abort, send_file, make_response
 from flask_login import login_required
@@ -14,8 +14,7 @@ monitor_bp = Blueprint("monitor", __name__)
 
 @monitor_bp.get("/public/alert-chart/<name>.png")
 def notification_chart(name):
-    # Image clients cannot log in; an unforgeable, expiring URL grants access
-    # to exactly one generated PNG, never an evidence file or directory.
+    # 图像客户端无法登录；一个不可伪造且过期的URL授予对恰好一个生成的PNG的访问权限，绝不会是证据文件或目录。
     charts = service.notifications.charts
     path = charts.store.resolve(name, request.args.get("expires"), request.args.get("signature")) if charts else None
     if path is None:

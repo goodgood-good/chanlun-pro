@@ -1,8 +1,6 @@
-"""Build a content identity for every source file that affects chart output.
+"""构建一个内容标识符，用于每个影响图表输出的源文件。
 
-The identity is part of chart-data and Chanlun-object cache keys.  A change to
-calculation, rendering, or market-data normalization therefore invalidates the
-affected cache automatically; there is no manual release number to maintain.
+身份是图表数据和缠论对象缓存键的一部分。因此，计算、渲染或市场数据归一化的更改会自动使相关缓存失效；无需手动维护版本号。
 """
 
 from __future__ import annotations
@@ -15,7 +13,7 @@ _FP: str | None = None
 
 
 def _fingerprint_files() -> list[pathlib.Path]:
-    """Return the complete deterministic source set for chart cache identity."""
+    """返回用于图表缓存身份的完整确定性源集。"""
 
     package = pathlib.Path(__file__).resolve().parents[1]
     files = sorted((package / "core").rglob("*.py"))
@@ -31,7 +29,7 @@ def _fingerprint_files() -> list[pathlib.Path]:
 
 
 def source_fingerprint() -> str:
-    """Return the process-cached content identity used by chart cache keys."""
+    """返回用于图表缓存键的进程缓存内容标识。"""
 
     global _FP
     if _FP is not None:

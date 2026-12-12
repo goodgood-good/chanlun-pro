@@ -1,4 +1,4 @@
-"""Stock-only QMT discovery; current membership never comes from quote ticks."""
+"""通过 QMT 证券目录确定股票范围，实时行情快照不能证明当前成分资格。"""
 from datetime import datetime
 import json
 import math
@@ -47,7 +47,7 @@ def _save(path, rows, checked):
                                          'updated_at': checked}, ensure_ascii=False, allow_nan=False), encoding='utf-8')
         os.replace(temporary, path)
     except OSError:
-        pass  # Metadata caching cannot invalidate a freshly read directory.
+        pass  # 元数据缓存无法无效化刚读取的目录。
     finally:
         try:
             temporary.unlink(missing_ok=True)
@@ -56,10 +56,9 @@ def _save(path, rows, checked):
 
 
 def read_stocks(native, *, root, now=None):
-    """Caller holds the native lock and explicit full-market authorization.
+    """调用者持有原生锁和明确的全市场授权。
 
-    The live sector supplies membership. Only names/types may reuse a same-day,
-    at-most-one-hour full catalog. New members always need fresh type/details.
+    现场服务部门提供会员资格。只有names/types能够重复使用同一天、最长一小时的完整目录。新会员始终需要新鲜的type/details.资源。
     """
     started = time.monotonic()
     now = time.time() if now is None else now
@@ -92,7 +91,7 @@ def read_stocks(native, *, root, now=None):
         stocks.append({'code': code, 'name': detail['InstrumentName'], 'type': 'stock_cn'})
     if not stocks or {row['code'][:2] for row in stocks} != {'SH', 'SZ', 'BJ'}:
         raise ValueError('QMT 股票分类结果未覆盖沪深京三个市场')
-    # Reusing metadata must never move its freshness clock forward.
+    # Reusing metadata 必须 never 将其 freshness clock 前进。
     _save(cache_path, stocks, checked if reused else now)
     return stocks, {'source': 'QMT_A_SHARE_SECTOR', 'listed_count': len(set(listed)),
                     'stock_count': len(stocks), 'metadata_reused': reused,

@@ -1,0 +1,12 @@
+/* TradingView 悬停时会移除数值的 title。用外层的绘图标题匹配，在数值内显示同色周期名。 */
+[data-name="legend-source-item"] [data-test-id-value-title="MA5"] > div::before   { content: "MA5\00a0"; }
+[data-name="legend-source-item"] [data-test-id-value-title="MA10"] > div::before  { content: "MA10\00a0"; }
+[data-name="legend-source-item"] [data-test-id-value-title="MA20"] > div::before  { content: "MA20\00a0"; }
+[data-name="legend-source-item"] [data-test-id-value-title="MA60"] > div::before  { content: "MA60\00a0"; }
+[data-name="legend-source-item"] [data-test-id-value-title="MA120"] > div::before { content: "MA120\00a0"; }
+[data-name="legend-source-item"] [data-test-id-value-title="MA250"] > div::before { content: "MA250\00a0"; }
+
+/* 窄图按整组“周期名 + 数值”换行，避免后面的均线被省略号截掉。 */
+[data-name="legend-source-item"] div:has(> [data-test-id-value-title="MA5"]):has(> [data-test-id-value-title="MA250"]) {
+    white-space: normal;
+}

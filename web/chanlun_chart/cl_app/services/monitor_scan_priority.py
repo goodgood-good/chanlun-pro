@@ -1,33 +1,30 @@
-"""Let an active full scan cover expired ordinary closed-market backlog."""
+"""全市场扫描进行时，由它覆盖已闭市且提醒窗口已过的普通积压任务。"""
 import math
-from chanlun.screening.timeframe_policy import POLICY
+from chanlun.screening import POLICY
 from .notification_freshness import NOTIFICATION_LIFETIME
-from .monitor_requests import sources
 
 PROTECTED = frozenset({'holding','watchlist','independent_member','automatic_membership_unproven',
-                      'active_risk_plan','protection_metadata_unverified','pending_minute_notification'})
+                      'active_risk_plan','protection_metadata_unverified','pending_notification'})
 
 
-def defer_to_screening(state, manual, symbol, cutoff, now, revision, scope, *, urgent=False):
+def defer_to_screening(state, manual, symbol, cutoff, now, revision, scope, *, urgent=False, targets=None):
     settings=manual.get('settings') or {}
     key=f"{symbol.get('market','a')}:{symbol['code']}"
+    targets = {'5m': cutoff} if targets is None else targets
     if (not revision or manual.get('status') not in {'starting','running'} or manual.get('source_current') is not True
             or manual.get('source_revision')!=revision
             or settings.get('scope') not in {'all_a','all_a_watchlist'}
             or settings.get('timeframe_policy')!=POLICY
             or settings.get('alert_mode')!='native_center_signals'
-            or not {'5m','30m'}.issubset(settings.get('frequencies',[]))
+            or not targets
+            or any(type(target) is not int or period not in settings['frequencies']
+                   or (manual.get('cutoffs') or {}).get(period) != target for period, target in targets.items())
             or symbol.get('market','a')!='a' or key not in scope.get('automatic',set())
             or scope.get('protected',{}).get(key) in PROTECTED
             or state.get('force') or urgent
             or type(cutoff) not in (int,float) or not math.isfinite(cutoff) or cutoff<0
             or not now-cutoff>NOTIFICATION_LIFETIME):
         return False
-    owners=sources(state.get('minute_force_pending',{}).get(key))
-    # Automatic screening handoff requests can wait for that scan. A manual
-    # request, or an older request whose owner is unknown, retains precedence.
-    if not isinstance(owners,dict) or any(not isinstance(owner,str) or not owner.startswith('screening:') for owner in owners):
-        return False
-    if key in state.get('force_pending_symbols',[]) and not owners:
+    if key in state.get('force_pending_symbols', []):
         return False
     return True

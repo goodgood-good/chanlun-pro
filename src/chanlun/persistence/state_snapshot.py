@@ -1,19 +1,43 @@
-"""Compact, checksummed large JSON state snapshots with legacy JSON support.
+"""压缩较大的 JSON 状态快照并校验摘要，同时兼容旧版普通 JSON。
 
-The caller still atomically commits two independent files. Encoding happens
-once per commit; no asynchronous buffer can expose an uncommitted event.
+调用者仍原子性提交两个独立文件。编码每次提交发生一次；没有异步缓冲区可以暴露未提交的事件。
 """
 import base64
 import hashlib
+import os
+from uuid import uuid4
 import json
+from pathlib import Path
+import time
 
 SCHEMA = 'chanlun-state-snapshot-v1'
 MAX_BYTES = 256 * 1024 * 1024
 
 
+def write_json(path: Path, value, *, durable=False) -> None:
+    """完整写入同目录的独立临时文件，再原子替换共享状态。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + "." + uuid4().hex + ".tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
+        for attempt in range(20):
+            try:
+                os.replace(temporary, path)
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(min(0.025 * 2 ** attempt, 0.4))
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def compact_state(value):
-    # Preserve JSON's existing types, integer range, Unicode and NaN rejection.
-    # One C encoder pass is faster than walking this large graph in Python.
+    # 用 JSON 编码一次保留原始类型和整数精度，并拒绝非有限数值。
     packed=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')
     if len(packed)<65536 or len(packed)>MAX_BYTES:
         return value
@@ -41,3 +65,14 @@ def expand_state(value):
         return result
     except (OSError,TypeError,ValueError,KeyError,UnicodeError) as exc:
         raise ValueError('Unreadable state snapshot') from exc
+
+
+def read_state_json(path):
+    """读取已发布的快照，遇到 Windows 原子替换造成的短暂占用时重试。"""
+    for attempt in range(15):
+        try:
+            return expand_state(json.loads(Path(path).read_text(encoding='utf-8')))
+        except PermissionError:
+            if attempt == 14:
+                raise
+            time.sleep(min(0.05 * 2 ** attempt, 0.5))

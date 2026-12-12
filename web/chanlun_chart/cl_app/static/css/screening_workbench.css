@@ -4,7 +4,7 @@
 .chart-filters{position:static;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin:16px 0}.chart-filters details>.toolbar{margin-top:12px}.chart-filter-body{min-width:0}.chart-filters>.toolbar:last-of-type{margin-bottom:6px}
 .quote-up{color:var(--cp-quote-up,#c62828)}.quote-down{color:var(--cp-quote-down,#087f5b)}.quote-neutral{color:var(--cp-quote-flat,var(--muted))}
 .signal-card .queue-stop{font-weight:600;color:var(--ink)}.exit-reference-note{order:4;font-size:12px;line-height:1.6;color:var(--muted);margin:8px 0}
-/* One selected period and one set of point types at every screen size. */
+/* 一个选定的时间段和每个屏幕尺寸下的一组点类型。 */
 .cp-content-page.cp-screening .chart-filters .chart-filter-body {
   min-width: 0;
   padding: 10px;
@@ -147,7 +147,7 @@
 .active-filter-summary{font-size:12px;line-height:1.5;overflow-wrap:anywhere;color:var(--muted);padding:0;margin:0 0 8px}.active-filter-summary:empty{display:none}#queue-reset-filters{min-height:44px;max-width:100%;margin:4px 0 8px;white-space:normal}.summary-scope{font-size:12px;margin:6px 0}
 .result-view-tabs{display:flex;gap:8px;margin-bottom:12px}.result-view-tabs button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:var(--accent)}.screen-window-settings,.screen-runtime-settings,.screen-rule-help{grid-column:1/-1}.screen-window-settings>.screen-controls{margin-top:12px}.screen-runtime-settings>label{display:flex;gap:8px;align-items:center;margin-top:12px}
 
-/* Sector navigation is independent of the candidate queue pagination. */
+/* Sector导航与候选队列分页独立。 */
 .cp-screening .sectors .sector-controls {
   display: flex;
   align-items: center;

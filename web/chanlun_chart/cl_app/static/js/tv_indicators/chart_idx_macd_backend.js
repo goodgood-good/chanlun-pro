@@ -255,9 +255,7 @@ var TvIdxMACDBackend = (function () {
 
                     if (!k.includes(targetCode)) continue;
 
-                    // C14: key = ticker + resolution 无分隔, 原 endsWith 会让 5m 图("...5")
-                    // 命中 15m 条目("...15".endsWith("5")=true). 改为提取 targetCode 之后的
-                    // resolution 段做全等比较(全等失败宁可 miss 也不错配错周期)。
+                    // 缓存键由标的和周期拼成，须完整比较周期，避免 5 分钟误用 15 分钟指标。
                     let intervalMatch = false;
                     const suffix = k.slice(k.indexOf(targetCode) + targetCode.length);
                     if (suffix === targetInterval) intervalMatch = true;
@@ -275,8 +273,7 @@ var TvIdxMACDBackend = (function () {
 
               if (barsResult && barsResult.times) {
                 // 判断是否有跨周期 MACD 数据
-                // History updates replace indicator arrays. Scan once per array,
-                // rather than once per historical bar while the study is rebuilt.
+                // 历史更新会替换指标数组。对每个数组进行一次扫描，而不是在研究重建时对每个历史K线进行一次扫描。
                 if (this._higherMacdValues !== barsResult.higher_macd_dif) {
                   this._higherMacdValues = barsResult.higher_macd_dif;
                   this._hasHigherMacd = Boolean(this._higherMacdValues?.some(
@@ -296,9 +293,7 @@ var TvIdxMACDBackend = (function () {
                     searchTime = Math.floor(searchTime / 1000);
                   }
 
-                  // Bars use opening chart coordinates; backend MACD arrays keep
-                  // the exact source labels. End-labeled feeds need the matching
-                  // close identity, otherwise the study reads the previous bar.
+                  // Bars 使用开盘图表坐标；后端 MACD 数组保留原始标签。末尾标注的 feeds 需要匹配的收盘标识，否则研究会读取前一根K线。
                   const minutes = /^([1-9][0-9]*)$/.exec(String(rawInterval));
                   if (barsResult.bar_time_label === 'end' && minutes
                       && String(rawInterval) !== '1440') {

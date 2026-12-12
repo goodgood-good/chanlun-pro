@@ -7,7 +7,7 @@
   const screen = viewport.screen || {};
   const smallScreen = Math.min(Number(screen.width || 1440), Number(screen.height || 900)) <= 760;
   const touch = !!viewport.matchMedia?.('(pointer: coarse)').matches;
-  // Keep the profile stable across orientation changes and embedded chart sizes.
+  // 保持在屏幕方向变化和嵌入图表尺寸变化时的稳定性。
   const phone = narrow || (touch && smallScreen);
   const scoped = new Set(['tv_chart', 'chart_menu_width', 'chart_menu_collapsed']);
   root.WorkspaceDevice = {

@@ -1,4 +1,4 @@
-"""Concise notification presentation; all prices come from supplied evidence."""
+"""展示精简的通知内容，全部价格均取自已提供的证据。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -9,7 +9,8 @@ import re
 from urllib.parse import urlsplit
 
 from chanlun import config
-from chanlun.screening.rules import CN
+from chanlun.screening.markets import CN
+from chanlun.screening.interval_evidence import NONHOLDING_BUY
 
 MARKETS = {"a": "A股", "us": "美股", "currency_spot": "现货", "fx": "外汇", "ny_futures": "期货"}
 POINTS = {"1buy": "一买", "2buy": "二买", "3buy": "三买", "1sell": "一卖", "2sell": "二卖", "3sell": "三卖"}
@@ -87,7 +88,7 @@ def public_base():
 
 
 def event_priority(events, holding_symbols=None):
-    """Holding risks precede holdings, which precede ordinary watchlist events."""
+    """持仓风险先于持仓，持仓先于普通监控列表事件。"""
     def priority(row):
         held = (f"{row.get('market', 'a')}:{row.get('code')}" in holding_symbols if holding_symbols is not None
                 else row.get('holding') is True or row.get('signal_type') in {'holding_risk', 'consolidation_divergence'})
@@ -96,7 +97,7 @@ def event_priority(events, holding_symbols=None):
 
 
 def queued_priority(payload, holding_symbols=None):
-    """SQLite sort helper; malformed old payloads must not block the queue."""
+    """SQLite 排序辅助；格式错误的旧数据载荷不得阻塞队列。"""
     try:
         events = json.loads(payload) if payload else []
     except (ValueError, TypeError, RecursionError):
@@ -180,6 +181,8 @@ def signal_status_lines(row):
     lower = row.get("lower_confirmation_state")
     if row.get('operating_role') == 'short_term':
         lines.append('1m 短差级别 · 独立于 5m 交易确认')
+    elif row.get('confirmation_mode') == NONHOLDING_BUY:
+        lines.append('非持仓买点 · 5m 主结构及选股条件已确认')
     elif row.get('operating_role') == 'trade':
         lines.append('5m 交易级别 · 需要对应区间内 1m 确认')
     background = row.get('background_30m') or (row.get('higher_context') or {}).get('background_30m') or {}
@@ -194,17 +197,20 @@ def signal_status_lines(row):
         lines.append(f"{row.get('lower_frequency') or '1m'} 区间内结构确认：" + ("已确认" if lower == "confirmed" else "等待确认"))
         if lower == 'confirmed' and row.get('lower_evidence_type') == 'internal_divergence':
             lines.append('1m 依据：对应区间内的内部力度比较已通过回放核验。')
+        elif lower == 'confirmed' and row.get('lower_evidence_type') == 'internal_stroke_divergence':
+            lines.append('1m 依据：对应区间内完成笔的力度比较已通过回放核验；不是独立的 1m 趋势一类点。')
     following = row.get("following_segment_state")
     if following in {"in_progress", "completed"}:
         direction = {"up": "向上", "down": "向下"}.get(row.get("following_segment_direction"), "")
         lines.append(f"后继{direction}线段：" + ("进行中（尚未完成）" if following == "in_progress" else "已完成"))
-    if row.get('point_type') == '3buy' and row.get('evidence_scope') == 'native_center_signal':
-        from .first_center_sequence import first_verified
+    if row.get('point_type') in ('3buy', '3sell') and row.get('evidence_scope') == 'native_center_signal':
+        from chanlun.screening.confirmation import first_verified
         sequence = row.get('center_sequence')
-        if (first_verified(sequence) and sequence.get('direction') == 'up'
+        direction = 'up' if row['point_type'] == '3buy' else 'down'
+        if (first_verified(sequence) and sequence.get('direction') == direction
                 and sequence.get('center_id') == row.get('center_id')
                 and sequence.get('known_at') == row.get('point_available_at', row.get('available_at'))):
-            lines.append('上涨操作段首中枢 · 前序证据已核验')
+            lines.append(('上涨' if direction == 'up' else '下跌') + '操作段首中枢 · 前序证据已核验')
     if row.get('strength_source') == 'macd_htf':
         target=row.get('strength_frequency')
         lines.append('指标口径：MACD HTF 原始值'+(f'（{target}）' if target else '')+'，不含绘图平滑插值')
@@ -265,8 +271,10 @@ def signal_body(row):
     if context.get('schema')=='native-period-link-v1':
         lines.append('周期联动：'+context.get('label','联动待核验'))
         peers=[item['frequency']+' '+item['label'] for item in context.get('periods',[]) if item.get('role')!='main']
-        if peers:lines.append('；'.join(peers))
-        if context.get('notes'):lines.append(context['notes'][0])
+        if peers:
+            lines.append('；'.join(peers))
+        if context.get('notes'):
+            lines.append(context['notes'][0])
     return lines
 
 
@@ -279,15 +287,14 @@ def signal_content(events, stamp, *, _compact_context=False):
     lines.append("消息生成：" + date(stamp))
     content="\n".join(lines)
     if not _compact_context and len(content.encode('utf-8'))>3800 and any(row.get('higher_context') for row in events):
-        # A peer period may finish after enqueue/coalescing. Keep every signal
-        # and its linkage verdict without overflowing the provider text limit.
+        # 对等期可能在enqueue/coalescing.之后结束。请保留所有信号及其相关判决结果，以避免超出提供者文本限制。
         compact=[{**row,'higher_context':{**(row.get('higher_context') or {}),'periods':[],'notes':[]}} for row in events]
         return signal_content(compact,stamp,_compact_context=True)
     return content
 
 
 def illustrated_signal(event, url, stamp):
-    """One frozen event and its matching inline PNG, with no navigation links."""
+    """一个冻结事件及其匹配的 inline PNG，无导航链接。"""
     escape = lambda value: re.sub(r"([\\`*_{}\[\]()#+.!|>])", r"\\\1", str(value))
     title = heading(event)
     body = '\n\n'.join(escape(line) for line in signal_body(event))

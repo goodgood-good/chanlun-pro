@@ -1,9 +1,7 @@
-"""Persist presentation preferences for the production chart.
+"""持久化保存正式图表的显示偏好。
 
-Structure recognition is fixed by ``strict_base_config`` and is deliberately
-absent from this module.  A saved chart preference can hide base geometry; it
-cannot select another K-line, fractal, stroke, segment, center, divergence or
-buy/sell-point algorithm.
+结构识别由``strict_base_config``固定，并有意不在此模块中体现。保存的图表偏好可以隐藏基础几何结构；
+但它不能选择另一根K线、分型、笔、线段、中枢、背驰或buy/sell-point算法。
 """
 
 from __future__ import annotations
@@ -88,7 +86,7 @@ def query_cl_chart_config(
     code: str | None,
     suffix: str = "",
 ) -> Dict[str, object]:
-    """Return presentation-only preferences for one chart."""
+    """返回仅用于展示的图表偏好设置。"""
 
     normalized_code = _normalize_code(market, code)
     local_key = f"{market}:{normalized_code}:{suffix}"
@@ -135,7 +133,7 @@ def set_cl_chart_config(
     config: Dict[str, object],
     suffix: str = "",
 ) -> bool:
-    """Persist presentation preferences and reject algorithm fields."""
+    """保留演示偏好设置，并保留算法字段。"""
 
     unknown = set(config) - set(CL_CHART_CONFIG_PERSIST_KEYS)
     if unknown:
@@ -164,7 +162,7 @@ def del_cl_chart_config(
     code: str | None,
     suffix: str = "",
 ) -> bool:
-    """Delete one presentation preference record."""
+    """删除一个展示偏好记录。"""
 
     normalized_code = _normalize_code(market, code)
     db.cache_del(f"cl_config_{market}_{normalized_code}{suffix}")

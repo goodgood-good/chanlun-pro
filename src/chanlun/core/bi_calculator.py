@@ -68,8 +68,8 @@ class BiCalculator:
     """包含处理后，按当前旧笔工作规则顺序裁决。
 
     端点满足旧笔间隔与对称的中心区间条件；顺序裁决器执行用户选定的路径乙。
-    本类负责包含后的物理分型、收盘证据和批量/增量状态同步。用户P→C选择与
-    原文全区间极值的解释差异保留在 docs/stroke_path_b_rules.md，不冒称已获证明。
+    本类负责包含处理后的分型、收盘证据和批量与增量状态同步。
+    P→C 是项目选定的端点取舍方式，与按全区间极值取点的解释仍有差异。
     """
 
     def __init__(self):
@@ -172,20 +172,16 @@ class BiCalculator:
 
     @staticmethod
     def _check_endpoint_geometry(fx1: FX, fx2: FX) -> bool:
-        """L062/L077 旧笔独立 K 线与两端价格条件，不含区间核验。"""
+        """按分型间隔和两端价格区间核验连笔条件。"""
         return old_pair_geometry_valid(fx1, fx2)
 
     def _check_stroke_validity(self, fx1: FX, fx2: FX) -> bool:
-        """用户工作规则的局部资格；不能单独决定取舍或完成。
-
-        间隔与中心区间来自L062/L077的形式化；不以已舍内部分型极值
-        否决用户选定的P→C。L066差异另作只读审计，不删除原始价格。
-        """
+        """检查两个分型能否作为候选笔的端点，端点取舍和锁定由顺序扫描决定。"""
         return (self._check_endpoint_geometry(fx1, fx2)
                 and 0 <= fx1.k.index < fx2.k.index < len(self.cl_klines))
 
     def audit_endpoint_ranges(self):
-        """报告与L066全区间极值解释的差异，不作为路径乙的硬否决。"""
+        """核对已选笔的端点是否为两端中心之间的区间极值。"""
         from chanlun.core.stroke_audit import audit_bi_ranges
         return audit_bi_ranges(self.bis, self.cl_klines)
 

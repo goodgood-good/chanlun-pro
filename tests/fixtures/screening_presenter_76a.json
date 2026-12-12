@@ -1,0 +1,1932 @@
+{
+  "provenance": {
+    "run_id": "76a10f58a0fa44179451ef79f64d46bd",
+    "source": "results.jsonl",
+    "source_sha256": "28e49ba409bde5578da783a1c052c9954646150923122831b3d8c8cb40dcf5c4",
+    "purpose": "Presentation-only subset of saved confirmed candidates; no recomputed trading evidence"
+  },
+  "rows": [
+    {
+      "id": "bef2339d14f28486be7e0cfffb1d170c6f3630a70b414eaf570aac79f79d9ab2",
+      "code": "BJ.920639",
+      "name": "晨光电缆",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "bef2339d14f28486be7e0cfffb1d170c6f3630a70b414eaf570aac79f79d9ab2",
+        "center_id": "5b30f2c0997ecc62435a12c238b6db53de5ba77896083c3cd96c54e1fdc02379",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1792985400,
+        "available_at": 1793676000,
+        "anchor_price": 5.87,
+        "invalidation_price": 5.88
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "0c295648ba65fda90c1afeb9184d5913064809772d1fbf7b40a8d8232c9b5d74"
+          ],
+          "start_after": 1792720800,
+          "end_at": 1792985400,
+          "pivot_after": 1792985100,
+          "pivot_through": 1792985400,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 587,
+          "leg_end_at": 1792985400
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1792985400,
+          "available_at": 1793151000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.0459352957727374
+        }
+      },
+      "selection_available_at": 1793676000,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 5.43,
+      "lower_later": false
+    },
+    {
+      "id": "45ccb05e43b1e89db630cf1753cd8c845f9b6614eca93755b13ffdaca32ee694",
+      "code": "SH.600103",
+      "name": "青山纸业",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "45ccb05e43b1e89db630cf1753cd8c845f9b6614eca93755b13ffdaca32ee694",
+        "center_id": "aa2a3e17588aca131f7a3a8612d521a779f5376b574faf4ae8d73873eb38404d",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 3.09,
+        "invalidation_price": 3.14
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "a8cfb2042e259d1f7648993dbe835fa86c7327e6d4d70f6c1f80039fbf81f473"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 309,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064780,
+          "available_at": 1793324820,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.08172059446675926
+        }
+      },
+      "selection_available_at": 1793324820,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 2.97,
+      "lower_later": true
+    },
+    {
+      "id": "8e51fb6f4efa6112c11f2ac84964272c6f5555f14fc7e710a716f3d40ca27a8f",
+      "code": "SH.600156",
+      "name": "华升股份",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "8e51fb6f4efa6112c11f2ac84964272c6f5555f14fc7e710a716f3d40ca27a8f",
+        "center_id": "1d7d1b18c7b0b72bfc7f14434e6a9a4954ab5bd8d8e05530a8a7ffeb22a3484d",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 6.69,
+        "invalidation_price": 6.82
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "7d9eaf706342cfe2425ae5e0bf399aa1fb5125cc0b29431f05039a17b81aa87b"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 669,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064780,
+          "available_at": 1793323800,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.16824249228691426
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 6.43,
+      "lower_later": false
+    },
+    {
+      "id": "09365cd9874483a9b6011136afc70aaa7c452c67611459fe14be498622b64020",
+      "code": "SH.600176",
+      "name": "中国巨石",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "09365cd9874483a9b6011136afc70aaa7c452c67611459fe14be498622b64020",
+        "center_id": "f61d723d6cafd055f6cb1739432a968c718d1c972645c4cb2d16a7b7d3507483",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793595900,
+        "available_at": 1793669700,
+        "anchor_price": 28.65,
+        "invalidation_price": 30.35
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "fadafc24d59d0c9903aee472fffab5a3bc0bc1a93045e4242e085dcbe5cd9a8e"
+          ],
+          "start_after": 1793325000,
+          "end_at": 1793595900,
+          "pivot_after": 1793595600,
+          "pivot_through": 1793595900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 2865,
+          "leg_end_at": 1793595900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793595660,
+          "available_at": 1793671080,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.46032713331423236
+        }
+      },
+      "selection_available_at": 1793671080,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 29.03,
+      "lower_later": true
+    },
+    {
+      "id": "44459464d217482db888a8fe620baea4c27f00593caefbf3d18fb20afbcc186f",
+      "code": "SH.600283",
+      "name": "钱江水利",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "44459464d217482db888a8fe620baea4c27f00593caefbf3d18fb20afbcc186f",
+        "center_id": "5ef754c0fcc99bc2479f61f2198a9efe803f0c6271cc63ed1e9975dd65ef6de2",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793065200,
+        "available_at": 1793324100,
+        "anchor_price": 7.84,
+        "invalidation_price": 7.94
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "8531fba4e9396163b8c17a1c8685ccf1919ee1a7e8f541e8aa536e4980f57836"
+          ],
+          "start_after": 1792722300,
+          "end_at": 1793065200,
+          "pivot_after": 1793064900,
+          "pivot_through": 1793065200,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 784,
+          "leg_end_at": 1793065200
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793065080,
+          "available_at": 1793583000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.13064763091045234
+        }
+      },
+      "selection_available_at": 1793583000,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 7.53,
+      "lower_later": true
+    },
+    {
+      "id": "8a84a25e00d1d9fff9025e14281dc73fda1a8c702dc3edc80f1d69ef1fa01c0c",
+      "code": "SH.600397",
+      "name": "江钨装备",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "8a84a25e00d1d9fff9025e14281dc73fda1a8c702dc3edc80f1d69ef1fa01c0c",
+        "center_id": "8f727acb216e2223c1cc9729bef40b199f53514c03883ef7b6d68425fa1f567b",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 13.8,
+        "invalidation_price": 13.97
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "e8c50b5c02ae1cf3dee21a7d05b029d9132066de08f4dc948b04803af513004c"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 1380,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793151000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.004710987257798195
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 13.2,
+      "lower_later": false
+    },
+    {
+      "id": "9e0324d6c33506a41cb7ca14c13eb38e76f67c39663e4a3403ade22a5dd5d1da",
+      "code": "SH.600546",
+      "name": "山煤国际",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "9e0324d6c33506a41cb7ca14c13eb38e76f67c39663e4a3403ade22a5dd5d1da",
+        "center_id": "b026feea30d5e2d0baf414bd63ee55b53586898273c80d2dcc14a929e664715b",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793239500,
+        "available_at": 1793583300,
+        "anchor_price": 12.33,
+        "invalidation_price": 13.04
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "4ecb446a682fe4262fcb4635c08ffb1fae94c6560191ad8e1ecc45c9c3f87bf9"
+          ],
+          "start_after": 1792720500,
+          "end_at": 1793239500,
+          "pivot_after": 1793239200,
+          "pivot_through": 1793239500,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 1233,
+          "leg_end_at": 1793239500
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793239380,
+          "available_at": 1793583000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.45045977168101775
+        }
+      },
+      "selection_available_at": 1793583300,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 11.18,
+      "lower_later": false
+    },
+    {
+      "id": "554ace801438f3a6952bbb095c83d8e9780723d4aeeb1742eb3773b207c41352",
+      "code": "SH.600664",
+      "name": "哈药股份",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "554ace801438f3a6952bbb095c83d8e9780723d4aeeb1742eb3773b207c41352",
+        "center_id": "a575ac1f3da86efa3b1f5398c4cc8cfb584c88612bb7736c51eaa501c3c43802",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 5.65,
+        "invalidation_price": 5.99
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "f42e56e73b241e0b9fa8336dddc067e52e434958961567fa96d2fc904863e901"
+          ],
+          "start_after": 1792720500,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 565,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793323800,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.29917932224196714
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 5.8,
+      "lower_later": false
+    },
+    {
+      "id": "d1b877129598ae84bb259e6d7db9c33d497b2812a0d9402353339ef839c5759a",
+      "code": "SH.600683",
+      "name": "京投发展",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "d1b877129598ae84bb259e6d7db9c33d497b2812a0d9402353339ef839c5759a",
+        "center_id": "7ab458d3d7929c79aff06ce0559aeda562c93677b59f76de47d349b2c1270600",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 7.83,
+        "invalidation_price": 8.07
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "2ee4de1fda09da53b7ebb68ac552d8115bc2196f62783b43385eb656cf63a239"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 783,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064720,
+          "available_at": 1793324700,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.13586470946643708
+        }
+      },
+      "selection_available_at": 1793324700,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 7.87,
+      "lower_later": true
+    },
+    {
+      "id": "b6f98db4917517a9c675ad467eb8fac066dbc197481acbc1029399d0866a180b",
+      "code": "SH.603395",
+      "name": "红四方",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "b6f98db4917517a9c675ad467eb8fac066dbc197481acbc1029399d0866a180b",
+        "center_id": "b15533edeffa24f63710993563627f60d075799dc3eab8e6290c062d894add39",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 22.29,
+        "invalidation_price": 23.19
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "4c7bb827db79041146b0a38db00932ecf2c056726f8b678af2a8fba9c225061f"
+          ],
+          "start_after": 1792722300,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 2229,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793152200,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.2040246713720724
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 21.37,
+      "lower_later": false
+    },
+    {
+      "id": "b7b5568be04da6631c34ad8e31ac8269a5e21010ec62f43720f39f8332112cfe",
+      "code": "SH.603421",
+      "name": "鼎信通讯",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "b7b5568be04da6631c34ad8e31ac8269a5e21010ec62f43720f39f8332112cfe",
+        "center_id": "e85d71a02990236e38913af6e47cd37364029e634956c29453d86f410a67aa40",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793670300,
+        "anchor_price": 5.73,
+        "invalidation_price": 5.84
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "5b11ea73edede58a063eb21d18ffadfdbd9c1d6109d71547127691ec285bb0c8"
+          ],
+          "start_after": 1792722300,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 573,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064720,
+          "available_at": 1793151000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.04626998846858194
+        }
+      },
+      "selection_available_at": 1793670300,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 5.49,
+      "lower_later": false
+    },
+    {
+      "id": "73b422f400bef3ce637424038ac5b4867b0675157f745278ffcc7bbf6bd2e91c",
+      "code": "SH.603608",
+      "name": "天创股份",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "73b422f400bef3ce637424038ac5b4867b0675157f745278ffcc7bbf6bd2e91c",
+        "center_id": "760ee2204f370be61d8187d826075ed0479053d495de9f0c2e54890302a24b8e",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793772300,
+        "available_at": 1793842500,
+        "anchor_price": 17.0,
+        "invalidation_price": 17.94
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "29c0890a07886d11ea32dcb4a55491bec7f6283967de83dad3e73b53946058b6"
+          ],
+          "start_after": 1793669400,
+          "end_at": 1793772300,
+          "pivot_after": 1793772000,
+          "pivot_through": 1793772300,
+          "start_inclusive": true,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 1700,
+          "leg_end_at": 1793772300
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793772180,
+          "available_at": 1793842200,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.9645402332183957
+        }
+      },
+      "selection_available_at": 1793842500,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 17.24,
+      "lower_later": false
+    },
+    {
+      "id": "401494e117b862741ca2f6d2e31209c211cb9c403cbd915893dbfc410d46eae0",
+      "code": "SH.603693",
+      "name": "江苏新能",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "401494e117b862741ca2f6d2e31209c211cb9c403cbd915893dbfc410d46eae0",
+        "center_id": "d13ede913d64a7d99f59224238400e47ff334c8bdcd5ea1ba5b70b4b6d2c9f50",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793847900,
+        "anchor_price": 11.99,
+        "invalidation_price": 12.08
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "39a8188f0f7fd0ccd38856eb91da2f2a9899e0c5b4982479620d3bfebf01db98"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 1199,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064720,
+          "available_at": 1793342820,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.28940890706119793
+        }
+      },
+      "selection_available_at": 1793847900,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 11.65,
+      "lower_later": false
+    },
+    {
+      "id": "ffb002d00f06e659dfee72937f0dd2f0647c95621b5a36708bcf17189a2cac17",
+      "code": "SH.605162",
+      "name": "新中港",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "ffb002d00f06e659dfee72937f0dd2f0647c95621b5a36708bcf17189a2cac17",
+        "center_id": "a0614bd564eb977873a27ffcae04df165876eed9cabfc3e8f03fc452982c771e",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1792549200,
+        "available_at": 1793324100,
+        "anchor_price": 9.03,
+        "invalidation_price": 10.1
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "62b5e3200beb2deba8792fdabf42a99c8d825b6dea48e1d7b12248953662a2cf"
+          ],
+          "start_after": 1792374900,
+          "end_at": 1792549200,
+          "pivot_after": 1792548900,
+          "pivot_through": 1792549200,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 903,
+          "leg_end_at": 1792549200
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1792549140,
+          "available_at": 1792638240,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.5142821922878494
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 8.23,
+      "lower_later": false
+    },
+    {
+      "id": "4b3dbd113fc682d279b404111d9931e7eaf0cb359e2e2fb62ec38c9fd8a0d1e3",
+      "code": "SH.688281",
+      "name": "华秦科技",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "4b3dbd113fc682d279b404111d9931e7eaf0cb359e2e2fb62ec38c9fd8a0d1e3",
+        "center_id": "ba1204e2e349b36498fc7bdf8bcdfa5acb3222f3ea6df836ddffc1e60075a08c",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793255100,
+        "available_at": 1793675100,
+        "anchor_price": 44.21,
+        "invalidation_price": 47.67
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "a3efb3663d20207c863ef3f3d1404ff4838df5bdaae6ecdab37429dc88be8447"
+          ],
+          "start_after": 1792725900,
+          "end_at": 1793255100,
+          "pivot_after": 1793254800,
+          "pivot_through": 1793255100,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 4421,
+          "leg_end_at": 1793255100
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793255100,
+          "available_at": 1793669400,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.3472749070192664
+        }
+      },
+      "selection_available_at": 1793675100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 44.06,
+      "lower_later": false
+    },
+    {
+      "id": "cd53981a1c86d75df39586321d40bf9b23a340e00f61e30b4cc9ff2931ffae31",
+      "code": "SH.688501",
+      "name": "青达环保",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "cd53981a1c86d75df39586321d40bf9b23a340e00f61e30b4cc9ff2931ffae31",
+        "center_id": "032d8769e3eca2311b3af19ef82ba1ce99d355123fdf7a700ab4ac116f5ae70a",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793237700,
+        "available_at": 1793324100,
+        "anchor_price": 13.34,
+        "invalidation_price": 13.8
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "83f5defa3bbb4e7d6f6eb05431aee8de89b102d96f5b1e2fd9530b78fbfe6d00"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793237700,
+          "pivot_after": 1793237400,
+          "pivot_through": 1793237700,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 1334,
+          "leg_end_at": 1793237700
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793237640,
+          "available_at": 1793670300,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.012398173267253438
+        }
+      },
+      "selection_available_at": 1793670300,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 12.74,
+      "lower_later": true
+    },
+    {
+      "id": "67eba2d72ed4c58d0866d48de9263d7b3834751c3ba9f6171bc375bcf75e6dd6",
+      "code": "SH.688646",
+      "name": "逸飞激光",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "67eba2d72ed4c58d0866d48de9263d7b3834751c3ba9f6171bc375bcf75e6dd6",
+        "center_id": "05e3d828882814976a29dba0874b4490a2058aa14b1c6795c5b775fd5152167a",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793590200,
+        "available_at": 1793669700,
+        "anchor_price": 58.33,
+        "invalidation_price": 66.01
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "898f53346650460061f3b509f45df75b4859986f4930c3131b170265354d0316"
+          ],
+          "start_after": 1793323800,
+          "end_at": 1793590200,
+          "pivot_after": 1793589900,
+          "pivot_through": 1793590200,
+          "start_inclusive": true,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 5833,
+          "leg_end_at": 1793590200
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793590200,
+          "available_at": 1793670480,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.590786647737325
+        }
+      },
+      "selection_available_at": 1793670480,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 56.31,
+      "lower_later": true
+    },
+    {
+      "id": "61a900240cc43301cc89c6789193064b562ae975b04f0fad8255e7fb77faeb1d",
+      "code": "SH.688765",
+      "name": "禾元生物-U",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "61a900240cc43301cc89c6789193064b562ae975b04f0fad8255e7fb77faeb1d",
+        "center_id": "fb683ed3534d196f813792f807e76a242341651e06358c71e0f5eb453ffdab72",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793336700,
+        "available_at": 1793669700,
+        "anchor_price": 32.23,
+        "invalidation_price": 34.97
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "a676505f6a590baedf6acff7e4e4c11f888c449ceea990f96505d3c72c267d23"
+          ],
+          "start_after": 1793151300,
+          "end_at": 1793336700,
+          "pivot_after": 1793336400,
+          "pivot_through": 1793336700,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 3223,
+          "leg_end_at": 1793336700
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793336580,
+          "available_at": 1793583000,
+          "direction": "up",
+          "comparison_form": "entry_departure",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.962253181743461
+        }
+      },
+      "selection_available_at": 1793669700,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 32.2,
+      "lower_later": false
+    },
+    {
+      "id": "567258c3ab9720f5cbefdbba27c6db5c81e3199cfe877b6fd4a4872d53a6f211",
+      "code": "SZ.000529",
+      "name": "广弘控股",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "567258c3ab9720f5cbefdbba27c6db5c81e3199cfe877b6fd4a4872d53a6f211",
+        "center_id": "c350b92e38372a0500844777420ab11a027702f8052306d161ef663be8c808d4",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793687400,
+        "anchor_price": 4.87,
+        "invalidation_price": 4.9
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "488c4876eb04af1a18a0def4f4b6af6b1659d5e3d970a99b4342849be34561bb"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 487,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064720,
+          "available_at": 1793151960,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.08296368083621025
+        }
+      },
+      "selection_available_at": 1793687400,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 4.68,
+      "lower_later": false
+    },
+    {
+      "id": "026e4f5d4fa8bb91e3a3deb18906e165afb1316980207517ceba159a8be288d5",
+      "code": "SZ.000630",
+      "name": "铜陵有色",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "026e4f5d4fa8bb91e3a3deb18906e165afb1316980207517ceba159a8be288d5",
+        "center_id": "2d6737950ab6f8f8078e13c22605bc36c7aab78a37ebec7f4729710132655820",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793151300,
+        "available_at": 1793324100,
+        "anchor_price": 5.13,
+        "invalidation_price": 5.96
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "499e91bcbe96bca6e92f10cd26c821004c9c22716c069df449b2e08b9ff88247"
+          ],
+          "start_after": 1792721100,
+          "end_at": 1793151300,
+          "pivot_after": 1793151000,
+          "pivot_through": 1793151300,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 513,
+          "leg_end_at": 1793151300
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793151120,
+          "available_at": 1793324580,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.41417232887254446
+        }
+      },
+      "selection_available_at": 1793324580,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 5.04,
+      "lower_later": true
+    },
+    {
+      "id": "3a6ac9a7d9e3fac89eb988d3578f076a92bfefa95d2b69e2ef9913e08cd578c8",
+      "code": "SZ.002170",
+      "name": "芭田股份",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "3a6ac9a7d9e3fac89eb988d3578f076a92bfefa95d2b69e2ef9913e08cd578c8",
+        "center_id": "65ae55cf2686412402c4a9c6e787c398a6579d506e53a9b82bb9d2a1027e6a56",
+        "point_type": "1buy",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793324100,
+        "available_at": 1793583300,
+        "anchor_price": 9.23,
+        "invalidation_price": 9.23
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "terminal_divergence",
+          "unit_ids": [
+            "9fd1bfe0359ee9fc4f6967e49a3a250d5f06c0751fb3a9dc7d308315abe9bc7b",
+            "b0d8cdbe3132599834f46038e0add2b1539a5f1f6b039469e0c0dc252bf6ab14",
+            "c053bd6e37b576cacc6060d739f3fbf65bdfd2008ceb38bf402637bfe1abce34"
+          ],
+          "start_after": 1792377600,
+          "end_at": 1793324100,
+          "pivot_after": 1793323800,
+          "pivot_through": 1793324100,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 923,
+          "leg_end_at": 1793324100
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793323860,
+          "available_at": 1793583000,
+          "direction": "down",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.027863756920691107
+        }
+      },
+      "selection_available_at": 1793583300,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 9.82,
+      "lower_later": false
+    },
+    {
+      "id": "db610af98816f28567c1ee2ff09f295364d915b88241ec0c17c9a884694b5cac",
+      "code": "SZ.002730",
+      "name": "电光科技",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "db610af98816f28567c1ee2ff09f295364d915b88241ec0c17c9a884694b5cac",
+        "center_id": "b74e89221f11fc42675fa439523a2a5dd1801c06757ad49531efd3e513cb6d06",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 16.82,
+        "invalidation_price": 17.05
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "6c08ea1686fede5082aaca5eda6d89b34bc86c6451adc5d32f77b1e21624796c"
+          ],
+          "start_after": 1792722300,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 1682,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793151000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.02124433214462478
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 15.99,
+      "lower_later": false
+    },
+    {
+      "id": "dbe27ee3c95d20ab03aa249592f042eab40a5abfed2c9dec5ded4b7ee103e575",
+      "code": "SZ.002787",
+      "name": "华源控股",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "dbe27ee3c95d20ab03aa249592f042eab40a5abfed2c9dec5ded4b7ee103e575",
+        "center_id": "00a95f263e998badacd6218aa62cc5ef37164da16a5015579179316e784334e6",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 19.73,
+        "invalidation_price": 20.78
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "758796195258556e783a6c9474099cc5ba9dbf3e067c35c5facbbc2277ac48b0"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 1973,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793151000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.011151495250708977
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 18.01,
+      "lower_later": false
+    },
+    {
+      "id": "cb89d6b54706db6d14747837342fb0afc8bf6e0d78f023143d4170c14ee6c031",
+      "code": "SZ.003040",
+      "name": "楚天龙",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "cb89d6b54706db6d14747837342fb0afc8bf6e0d78f023143d4170c14ee6c031",
+        "center_id": "e5c5e13655d14e012532d0d9400a271eac206c695d41c2523f19286b7944ccaf",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 14.0,
+        "invalidation_price": 14.01
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "a4b38eb30a8f7adb2355534c13b845101e216dfc317807f0ca9e4d2d6858918e"
+          ],
+          "start_after": 1792725600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 1400,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793323800,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.1001126615552533
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 12.97,
+      "lower_later": false
+    },
+    {
+      "id": "50efc1f51c4f4c829f3c04cf3d4347eac57895fd2ec46f1b2750786865a80e26",
+      "code": "SZ.300057",
+      "name": "万顺新材",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "50efc1f51c4f4c829f3c04cf3d4347eac57895fd2ec46f1b2750786865a80e26",
+        "center_id": "055d23cdbfcee15d454e34d02e1569e1f7413ff2f82fd564c570042ce068f497",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 5.39,
+        "invalidation_price": 5.74
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "d3d63a84cc0b887d2af7d0e09df10a7eb83bef4d3a8286321d23838f402520db"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 539,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064720,
+          "available_at": 1793323800,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.14390252417629557
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 5.44,
+      "lower_later": false
+    },
+    {
+      "id": "841e201a876463291e043c1c8936bac1a928d6995f1cbb3ec1eb54b990213452",
+      "code": "SZ.300318",
+      "name": "博晖创新",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "841e201a876463291e043c1c8936bac1a928d6995f1cbb3ec1eb54b990213452",
+        "center_id": "7760e7199c6cff8f3ee787b7dcab67f0f3d4541ee28d6367b6ada916b63f0188",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1792546500,
+        "available_at": 1793324100,
+        "anchor_price": 4.88,
+        "invalidation_price": 5.02
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "0bf3977efc487400abbf109c24a460a5b973214a2cc38ddc8dbb3ca5f9f38a28"
+          ],
+          "start_after": 1792387500,
+          "end_at": 1792546500,
+          "pivot_after": 1792546200,
+          "pivot_through": 1792546500,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 488,
+          "leg_end_at": 1792546500
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1792546380,
+          "available_at": 1793151000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.09896537233869204
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 4.62,
+      "lower_later": false
+    },
+    {
+      "id": "20fc44f7a480d3654b286bc12b675327fb0be57f172ac122f33572ae5674ce7f",
+      "code": "SZ.300414",
+      "name": "中光防雷",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "20fc44f7a480d3654b286bc12b675327fb0be57f172ac122f33572ae5674ce7f",
+        "center_id": "6618d56847e60983801378e71caf5c217299b6464dcc31675f20aa471462e858",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793242800,
+        "available_at": 1793684400,
+        "anchor_price": 10.12,
+        "invalidation_price": 10.38
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "3e67bfb6f7a72a10a691e98b0253cb3588f9654bd241c480fa57f2fe029dc260"
+          ],
+          "start_after": 1792722300,
+          "end_at": 1793242800,
+          "pivot_after": 1793242500,
+          "pivot_through": 1793242800,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 1012,
+          "leg_end_at": 1793242800
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793242800,
+          "available_at": 1793323800,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.18943353211015315
+        }
+      },
+      "selection_available_at": 1793684400,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 9.93,
+      "lower_later": false
+    },
+    {
+      "id": "ee53c3b56107c2bdf1253352f1d300b2f17903f574259a1f8145dc23efc55355",
+      "code": "SZ.300491",
+      "name": "通合科技",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "ee53c3b56107c2bdf1253352f1d300b2f17903f574259a1f8145dc23efc55355",
+        "center_id": "51a1f841fb4578d7bfcc799743b5393a02a2581344e60d00200d1abaa169b421",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 24.22,
+        "invalidation_price": 27.13
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "898c9d7119111d024408ffc262ff8608f17052610a0b949bb32ffd369b384e1e"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 2422,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793323800,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.27268526689842415
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 22.16,
+      "lower_later": false
+    },
+    {
+      "id": "cd9cc56509dcf2aa2163a750fa8af1dcbd6f76cc0f157a8a458cd1b5bda9a3f0",
+      "code": "SZ.301086",
+      "name": "鸿富瀚",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "cd9cc56509dcf2aa2163a750fa8af1dcbd6f76cc0f157a8a458cd1b5bda9a3f0",
+        "center_id": "a47441f0f1b08c0663966eb463853fc96967845ce750c178d2b185d7bfa119da",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793599500,
+        "available_at": 1793669700,
+        "anchor_price": 126.56,
+        "invalidation_price": 129.0
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "native_point",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "ccaae5087f9fc4e53c3ef57817676bd50e0a3904c9c51fffcdd0cef079237401"
+          ],
+          "start_after": 1793584800,
+          "end_at": 1793599500,
+          "pivot_after": 1793599200,
+          "pivot_through": 1793599500,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 12656,
+          "leg_end_at": 1793599500
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": {
+          "point_id": "b298c203e9869fb050ceb8fc46f2790bec72308b99a179528414424ce7239ee7",
+          "point_type": "3sell",
+          "status": "confirmed",
+          "anchor_at": 1793599440,
+          "available_at": 1793670480
+        },
+        "divergence": null
+      },
+      "selection_available_at": 1793670480,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 118.23,
+      "lower_later": true
+    },
+    {
+      "id": "5288ae50f98a4aa9bc580728d6cfb10070be7f3d891c07fdfe8adb2ae1703858",
+      "code": "SZ.301120",
+      "name": "新特电气",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "5288ae50f98a4aa9bc580728d6cfb10070be7f3d891c07fdfe8adb2ae1703858",
+        "center_id": "78994d24eb47946af110991d810d084ded68c8b962e4e529dd4a10186031ec2e",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1793064900,
+        "available_at": 1793324100,
+        "anchor_price": 12.95,
+        "invalidation_price": 13.54
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "290bf8dcc03472deb0df89fa728b0a3e0330e3456da7cbe4ebb9f3142da2e589"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1793064900,
+          "pivot_after": 1793064600,
+          "pivot_through": 1793064900,
+          "start_inclusive": false,
+          "pivot_start_inclusive": true,
+          "anchor_tick": 1295,
+          "leg_end_at": 1793064900
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1793064660,
+          "available_at": 1793151000,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.1555408655720194
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 12.14,
+      "lower_later": false
+    },
+    {
+      "id": "65fdae6a65e5cd7eac26d7152e789d7ae29ae628a039a761d8c1d0e315a9bfbf",
+      "code": "SZ.301206",
+      "name": "三元生物",
+      "market": "a",
+      "frequency": "5m",
+      "origin": "screening",
+      "stage": "confirmed",
+      "operating_role": "trade",
+      "timeframe_policy": "30m_background_5m_trade_1m_short_v2",
+      "point": {
+        "point_id": "65fdae6a65e5cd7eac26d7152e789d7ae29ae628a039a761d8c1d0e315a9bfbf",
+        "center_id": "d21eee449ea51dd479f50f6483811106647a92c84156c20ce428b69305ee427d",
+        "point_type": "3sell",
+        "status": "confirmed",
+        "evidence_scope": "native_center_signal",
+        "anchor_at": 1792991700,
+        "available_at": 1793324100,
+        "anchor_price": 23.81,
+        "invalidation_price": 24.53
+      },
+      "nested_confirmation": {
+        "frequency": "1m",
+        "state": "confirmed",
+        "check_state": "confirmed",
+        "evidence_type": "internal_divergence",
+        "interval": {
+          "kind": "first_return_outside_center",
+          "unit_ids": [
+            "5382bf7e86211798a3a2d4e771e1c393a9bb753bae39fef687c4a7602a814e8c"
+          ],
+          "start_after": 1792722600,
+          "end_at": 1792991700,
+          "pivot_after": 1792991400,
+          "pivot_through": 1792991700,
+          "start_inclusive": false,
+          "pivot_start_inclusive": false,
+          "anchor_tick": 2381,
+          "leg_end_at": 1792991700
+        },
+        "audit": {
+          "cold_rebuild": true,
+          "confirmation_replay": true,
+          "confirmation_boundary": true
+        },
+        "point": null,
+        "divergence": {
+          "status": "confirmed",
+          "anchor_at": 1792991700,
+          "available_at": 1793238840,
+          "direction": "up",
+          "comparison_form": "center_oscillation",
+          "strength_frequency": "5m",
+          "macd_area_ratio": 0.034258384557431534
+        }
+      },
+      "selection_available_at": 1793324100,
+      "source_closed_at": 1793862000,
+      "evidence_available": true,
+      "latest_price": 22.63,
+      "lower_later": false
+    }
+  ]
+}

@@ -1,6 +1,6 @@
-"""Describe daily screening using the same verified A-share calendar as scheduling."""
+"""每日选股说明与调度使用同一份已核验的 A 股交易日历。"""
 
-from chanlun.screening.rules import CN
+from chanlun.screening.markets import CN
 from chanlun.exchange.trading_session import official_trading_session_evidence
 
 

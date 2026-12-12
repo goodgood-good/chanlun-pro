@@ -1,9 +1,8 @@
-"""Notification-only local QMT history; never downloads or replaces evidence.
+"""通知图仅读取本地 QMT 历史，保留原有证据，无需启动下载。
 
-30m reads the entire local store (count=-1, from the Unix epoch). This proves
-local availability only, not the extent of the exchange's remote history.
-Finite targets read a bounded calendar window if frozen data is insufficient.
-The caller still validates sessions and builds independent display indicators.
+30m 读取整个本地存储（计数=-1，从Unix纪元开始）。这证明了本地可用性，但不能证明交易所远程历史的完整程度。
+有限目标在冻结数据不足时读取一个有上限的日历窗口。
+调用方仍需验证会话并构建独立的显示指标。
 """
 from pathlib import Path
 import hashlib
@@ -32,7 +31,7 @@ def _reader_revision():
 def prepare_qmt_notification_history(event, frequency, primary_attrs, *, anchor_frame,
                                      aligned_cutoff, previous=None, max_pages=4,
                                      timeout_seconds=20., fetch=True, monotonic=time.monotonic):
-    from chanlun.screening.rules import CN
+    from chanlun.screening.markets import CN
 
     if frequency not in TARGET_DAYS or timeout_seconds <= 0:
         raise ValueError('invalid QMT notification history request')
@@ -95,13 +94,12 @@ def prepare_qmt_notification_history(event, frequency, primary_attrs, *, anchor_
     try:
         from chanlun.exchange.exchange_qmt import ExchangeQMT
         from chanlun.screening.runner import _resolve_suspensions
-        from chanlun.screening.rules import trading_context
+        from chanlun.screening.markets import trading_context
 
         query_start = ('19700101' if target is None else
                        (target.tz_convert(CN)-pd.Timedelta(days=14)).strftime('%Y%m%d'))
         observed = cutoff.tz_convert(CN).to_pydatetime()
-        # Use the single-attempt adapter: notifications own retry/deadline
-        # policy. No request count truncation, server read or history download.
+        # 使用单次尝试适配器：通知自身拥有重试/截止政策。不进行请求次数截断，不读取服务器或下载历史数据。
         fresh = ExchangeQMT()._klines_once(event['code'], frequency, start_date=query_start,
             end_date=observed.strftime('%Y-%m-%d %H:%M:%S'),
             args={'exact_end': True, 'skip_download': True, 'local_only': True,
@@ -124,8 +122,7 @@ def prepare_qmt_notification_history(event, frequency, primary_attrs, *, anchor_
         elif frame.date.min() <= target:
             reason = 'target_reached'
         else:
-            # A bounded empty prefix does not prove local origin: an older
-            # cached episode may precede a long suspension. State the limit.
+            # 一个有限大小的空前缀并不能证明其具有局部起源：一个较旧的缓存片段可能会出现在长时间的暂停之后。请说明这一限制。
             reason, error = 'unsupported_source', 'local_window_short'
     except HistoryContractError as exc:
         reason, compatible, error = 'contract_error', False, exc.code

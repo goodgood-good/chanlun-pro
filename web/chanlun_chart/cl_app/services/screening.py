@@ -1,11 +1,10 @@
-"""Launch one explicit screening job outside the interactive chart process."""
+"""在交互图表进程之外启动明确指定的单次选股任务。"""
 
 from __future__ import annotations
 
 from concurrent.futures import Future
 from copy import deepcopy
 from datetime import datetime
-import hashlib
 import json
 import logging
 import math
@@ -20,28 +19,37 @@ import uuid
 
 from chanlun import config
 from chanlun.persistence.file_lock import interprocess_file_lock
-from chanlun.screening.rules import CN, FREQUENCIES, POINT_TYPES, REASON_LABELS, is_forming_observation, point_semantic_reasons, third_buy_entry_precision_reasons
-from chanlun.screening.runner import DIRECT_STRATEGY, source_revision, write_json
-from chanlun.screening.state_io import read_state_json
+from chanlun.screening.markets import CN
+from chanlun.screening.rules import (
+    POINT_TYPES, REASON_LABELS, is_forming_observation, point_semantic_reasons,
+)
+from chanlun.screening.runner import DIRECT_STRATEGY
+from chanlun.screening.calculation_revision import source_revision
+from chanlun.persistence.state_snapshot import write_json
+from chanlun.persistence.state_snapshot import read_state_json
 from chanlun.screening.cache import REPLAY_CHECKS
+from chanlun.screening.evaluation import SEMANTIC_REASON_LABELS
 from chanlun.screening.evidence import (
     evidence_health, evidence_version, load_evidence, evidence_semantic_catalog,
     evidence_confirmation_catalog, evidence_nested_snapshots, evidence_exit_catalog,
     evidence_operational_macd_risk,
-    evidence_u295_lower_structural_witnesses,
+    verified_minute_buy_points,
     evidence_native_signal_catalog,
     evidence_consolidation_catalog,
 )
-from chanlun.core.strict_structure.operational_risk import apply_declared_minimum_operating_frequency
-from chanlun.core.strict_structure.native_center_signals import NATIVE_SIGNAL_RULE_BASIS
+from chanlun.core.point_evidence import point_evidence_supported
 from chanlun.cl_utils.point_exits import with_point_exit_plans
 from chanlun.screening.confirmation import confirmation_reasons, is_confirmed
 from chanlun.screening.confirmation import native_selection_lifetime_reasons
-from chanlun.screening.nesting import STRATEGY, saved_confirmation_valid
-from .screening_policy import POLICY_LABELS, POLICY_VERSION, selection_policy_reasons
+from chanlun.screening import SCREENING_PERIODS
+from chanlun.screening.interval_evidence import STRATEGY, saved_confirmation_valid
+from chanlun.screening import SELECTION_POLICY_VERSION
 from .screening_progress import ProgressiveResults, record_lines
 from .screening_lifecycle import pid_alive as _pid_alive, reconcile_interrupted
 from . import screening_result_storage
+from .screening_ownership import (
+    REASON_LABELS as OWNERSHIP_REASON_LABELS, SourceOwnershipConflict, require_unique_actions,
+)
 
 _RESULT_CACHE_SCHEMA = screening_result_storage.SCHEMA
 _RESULT_CACHE_FILE = screening_result_storage.FILENAME
@@ -52,7 +60,7 @@ def _report_start_followup_failure(run_id, phase, error):
         logging.getLogger(__name__).warning("Screening run %s was launched; %s unavailable (%s)",
                                            run_id, phase, type(error).__name__)
     except Exception:
-        # Diagnostics cannot undo an already accepted worker launch.
+        # Diagnostics 无法撤销已接受的 worker 启动。
         pass
 
 
@@ -63,7 +71,7 @@ class MonitorResultsReadError(ValueError):
 
 
 def all_periods_failed(result):
-    """One failed interval does not invalidate other verified intervals."""
+    """一个失败的区间不会使其他已验证的区间失效。"""
     if not result.get('total') or result.get('results_loading'):
         return False
     if any(result.get(key) for key in ('selected','observations','consolidation_alerts')):
@@ -74,36 +82,26 @@ def all_periods_failed(result):
         return result['successful_period_count'] == 0
     if 'selected' not in result and result.get('selected_count',0)>0:
         return False
-    # Old status files recorded only symbols with any error. A parsed result
-    # above can still prove partial success; otherwise keep the prior fallback.
+    # 那些旧的状态文件只记录了“目标”相关的信息，且存在各种错误。不过，上述解析结果仍表明取得了一定的成功；否则，就继续采用之前的备用方案吧。
     return result.get('error_count',0)>=result['total']
 
 
 def _result_reader_revision():
-    """Version only code that interprets an already saved screening run.
+    """版本仅解释已保存的筛选运行代码。
 
-    A generator change makes the run stale. The result cache also includes
-    source_current so a previously verified payload cannot republish that run.
-    Disk storage has its own cache key; its maintenance cannot change which
-    saved signals are accepted or force the live pool through revalidation.
+    一个生成器变化会使运行变得过时。结果缓存也包含source_current，因此之前已验证的载荷无法重新发布该运行。
+    磁盘存储有自己的缓存键；其维护不能改变已保存的信号是否被接受，也不能通过重新验证强制刷新实时池。
     """
+    from chanlun.screening.calculation_revision import runtime_source_files, source_digest
+
     project = Path(__file__).resolve().parents[4]
-    files = [Path(__file__).resolve(), Path(__file__).with_name("screening_policy.py"),
-             Path(__file__).with_name('first_center_sequence.py'),
+    files = [Path(__file__).resolve(),
              Path(__file__).with_name("screening_progress.py"),
+             Path(__file__).with_name("screening_ownership.py"),
              Path(__file__).with_name("historical_native_pool.py")]
-    files.extend(project / "src" / "chanlun" / "screening" / name for name in (
-        "rules.py", "confirmation.py", "nesting.py", "evidence.py", "cache.py", "markets.py",
-        "lower_first_timeline.py", 'timeframe_policy.py',
-    ))
-    files.extend((project / "src" / "chanlun" / "cl_utils" / "point_exits.py",
-                  project / "src" / "chanlun" / "core" / "strict_structure" / "unit_adapter.py",
-                  project / "src" / "chanlun" / "core" / "strict_structure" / "operational_risk.py"))
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(path.relative_to(project).as_posix().encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+    # 运行中的进程按启动时的规则解释证据。
+    files.extend(runtime_source_files(project / "src" / "chanlun", project))
+    return source_digest(files, project)
 
 
 _RESULT_READER_REVISION = _result_reader_revision()
@@ -123,9 +121,7 @@ def validate_settings(body, *, max_codes=100):
         raise ValueError("unknown alert mode")
     if strategy != DIRECT_STRATEGY:
         raise ValueError("旧的 5m+1m 组合筛选已停用；请选择本周期中枢提醒")
-    if strategy == STRATEGY and body.get("confirmation_frequency", "1m") != "1m":
-        raise ValueError("当前组合策略采用 5m 买卖点与区间内 1m 结构确认")
-    if strategy == DIRECT_STRATEGY and body.get("confirmation_frequency") is not None:
+    if body.get("confirmation_frequency") is not None:
         raise ValueError("直接结构筛选不使用第二周期确认")
     scope = body.get("scope")
     if scope not in {"all_a", "codes", "all_a_watchlist", "watchlist", "symbols"}:
@@ -138,8 +134,7 @@ def validate_settings(body, *, max_codes=100):
                        or len(name) > 100 for name in groups)):
             raise ValueError('指定分组需选择 1–50 个有效自选分组')
         result['watch_groups'] = list(dict.fromkeys(groups))
-    for field, options, default in (("frequencies", ("5m",) if strategy == STRATEGY else FREQUENCIES,
-                                     ["5m"]),
+    for field, options, default in (("frequencies", SCREENING_PERIODS, list(SCREENING_PERIODS)),
                                      ("point_types", POINT_TYPES, list(POINT_TYPES))):
         value = body.get(field, default)
         if (not isinstance(value, list) or not value or len(value) > len(options)
@@ -148,26 +143,19 @@ def validate_settings(body, *, max_codes=100):
             raise ValueError(f"{field} 不合法")
         result[field] = value
     result["strategy"] = strategy
-    from chanlun.screening.timeframe_policy import POLICY
+    from chanlun.screening import POLICY
     if body.get('timeframe_policy', POLICY) != POLICY:
-        raise ValueError('当前采用 30m 背景、5m 交易、1m 短差及区间确认')
+        raise ValueError('当前选股按 5m 和 30m 的已确认点位分别计算')
     result['timeframe_policy'] = POLICY
-    if strategy == DIRECT_STRATEGY:
-        result["alert_mode"] = "native_center_signals"
-    if strategy == STRATEGY:
-        result["confirmation_frequency"] = "1m"
+    result["alert_mode"] = "native_center_signals"
     levels = body.get("structural_levels", [0])
-    if (not isinstance(levels, list) or not levels or len(levels) > 50
-            or any(type(level) is not int or not 0 <= level < 50 for level in levels)
-            or len(set(levels)) != len(levels)
-            or levels != [0]):
-        raise ValueError("结构级别列表无效或与 5m+1m 组合策略不兼容")
+    if not isinstance(levels, list) or len(levels) != 1 or type(levels[0]) is not int or levels[0] != 0:
+        raise ValueError("当前选股只支持本周期结构级别 0")
     result["structural_levels"] = levels
     minimum = body.get("minimum_operating_frequency")
     if minimum is not None:
-        if (type(minimum) is not str or minimum not in FREQUENCIES
-                or strategy == STRATEGY and minimum not in {"1m", "5m"}
-                or strategy == DIRECT_STRATEGY and result["frequencies"] != [minimum]):
+        if (type(minimum) is not str or minimum not in SCREENING_PERIODS
+                or result["frequencies"] != [minimum]):
             raise ValueError("最低操作周期必须是本轮实际计算的单一物理周期")
         result["minimum_operating_frequency"] = minimum
     for field, default, limit in (("recent_sessions", 5, 20), ("max_anchor_sessions", 20, 60),
@@ -208,8 +196,9 @@ def validate_settings(body, *, max_codes=100):
 
 
 class ScreeningManager:
-    def __init__(self, root=None, *, now=None, max_codes=100, warm_results=True, reuse_workers=False):
+    def __init__(self, root=None, *, now=None, max_codes=100, warm_results=True, reuse_workers=False, intraday_discovery=False):
         self._root = root
+        self._intraday_discovery = intraday_discovery
         self._max_codes = max_codes
         self._warm_results = warm_results
         self.background_committed_reads = bool(reuse_workers)
@@ -224,6 +213,7 @@ class ScreeningManager:
         self._process = None
         self._revision = None
         self._revision_checked = None
+        self._current_reader_revision = None
         self._now = now or (lambda: datetime.now(CN))
 
     @property
@@ -243,7 +233,7 @@ class ScreeningManager:
         return self._status(self._directory())
 
     def scheduler_status(self):
-        """Current lifecycle/source identity; frozen bytes are checked on consumption."""
+        """当前生命周期/源标识；冻结字节在消费时进行校验。"""
         return self._scheduler_status_at(self._directory())
 
     def _scheduler_status_at(self,directory):
@@ -253,24 +243,38 @@ class ScreeningManager:
         return reader(directory)
 
     def notification_source_status(self):
-        """Read only the current model identity for notification validation.
+        """仅读取当前模型标识用于通知验证。
 
-        Full status also reconciles worker lifecycles and computes unrelated
-        market freshness. Neither belongs in a bounded notification reader.
-        Reuse the same five-second revision policy as the normal status path.
+        Full status 也协调了工作者生命周期并计算了无关的市场新鲜度。两者都不应出现在有上限的通知读取器中。
+        重用与常规状态路径相同的五秒修订策略。
         """
+        state = self._runtime_source_status()
+        # 通知验证器不得将新生成的磁盘版本视为该进程实际已加载的代码版本。
+        return {"current_source_revision": self._revision if state['runtime_current'] else None}
+
+    def _runtime_source_status(self, *, force=False):
         checked = time.monotonic()
-        if self._revision_checked is None or checked - self._revision_checked >= 5:
+        if force or self._revision_checked is None or checked - self._revision_checked >= 5:
             self._revision = source_revision()
+            try:
+                self._current_reader_revision = _result_reader_revision()
+            except OSError:
+                self._current_reader_revision = None
             self._revision_checked = time.monotonic()
-        return {"current_source_revision": self._revision}
+        current = self._current_reader_revision == _RESULT_READER_REVISION
+        return {'current_source_revision': self._revision, 'result_reader_revision': _RESULT_READER_REVISION,
+                'current_reader_revision': self._current_reader_revision,
+                'runtime_current': current, 'restart_required': not current,
+                'runtime_message': '' if current else ('选股规则文件暂不可核对，请恢复文件后重启应用。'
+                    if self._current_reader_revision is None else '运行中的选股服务尚未加载新版规则，请重启应用后复核结果。')}
 
     def _status(self, directory, *, scheduler=False):
-        """Read one pinned run; a concurrent start may change latest.json."""
+        """读取一个已固定运行；并发启动可能改变 latest.json。"""
         from .storage_capacity import snapshot as storage_snapshot
+        runtime = self._runtime_source_status()
         if directory is None:
-            return {"status": "idle", "selected": [], "reason_labels": {**REASON_LABELS, **POLICY_LABELS},
-                    "selection_policy_version": POLICY_VERSION}
+            return {"status": "idle", "selected": [], "reason_labels": {**REASON_LABELS, **OWNERSHIP_REASON_LABELS, **SEMANTIC_REASON_LABELS},
+                    "selection_policy_version": SELECTION_POLICY_VERSION, **runtime}
         state = read_state_json(directory / "status.json")
         if state.get("run_id") != directory.name:
             raise ValueError("选股任务状态与目录不一致")
@@ -278,11 +282,10 @@ class ScreeningManager:
         if (state["status"] in {"starting", "running"}
                 and time.time() - state.get("updated_at", state.get("started_at", 0)) > 30
                 and not state.get("worker_pid")):
-            # Legacy startup records have no provable process owner. They can
-            # be retried, but remain protected from automatic deletion.
+            # Legacy启动记录没有可证明的过程负责人。可以重试这些记录，但它们仍然不会被自动删除。
             state = {**state, "status": "interrupted", "error": "选股工作进程已退出，可重新运行"}
-        state["reason_labels"] = {**REASON_LABELS, **POLICY_LABELS}
-        state["selection_policy_version"] = POLICY_VERSION
+        state["reason_labels"] = {**REASON_LABELS, **OWNERSHIP_REASON_LABELS, **SEMANTIC_REASON_LABELS}
+        state["selection_policy_version"] = SELECTION_POLICY_VERSION
         state["result_reader_revision"] = _RESULT_READER_REVISION
         state["cancel_requested"] = (directory / "cancel").exists() or (directory / "priority_handoff.json").exists()
         if state.get('status') == 'cancelled':
@@ -300,22 +303,20 @@ class ScreeningManager:
                 pass
         if not scheduler:
             state["evidence_version"] = evidence_version(directory)
-        checked = time.monotonic()
-        if self._revision_checked is None or checked - self._revision_checked >= 5:
-            self._revision = source_revision()
-            self._revision_checked = checked
-        state["source_current"] = bool(state.get("source_revision")) and state["source_revision"] == self._revision
-        state["current_source_revision"] = self._revision
-        # A source change stops live reuse, but a completed native-center run
-        # remains reviewable at its frozen cutoff after validating its proof.
+        state.update(runtime)
+        state["source_current"] = bool(runtime['runtime_current'] and state.get("source_revision")) and state["source_revision"] == self._revision
+        # 源代码的更换会导致内容的再次使用变得不可行，但是，一旦某个本地化版本经过验证，它仍然可以在其“截止时间”之后继续被审查。
         settings = state.get("settings", {})
         state["frozen_native_review"] = bool(
-            state["source_current"] is False and state.get("status") == "completed"
+            runtime['runtime_current'] and state["source_current"] is False and state.get("status") == "completed"
             and isinstance(state.get("source_revision"), str)
             and re.fullmatch(r"[0-9a-f]{64}", state["source_revision"])
             and settings.get("strategy") == DIRECT_STRATEGY
             and settings.get("alert_mode") == "native_center_signals"
         )
+        if state['frozen_native_review']:
+            from .screening_refresh_schedule import deferred_for
+            state['refresh_at_next_schedule'] = deferred_for(directory, state, self._revision)
         if not scheduler:
             state.update(self._freshness(state))
             state['storage_capacity']=storage_snapshot(self.root)
@@ -395,9 +396,8 @@ class ScreeningManager:
     def results(self, *, background=False, persist=False, project=None, available=False):
         directory = self._directory()
         state = self._status(directory)
-        # Reuse only the same committed rows and evidence-file versions. The
-        # status/freshness fields are still read on every request.
-        key = (str(directory), state.get("completed"), state.get("evidence_version"), POLICY_VERSION,
+        # 即使最终提交的数量没有变化，生命周期的变化也会替换已发布的负载。稳定的负载标识仍然可以被列表投影使用；在每次读取时，实时更新的新鲜度信息也会被合并进来。
+        key = (str(directory), state.get("status"), state.get("completed"), state.get("evidence_version"), SELECTION_POLICY_VERSION,
                state.get("source_current"),
                state.get("frozen_native_review"),
                state.get("current_source_revision"),
@@ -418,8 +418,7 @@ class ScreeningManager:
                 context = reader.key(directory, state)
                 with reader.lock:
                     guard, snapshot, persisted = reader.guard, reader.payload, reader.persisted_key
-                    # Returned lists still reference their immutable published
-                    # snapshot here; caller projection/deepcopy happens below.
+                    # 返回的列表仍在此处引用它们不可变的发布快照；调用者在下方进行投影或深拷贝。
                     owns_payload = (reader.context == context and (
                         payload.get("processed_symbols") is snapshot.get("processed_symbols")
                         or payload.get("results_through") == 0 and guard is None and not snapshot))
@@ -446,8 +445,7 @@ class ScreeningManager:
                     self._results_future, self._results_key = future, key
                     matching = launch = True
             if not matching:
-                # A changed run/version waits for the one active reader, rather
-                # than spawning another full-market evidence read on every poll.
+                # 已经改变的run/version现在会等待当前正在运行的读取器，而不是在每次投票时都重新进行完整的市场证据读取操作。
                 if background:
                     return pending
                 try:
@@ -466,8 +464,8 @@ class ScreeningManager:
                     else:
                         self._prepare_results(future, directory, state)
                 except Exception as error:
-                    # The reservation exists before cache I/O/thread creation.
-                    # Release it and wake its waiters if initialization fails.
+                    # 在缓存I/O/thread创建之前，预订就已经存在了。
+                    # 释放它，并在初始化失败时唤醒其等待者。
                     with self._results_lock:
                         if self._results_future is future:
                             self._results_future = None
@@ -513,10 +511,9 @@ class ScreeningManager:
                 future.set_exception(exc)
 
     def committed_results(self, after_completed=0, *, limit=16):
-        """Read only the next committed symbols for the live monitor.
+        """仅读取下一个已提交的符号用于实时监控。
 
-        Worker progress is published after its JSONL rows and evidence are
-        saved. Never infer a missing signal from symbols still being computed.
+        工作进度在保存其 JSONL 行和证据后发布。不要从仍在计算的符号中推断缺失的信号。
         """
         directory = self._directory()
         state = self._scheduler_status_at(directory)
@@ -534,34 +531,35 @@ class ScreeningManager:
     def _read_results(self, directory, state, *, after_completed=0, record_offset=0):
         frozen_native_review = state.get("frozen_native_review") is True
         if state.get("source_current") is False and not frozen_native_review:
-            # The former recursive-point run must not be republished as live
-            # center reminders or reparsed on every workbench refresh.
-            return {**state, "selected": [], "observations": [], "entry_waiting": [], "consolidation_alerts": [],
+            # 之前那些递归点运行的结果不得被重新发布为实时中心提示信息，也不得在每个工作台刷新时再次显示。
+            return {**state, "selected": [], "observations": [], "consolidation_alerts": [],
                     "recent_rejections": [], "processed_symbols": [],
                     "results_through": after_completed, "errors": [],
                     "rejection_counts": {}, "observation_count": 0,
                     "selected_symbols": 0}
-        selected, observations, entry_waiting, recent_rejections, errors, counts = [], [], [], [], [], {}
+        selected, observations, recent_rejections, errors, counts = [], [], [], [], {}
+        evaluation_warnings = []
+        source_rejections, source_pending = [], []
         historical_confirmed = []
         consolidation_alerts, verified_periods = [], []
         historical_recheck_periods = []
-        u295_lower_structural_witnesses = []
+        lower_point_witnesses = []
         processed_symbols, processed_periods, empty_result_symbols, results_through = [], [], [], after_completed
         semantic_exclusions = 0
         lifetime_exclusions = 0
         policy_exclusions = 0
+        frozen_nonholdings = None
         if directory is not None and (directory / "results.jsonl").exists():
-            # Append-only JSONL can end in an in-flight partial line.
+            # 只追加的 JSONL 可以以未完成的半行结束。
             committed = state.get("completed")
             for index, line in record_lines(directory, committed, after_completed, record_offset):
-                # The worker publishes its progress only after appending rows.
-                # Rows appended after this status snapshot belong to the next poll.
+                # 工作进程先追加结果行，再发布对应进度。
+                # 在此状态快照之后附加的行属于下一个轮询周期的数据。
                 if committed is not None and index >= committed:
                     break
                 if index < after_completed:
                     continue
-                # A concurrent append may end halfway through a Chinese UTF-8
-                # character. Decode only newline-terminated, committed records.
+                # 并发追加可能在中文UTF-8字符中间结束。仅解码以换行符终止并已提交的记录。
                 if not line.endswith(b"\n"):
                     continue
                 item = json.loads(line)
@@ -582,23 +580,43 @@ class ScreeningManager:
                         for c in row.get('recent_rejections', []) if c.get('center_sequence'))
                     header = {k: row[k] for k in ("code", "market", "name", "frequency", "source_closed_at", "input_fingerprint",
                                                   "latest_close", "structure_price_quantum") if k in row}
+                    timeline = row.get('processing_timeline') or {}
+                    from chanlun.screening.worker_transport import TIMING_SCOPE
+                    if timeline.get('measurement_scope') == TIMING_SCOPE:
+                        header['scan_finished_at'] = timeline.get('calculation_finished_at')
+                    source_rejections.extend({**header, **record} for record in row.get('source_rejections', []))
+                    source_pending.extend({**header, **record} for record in row.get('source_pending', []))
+                    if not row.get('data_errors') and row.get('evaluation_errors'):
+                        # 合格的动作可以与无关的不完整中枢共存。在native/period-specific分支完成该行之前发布其诊断。
+                        evaluation_warnings.append({**header, 'reasons': row['evaluation_errors'],
+                            **{key: row[key] for key in ('evaluation_diagnostics', 'diagnostic_sample') if key in row}})
                     if (not item.get("error") and not row.get("error") and not row.get("data_errors")
                             and type(row.get("source_closed_at")) is int):
-                        verified_periods.append({**header, "consolidation_checks": row.get("consolidation_checks", {}),
+                        from chanlun.screening.evaluation import signal_activity
+                        verified_periods.append({**header,
+                             **{key: row[key] for key in ("consolidation_checks", "point_preview_checked", "next_bar_buy_checks") if key in row},
+                             'signal_activity': signal_activity(row),
+                             'evaluation_partial': bool(row.get('evaluation_errors')),
                              'timings_ms':row.get('timings_ms',{}),'replays_reused':row.get('replays_reused',0),
                              'processing_timeline':row.get('processing_timeline',{}),
                             'evidence':row.get('evidence'), 'price_basis_revision':row.get('price_basis_revision'),
-                            'point_preview_checked': row.get('point_preview_checked') is True,
                             "consolidation_checked": row.get("consolidation_checked") is True
                                 and not row.get("consolidation_error") and not row.get("consolidation_rejections")})
-                    from chanlun.screening import timeframe_policy
-                    role_policy = timeframe_policy.enabled(state.get('settings', {}))
+                    from chanlun import screening as timeframe_policy
+                    from chanlun.screening import interval_evidence as archive
+                    current_policy = timeframe_policy.enabled(state.get('settings', {}))
+                    role_policy = state.get('settings', {}).get('timeframe_policy') == archive.ARCHIVED_POLICY
+                    if current_policy:
+                        if row['frequency'] not in timeframe_policy.SCREENING_PERIODS:
+                            raise ValueError("当前选股结果的信号周期无效")
+                        header.update(timeframe_policy=timeframe_policy.POLICY, operating_role="independent")
                     nested = state.get("settings", {}).get("strategy") == STRATEGY
                     if role_policy:
-                        header.update(timeframe_policy=timeframe_policy.POLICY,
-                                      operating_role=timeframe_policy.ROLES.get(row['frequency']),
+                        header.update(timeframe_policy=archive.ARCHIVED_POLICY,
+                                      operating_role=archive.ARCHIVED_ROLES.get(row['frequency']),
                                       confirmation_evidence=row.get('confirmation_evidence', {}),
-                                      background_evidence=row.get('background_evidence', {}))
+                                      background_evidence=row.get('background_evidence', {}),
+                                      background_diagnostics=row.get('background_diagnostics', {}))
                     if nested:
                         header.update(strategy=STRATEGY, confirmation_evidence=row.get("confirmation_evidence", {}))
                     if not frozen_native_review and (row.get("consolidation_error") or row.get("consolidation_rejections")):
@@ -621,7 +639,7 @@ class ScreeningManager:
                             verified = []
                             for candidate in row["consolidation_alerts"]:
                                 alert = candidate["alert"]
-                                from chanlun.core.strict_structure.native_consolidation_preview import PREVIEW_AUDIT
+                                from chanlun.screening.center_evidence import PREVIEW_AUDIT
                                 audit_keys = PREVIEW_AUDIT if alert.get("status") == "warning" else REPLAY_CHECKS
                                 if (catalog.get(alert["alert_id"]) != alert or not source_valid.get(alert["alert_id"])
                                         or candidate.get("reasons") != []
@@ -640,31 +658,25 @@ class ScreeningManager:
                         and not item.get("error")
                         and not row.get("data_errors")
                         and not row.get("error")
-                        and row.get("u295_lower_structural_witnesses")
                     ):
                         try:
-                            verified = evidence_u295_lower_structural_witnesses(
-                                directory, row["code"], row.get("evidence", {}),
-                                known_from=row["u295_witness_known_from"],
-                            )
-                            if list(verified) != row["u295_lower_structural_witnesses"]:
-                                raise ValueError("U295 frozen witness disagrees with saved record")
-                            u295_lower_structural_witnesses.extend(
+                            verified = verified_minute_buy_points(directory, row["code"], row)
+                            lower_point_witnesses.extend(
                                 {**header, **witness, "evidence": row["evidence"],
                                  "evidence_verified": True}
                                 for witness in verified
                             )
                         except (OSError, ValueError, KeyError, TypeError):
                             errors.append({**header,
-                                           "reasons": ["U295_WITNESS_EVIDENCE_MISMATCH"]})
+                                           "reasons": ["LOWER_POINT_EVIDENCE_MISMATCH"]})
                     if not item.get("error") and not row.get("data_errors") and not row.get("error"):
-                        from chanlun.core.strict_structure.native_point_preview import is_point_preview, PREVIEW_AUDIT
+                        from chanlun.screening.center_evidence import is_point_preview, PREVIEW_AUDIT
                         history_ids = {id(c) for c in row.get('historical_confirmed', [])}
                         native_signals = [*row.get('selected', []), *row.get('historical_confirmed', []), *([candidate for candidate in row.get('observations', [])
                             if candidate.get('point', {}).get('status') == 'confirmed'
                             and candidate.get('point', {}).get('evidence_scope') == 'native_center_signal'] if frozen_native_review else
                             [candidate for candidate in row.get('observations', []) if is_point_preview(candidate.get('point', {}))
-                             or role_policy and candidate.get('nested_confirmation', {}).get('policy') == timeframe_policy.POLICY])]
+                             or role_policy and candidate.get('nested_confirmation', {}).get('policy') == archive.ARCHIVED_POLICY])]
                         if role_policy and row.get('frequency') == '30m':
                             for reason, count in row.get('reason_counts', {}).items():
                                 counts[reason] = counts.get(reason, 0) + count
@@ -676,10 +688,10 @@ class ScreeningManager:
                                 if period is not None:
                                     historical_recheck_periods.append(period)
                             except (OSError, ValueError, KeyError, TypeError):
-                                pass  # No old-rule signal or unverifiable symbol is republished.
+                                pass  # 没有任何旧的规则或无法验证的“目标”被重新发布出来。
                         if frozen_native_review and (not native_signals or not all(
                             candidate.get("point", {}).get("evidence_scope") == "native_center_signal"
-                            and candidate.get("point", {}).get("rule_basis") == NATIVE_SIGNAL_RULE_BASIS
+                            and point_evidence_supported(candidate.get("point"))
                             for candidate in native_signals
                         )):
                             if native_signals:
@@ -687,8 +699,7 @@ class ScreeningManager:
                                                "error": "保存结果缺少当前本周期中枢规则证据"})
                             for reason, count in row.get("reason_counts", {}).items():
                                 counts[reason] = counts.get(reason, 0) + count
-                            # Historical review never enters the retired
-                            # recursive/observation result reader below.
+                            # 历史回溯从未进入下方已停用的递归/观察结果读取器。
                             continue
                         if native_signals and all(
                             candidate.get("point", {}).get("evidence_scope") == "native_center_signal"
@@ -705,19 +716,47 @@ class ScreeningManager:
                                 )
                                 if not health["complete"] or not health["verified"]:
                                     raise ValueError("native center signal evidence is incomplete")
-                                exit_plans = evidence_exit_catalog(directory, row["code"], row["frequency"], manifest)
+                                try:
+                                    require_unique_actions(point_catalog, source_valid)
+                                except SourceOwnershipConflict as exc:
+                                    conflicted = {source['point_id'] for conflict in exc.conflicts
+                                                  for source in conflict['sources']}
+                                    rejected = [candidate for candidate in native_signals
+                                                if candidate['point']['point_id'] in conflicted]
+                                    if rejected:
+                                        evaluation_warnings.append({**header, 'reasons': [exc.reason],
+                                            'ownership_conflicts': exc.conflicts,
+                                            'rejected_candidate_count': len(rejected)})
+                                        recent_rejections.extend({**header, **candidate, 'reasons': [exc.reason]}
+                                                                 for candidate in rejected)
+                                        counts[exc.reason] = counts.get(exc.reason, 0) + len(rejected)
+                                    # 拒绝所有冲突动作的解释。本期间其他独立合格的动作保持正常验证。
+                                    native_signals = [candidate for candidate in native_signals
+                                                      if candidate['point']['point_id'] not in conflicted]
+                                exit_plans = (evidence_exit_catalog(directory, row["code"], row["frequency"], manifest)
+                                              if native_signals else {})
                                 eligible_native, eligible_previews, eligible_history = [], [], []
-                                following = evidence_confirmation_catalog(directory, row["code"], row["frequency"], manifest)
+                                following = (evidence_confirmation_catalog(directory, row["code"], row["frequency"], manifest)
+                                             if native_signals else {})
                                 main_snapshot = lower_snapshot = higher_snapshot = None
-                                if role_policy and row['frequency'] == '5m':
+                                if native_signals and role_policy and row['frequency'] == '5m':
                                     _, main_snapshot, _ = load_evidence(directory, row['code'], '5m', manifest)
-                                    if row.get('confirmation_evidence'):
-                                        _, lower_snapshot, _ = load_evidence(directory, row['code'], '1m', row['confirmation_evidence'])
-                                    if row.get('background_evidence'):
-                                        _, higher_snapshot, _ = load_evidence(directory, row['code'], '30m', row['background_evidence'])
+                                    direct_candidates = [c for c in native_signals if c.get('confirmation_mode') == archive.NONHOLDING_BUY]
+                                    if len(direct_candidates) != len(native_signals):
+                                        try:
+                                            if row.get('confirmation_evidence'):
+                                                _, lower_snapshot, _ = load_evidence(directory, row['code'], '1m', row['confirmation_evidence'])
+                                            if row.get('background_evidence'):
+                                                _, higher_snapshot, _ = load_evidence(directory, row['code'], '30m', row['background_evidence'])
+                                        except (OSError, ValueError, KeyError, TypeError, EOFError):
+                                            if not direct_candidates:
+                                                raise
+                                            evaluation_warnings.append({**header, 'reasons': ['EVIDENCE_MISSING'],
+                                                'rejected_candidate_count': len(native_signals) - len(direct_candidates)})
+                                            native_signals = direct_candidates
                                 sequences = None
                                 if any(c['point'].get('point_type') in {'3buy', '3sell'} for c in native_signals):
-                                    from .first_center_sequence import CenterSequences
+                                    from chanlun.screening.confirmation import CenterSequences
                                     if main_snapshot is None:
                                         _, main_snapshot, _ = load_evidence(directory, row['code'], row['frequency'], manifest)
                                     sequences = CenterSequences(main_snapshot, source_valid)
@@ -725,27 +764,48 @@ class ScreeningManager:
                                     point = candidate["point"]
                                     historical = id(candidate) in history_ids
                                     preview = is_point_preview(point)
-                                    combined = role_policy and row['frequency'] == '5m' and not frozen_native_review and not historical
+                                    if current_policy and not historical:
+                                        expected = timeframe_policy.independent_selection(point, row["frequency"])
+                                        if (point.get("status") != "confirmed" or preview
+                                                or candidate.get("nested_confirmation") is not None
+                                                or any(candidate.get(k) != v for k, v in expected.items())):
+                                            raise ValueError("保存点位的周期或确认时刻不符")
+                                    combined = role_policy and row['frequency'] == '5m' and not historical
+                                    candidate_header = header
+                                    if candidate.get('confirmation_mode') == archive.NONHOLDING_BUY:
+                                        if frozen_nonholdings is None:
+                                            # 已保存的选择必须与本次运行所冻结的会员资格一致。
+                                            universe = read_state_json(directory / 'universe.json')
+                                            frozen_nonholdings = {(s.get('market', 'a'), s['code']) for s in universe
+                                                if isinstance(s, dict) and s.get('holding') is False and not s.get('holding_lookup_failed')}
+                                        if (not role_policy or row['frequency'] != '5m'
+                                                or (row.get('market', 'a'), row['code']) not in frozen_nonholdings
+                                                or point.get('point_type') not in ('1buy', '2buy', '3buy') or point.get('side') != 'buy'
+                                                or candidate.get('nested_confirmation') is not None
+                                                or any(candidate.get(k) != v for k, v in archive.nonholding_buy_selection(point).items())):
+                                            raise ValueError('nonholding 5m buy evidence mismatch')
+                                        candidate_header = {k: v for k, v in header.items() if k not in (
+                                            'confirmation_evidence', 'background_evidence', 'background_diagnostics')}
+                                        combined = False
                                     nested_waiting = combined and candidate.get('selection_status') == 'approaching'
                                     expected_reasons = ['NOT_CONFIRMED'] if preview else []
                                     if combined and candidate.get('nested_confirmation', {}).get('state') != 'confirmed':
-                                        expected_reasons.append(timeframe_policy.PENDING)
-                                    if frozen_native_review and not preview and candidate.get('reasons') == [timeframe_policy.PENDING]:
-                                        expected_reasons = [timeframe_policy.PENDING]
+                                        expected_reasons.append(archive.PENDING)
                                     if combined:
-                                        # A dependency error may be displayed as waiting; it
-                                        # cannot authorize a trade or a completion notification.
-                                        proof_lower = lower_snapshot
-                                        if not timeframe_policy.saved_binding_valid(candidate, main_snapshot, proof_lower):
-                                            raise ValueError('5m/1m interval evidence mismatch')
-                                        expected_background = timeframe_policy.background(higher_snapshot,
+                                        # 可能会出现依赖错误，表现为等待状态；此时无法授权交易或发送完成通知。
+                                        expected_background = archive.background(higher_snapshot,
                                             side=point['side'], expected_cutoff=row.get('background_source_closed_at'),
                                             as_of=main_snapshot['source_closed_at'], price_basis=main_snapshot['price_basis_revision'])
-                                        if candidate.get('background_30m') != expected_background:
-                                            raise ValueError('30m background evidence mismatch')
+                                        if (not archive.saved_binding_valid(candidate, main_snapshot, lower_snapshot)
+                                                or candidate.get('background_30m') != expected_background):
+                                            if not direct_candidates:
+                                                raise ValueError('saved peer evidence mismatch')
+                                            evaluation_warnings.append({**header, 'reasons': ['EVIDENCE_MISSING'],
+                                                'point_id': point['point_id'], 'rejected_candidate_count': 1})
+                                            continue
                                     if (not preview and (point.get("status") != "confirmed"
                                             or point.get("formal_point_issued") is not True
-                                            or point.get("rule_basis") != NATIVE_SIGNAL_RULE_BASIS)
+                                            or not point_evidence_supported(point))
                                             or candidate.get("reasons") != expected_reasons
                                             or not all(candidate.get("audit", {}).get(key) is True
                                                        for key in (PREVIEW_AUDIT if preview else REPLAY_CHECKS))
@@ -756,7 +816,7 @@ class ScreeningManager:
                                     lifetime = [] if preview else native_selection_lifetime_reasons(
                                         point, point_catalog.values(), following, source_valid)
                                     if historical:
-                                        from chanlun.screening.retired_first_points import history_detail
+                                        from chanlun.screening.confirmation import history_detail
                                         detail = history_detail(point, list(point_catalog.values()), following, source_valid)
                                         if (not detail or candidate.get('history') != detail or candidate.get('historical_only') is not True
                                                 or candidate.get('selection_status') != 'historical'):
@@ -773,21 +833,14 @@ class ScreeningManager:
                                             counts[reason] = counts.get(reason, 0) + 1
                                         continue
                                     sequence = sequences.assess(point) if sequences is not None else None
-                                    # The native path must apply the same selection
-                                    # preference as the older reader. Its local pair
-                                    # counter alone cannot authorize a first center.
-                                    policy_reasons = (selection_policy_reasons(point, sequence)
-                                        if state.get('settings', {}).get('alert_mode') == 'native_center_signals'
-                                        and not frozen_native_review else [])
-                                    if policy_reasons:
+                                    if (not frozen_native_review and point.get('variant') == 'weak_divergence'
+                                            and state.get('settings', {}).get('include_weak_second') is not True):
                                         policy_exclusions += 1
-                                        recent_rejections.append({**header, **candidate,
-                                            'center_sequence': sequence, 'reasons': policy_reasons})
-                                        for reason in policy_reasons:
-                                            counts[reason] = counts.get(reason, 0) + 1
+                                        recent_rejections.append({**header, **candidate, 'reasons': ['VARIANT_EXCLUDED']})
+                                        counts['VARIANT_EXCLUDED'] = counts.get('VARIANT_EXCLUDED', 0) + 1
                                         continue
                                     (eligible_previews if preview or nested_waiting else eligible_native).append({
-                                        **header, **candidate,
+                                        **candidate_header, **candidate,
                                         'center_sequence': sequence,
                                         'history_repair': (main_snapshot or {}).get('history_repair'),
                                         "strategy": "native_center_signals",
@@ -813,20 +866,14 @@ class ScreeningManager:
                         legacy_observations = "observations" not in row
                         waiting = [s for s in row.get("observations", row["recent_rejections"])
                                    if is_forming_observation(s)]
-                        eligible, eligible_waiting, eligible_entry_waiting = [], [], []
-                        entry_candidates = [s for s in row.get("recent_rejections", ())
-                                            if s.get("reasons") == ["THIRD_ENTRY_PRECISION_PENDING"]
-                                            and is_confirmed(s.get("point", {}))
-                                            and s["point"].get("point_type") == "3buy"
-                                            and s["point"].get("structural_level", 0) > 0]
-                        candidates = [*row["selected"], *waiting,
-                                      *({**s, "entry_waiting": True} for s in entry_candidates)]
+                        eligible, eligible_waiting = [], []
+                        candidates = [*row["selected"], *waiting]
                         minimum_period = state.get("settings", {}).get("minimum_operating_frequency")
                         operational_risk = None
                         if minimum_period is not None and candidates:
                             risk_frequency = row.get("operational_risk_evidence_frequency")
                             operational_risk = {
-                                "rule_id": "U176", "declared_minimum_frequency": minimum_period,
+                                "declared_minimum_frequency": minimum_period,
                                 "physical_frequency": risk_frequency,
                                 "risk_filter_state": "pending_frozen_evidence",
                                 "formal_structure_independent": True, "tradable": False,
@@ -836,19 +883,13 @@ class ScreeningManager:
                                             if nested and risk_frequency == "1m"
                                             else row.get("evidence", {}))
                                 try:
-                                    fact, risk_cutoff = evidence_operational_macd_risk(
+                                    operational_risk = evidence_operational_macd_risk(
                                         directory, row["code"], risk_frequency, manifest,
+                                        minimum_period, row.get("operational_macd_risk"),
                                     )
-                                    verified_risk = apply_declared_minimum_operating_frequency(
-                                        fact, physical_frequency=risk_frequency,
-                                        minimum_frequency=minimum_period,
-                                        source_closed_at=risk_cutoff,
-                                    )
-                                    if verified_risk == row.get("operational_macd_risk"):
-                                        operational_risk = verified_risk
                                 except (OSError, ValueError, KeyError, TypeError):
                                     pass
-                        point_catalog, center_catalog, precision_catalog = {}, {}, {}
+                        point_catalog, center_catalog = {}, {}
                         confirmations = {}
                         exit_plans, lower_exit_plans = {}, {}
                         paired = None
@@ -868,11 +909,10 @@ class ScreeningManager:
                                or s["point"].get("point_type") in {"3buy", "3sell"} and is_confirmed(s["point"])
                                for s in candidates):
                             try:
-                                point_catalog, center_catalog, precision_catalog = evidence_semantic_catalog(
+                                point_catalog, center_catalog = evidence_semantic_catalog(
                                     directory, row["code"], row["frequency"], row.get("evidence", {}))
                             except (OSError, ValueError, KeyError, TypeError):
-                                # Old waiting records may have no frozen proof. Missing
-                                # parents cannot be treated as confirmed buying evidence.
+                                # 旧等待记录可能缺少冻结证据。缺少一类父点时，不得据此确认买入信号。
                                 pass
                         if candidates:
                             try:
@@ -883,7 +923,6 @@ class ScreeningManager:
                                 pass
                         for s in candidates:
                             waiting_candidate = is_forming_observation(s)
-                            entry_candidate = s.get("entry_waiting") is True
                             reasons = point_semantic_reasons(s["point"], point_catalog, center_catalog)
                             if (is_confirmed(s["point"])
                                     and s["point"].get("point_type") in {
@@ -902,34 +941,20 @@ class ScreeningManager:
                                             and s["center"] != saved_center)):
                                     reasons.append("STRUCTURE_MISMATCH")
                                 s = {**s, "center": saved_center}
-                            if (is_confirmed(s["point"]) and s["point"].get("point_type") == "3buy"
-                                    and s["point"].get("structural_level", 0) > 0):
-                                saved_precision = precision_catalog.get(s["point"].get("point_id"))
-                                if s.get("entry_precision_evidence") != saved_precision:
-                                    reasons.append("THIRD_ENTRY_PRECISION_EVIDENCE_MISMATCH")
-                                reasons.extend(third_buy_entry_precision_reasons(
-                                    s["point"], precision_catalog, row.get("source_closed_at")))
                             if nested and (row["frequency"] != "5m" or paired is None
                                            or not saved_confirmation_valid(s, *paired)):
                                 reasons.append("NESTED_EVIDENCE_MISSING")
                             lifetime_reasons = confirmation_reasons(s["point"], confirmations)
-                            policy_reasons = selection_policy_reasons(s["point"])
                             semantic_exclusions += bool(reasons)
                             lifetime_exclusions += bool(lifetime_reasons)
                             reasons.extend(lifetime_reasons)
-                            reasons.extend(policy_reasons)
-                            policy_exclusions += bool(policy_reasons)
                             s = {**s, "exit_plan": exit_plans.get(s["point"].get("point_id")),
                                  "confirmation_exit_plan": lower_exit_plans.get(
                                      ((s.get("nested_confirmation") or {}).get("point") or {}).get("point_id")),
                                  "operational_macd_risk": operational_risk}
                             if is_confirmed(s["point"]):
                                 s = {**s, "confirmation_segment": confirmations.get(s["point"]["point_id"], {"state": "unavailable"})}
-                            if entry_candidate and reasons == ["THIRD_ENTRY_PRECISION_PENDING"]:
-                                eligible_entry_waiting.append({**s, "center": center_catalog.get(s["point"].get("center_id")),
-                                                               "selection_status": "entry_pending",
-                                                               "decision_reasons": reasons})
-                            elif reasons:
+                            if reasons:
                                 recent_rejections.append({**header, **s, "reasons": reasons})
                                 for reason in reasons:
                                     counts[reason] = counts.get(reason, 0) + 1
@@ -939,7 +964,7 @@ class ScreeningManager:
                                 eligible.append(s)
                         waiting = eligible_waiting
                         complete = True
-                        if eligible or waiting or eligible_entry_waiting:
+                        if eligible or waiting:
                             health = evidence_health(directory, row["code"], row["frequency"], row.get("evidence", {}))
                             complete = health["complete"]
                             header["evidence"] = row.get("evidence", {})
@@ -950,12 +975,8 @@ class ScreeningManager:
                                 errors.append({**header, "reasons": ["EVIDENCE_MISSING"]})
                         if complete:
                             selected.extend({**header, **s} for s in eligible)
-                            if eligible_entry_waiting and header["evidence_verified"]:
-                                entry_waiting.extend({**header, **s} for s in eligible_entry_waiting)
                         if complete or legacy_observations:
-                            # Older runs kept these points only in rejection
-                            # records. Expose them as observations without
-                            # claiming the newer dependency checks were run.
+                            # 在旧的版本中，这些数据仅保存在拒绝记录中。将它们视为观察结果即可，无需声称已经执行了更新的依赖项检查。
                             observations.extend({**header, **s, "observation_validation":
                                                  "legacy_not_rechecked" if legacy_observations else "checked"}
                                                 for s in waiting)
@@ -963,6 +984,10 @@ class ScreeningManager:
                     if row.get("data_errors"):
                         errors.append({**header, "reasons": row["data_errors"], "error": row.get("error"),
                                        "data_quality": row.get("data_quality"),
+                                       **{key: row[key] for key in (
+                                           'evaluation_errors', 'evaluation_diagnostics', 'diagnostic_sample',
+                                           'snapshot_revision', 'price_basis_revision', 'source_started_at',
+                                       ) if key in row},
                                        **({'source_preparation':row['source_preparation']}
                                           if 'source_preparation' in row else {})})
                     for reason, count in row["reason_counts"].items():
@@ -971,8 +996,7 @@ class ScreeningManager:
             raise ValueError("已完成进度对应的结果尚未完整写入，请稍后刷新")
         selected.sort(key=lambda s: (-s.get("selection_available_at", s["point"]["available_at"]), s["code"], s["frequency"]))
         observations.sort(key=lambda s: (-s.get("selection_available_at", s["point"]["available_at"]), s["code"], s["frequency"]))
-        entry_waiting.sort(key=lambda s: (-s.get("selection_available_at", s["point"]["available_at"]), s["code"], s["frequency"]))
-        u295_lower_structural_witnesses.sort(
+        lower_point_witnesses.sort(
             key=lambda item: (-item["known_at"], item["code"], item["point_id"])
         )
         failed_symbols = {(error.get("market", "a"), error["code"]) for error in errors
@@ -982,29 +1006,30 @@ class ScreeningManager:
         verified_periods = [period for period in verified_periods
                             if (period.get("market", "a"), period["code"]) not in failed_symbols
                             and (period.get("market", "a"), period["code"], period["frequency"]) not in failed_periods]
-        return {**state, "selected": selected, "observations": observations, "entry_waiting": entry_waiting,
+        return {**state, "selected": selected, "observations": observations,
                 "historical_recheck_periods": historical_recheck_periods,
                 "consolidation_alerts": consolidation_alerts,
                 "verified_periods": verified_periods,
-                "u295_lower_structural_witnesses": u295_lower_structural_witnesses,
-                "u295_lower_structural_witness_count": len(u295_lower_structural_witnesses),
+                "lower_point_witnesses": lower_point_witnesses,
+                "lower_point_witness_count": len(lower_point_witnesses),
                 "recent_rejections": recent_rejections,
                 "processed_symbols": processed_symbols, "processed_periods": processed_periods,
                 "empty_result_symbols": empty_result_symbols,
                 "results_through": results_through,
                 "errors": errors, "rejection_counts": counts,
+                "evaluation_warnings": evaluation_warnings,
+                "source_rejections": source_rejections, "source_pending": source_pending,
                 "semantic_exclusion_count": semantic_exclusions,
                 "lifetime_exclusion_count": lifetime_exclusions,
                 "selection_policy_exclusion_count": policy_exclusions, 'historical_confirmed': historical_confirmed,
                 "observation_count": len(observations),
-                "selected_symbols": len({s["code"] for s in selected})}
+                "selected_symbols": len({(s.get("market", "a"), s["code"]) for s in selected})}
 
     def evidence(self, source, code, frequency, point_id, *, market="a"):
         result = self.results(available=True)
         if result.get("run_id") != source:
             raise ValueError("该结果已被新一轮选股替换，请刷新选股页面")
-        candidate = next((row for row in [*result["selected"], *result["observations"], *result.get('historical_confirmed', []),
-                                          *result.get("entry_waiting", [])]
+        candidate = next((row for row in [*result["selected"], *result["observations"], *result.get('historical_confirmed', [])]
                           if row["code"] == code and row.get("market", "a") == market and (row["frequency"] == frequency
                               or frequency == "1m" and row.get("nested_confirmation", {}).get("strategy") == STRATEGY)
                           and row["point"]["point_id"] == point_id and row.get("evidence_available")), None)
@@ -1031,19 +1056,6 @@ class ScreeningManager:
                                  if center["center_id"] == expected_point.get("center_id")), None)
             if saved_center != candidate.get("center"):
                 raise ValueError("候选记录与保存的中枢证据不一致")
-        if (not lower and is_confirmed(expected_point) and expected_point.get("point_type") == "3buy"
-                and expected_point.get("structural_level", 0) > 0):
-            saved_precision = next((state for level in snapshot["levels"]
-                                    for state in level.get("third_point_entry_precision_rule_states", ())
-                                    if state["point_id"] == point_id), None)
-            precision_reasons = third_buy_entry_precision_reasons(
-                expected_point, {point_id: saved_precision} if saved_precision else {},
-                snapshot["source_closed_at"])
-            expected_reasons = (["THIRD_ENTRY_PRECISION_PENDING"]
-                                if candidate.get("entry_waiting") else [])
-            if (saved_precision != candidate.get("entry_precision_evidence")
-                    or precision_reasons != expected_reasons):
-                raise ValueError("候选记录与保存的三买入场证据不一致")
         bars = [[int(row.date.timestamp()), float(row.open), float(row.high), float(row.low), float(row.close), float(row.volume)]
                 for row in frame.itertuples(index=False)]
         return {"source": source, "candidate": candidate, "focus_point": expected_point,
@@ -1054,18 +1066,17 @@ class ScreeningManager:
                              "source_closed_at": snapshot["source_closed_at"], "input_revision_state": "not_rechecked"}}
 
     def evidence_history(self, source, code, frequency, point_id, *, first, start, end, market="a"):
-        """Adapt saved chart geometry to the shared TradingView history contract.
+        """适配保存的图表几何结构至共享的TradingView历史合约。
 
-        This path never calls a market feed or recomputes historical structure.
-        It intentionally cannot fall back to live data on a missing proof.
+        这条路径从未调用市场行情或重新计算历史结构。
+        它故意不能在缺失证明时回退到实时数据。
         """
         payload = self.evidence(source, code, frequency, point_id, market=market)
         snapshot, bars = with_point_exit_plans(payload["snapshot"]), payload["bars"]
         geometry = snapshot.get("chart")
         if not geometry:
             raise ValueError("本轮旧结果未保存完整画线数据，请切换当前行情图表")
-        # Intraday QMT timestamps label candle closes. The shared datafeed
-        # converts them to chart starts exactly as on the analysis page.
+        # 日内 QMT 时间戳标记K线收盘。共享数据流将其转换为图表起始时间，与分析页面完全一致。
         duration = {"1m": 60, "5m": 300, "30m": 1800}[frequency]
         indices = [i for i, bar in enumerate(bars) if first or start <= bar[0] - duration < end]
         if not indices:
@@ -1089,22 +1100,46 @@ class ScreeningManager:
                 **({"strict_structure": frozen_structure}
                    if authoritative else {})}
 
-    def start(self, body, *, external_notifications=True, force_rebuild=False, monitor_periods=None, holding_snapshot=None, due_periods=None, deadline_at=None, source_prefetch=None):
+    def start(self, body, *, external_notifications=True, force_rebuild=False, monitor_periods=None,
+              holding_snapshot=None, due_periods=None, deadline_at=None, source_prefetch=None,
+              scheduled_cutoff=None, concurrent_screening_run=None, verified_close_codes=None,
+              next_bar_priority_codes=None):
+        runtime = self._runtime_source_status(force=True)
+        if not runtime['runtime_current']:
+            raise RuntimeError(runtime['runtime_message'])
         if type(external_notifications) is not bool:
             raise ValueError("外部通知选项必须是布尔值")
         if type(force_rebuild) is not bool:
             raise ValueError("重新计算选项必须是布尔值")
         if deadline_at is not None:
-            if (self._reuse_workers or type(deadline_at) not in (int, float)
+            if (self._reuse_workers and not self._intraday_discovery or type(deadline_at) not in (int, float)
                     or not math.isfinite(deadline_at) or deadline_at <= self._now().timestamp()):
-                raise ValueError('午间选股截止时间无效')
-        # Evidence requests belong to the private monitor transport, not to
-        # public stock-selection preferences. Keep the public validator strict.
+                raise ValueError('盘中发现截止时间无效' if self._intraday_discovery else '午间选股截止时间无效')
+        # 证据请求属于私有监控传输，不属于公开选股偏好。保持公开验证器严格。
         warning_periods = {}
         if self._reuse_workers and isinstance(body, dict):
             body = dict(body)
             warning_periods = body.pop('_warning_evidence_periods', {})
         settings = validate_settings(body, max_codes=self._max_codes)
+        if scheduled_cutoff is not None and (
+            self._reuse_workers or settings['scope'] not in {'all_a', 'all_a_watchlist'}
+            or type(scheduled_cutoff) is not int or not 0 < scheduled_cutoff <= self._now().timestamp()
+        ):
+            raise ValueError('定时全市场选股截止时间无效')
+        if verified_close_codes is not None and (
+            scheduled_cutoff is None or '5m' not in settings['frequencies'] or not isinstance(verified_close_codes, list)
+            or any(not isinstance(code, str) or not re.fullmatch(r'(?:SH|SZ|BJ)\.[0-9]{6}', code) for code in verified_close_codes)
+        ):
+            raise ValueError('同收盘优先队列的股票范围无效')
+        if concurrent_screening_run is not None and (
+            not self._intraday_discovery or settings['workers'] != 1 or not isinstance(concurrent_screening_run, str)
+            or not re.fullmatch(r'[0-9a-f]{32}', concurrent_screening_run)
+        ):
+            raise ValueError('池外发现共享的定时批次无效')
+        if self._intraday_discovery and (settings['scope'] != 'symbols' or not set(settings['frequencies']) <= set(SCREENING_PERIODS)
+                or settings['strategy'] != DIRECT_STRATEGY or not set(settings['point_types']) <= {'1buy','2buy','3buy'}
+                or any(row['market'] != 'a' for row in settings['symbols']) or holding_snapshot is None or external_notifications):
+            raise ValueError('池外发现只接受已核实范围内的 A 股 5m、30m 买点任务')
         if source_prefetch is not None:
             from chanlun.screening.source_prefetch import validate_hint
             if not self._reuse_workers or not 1 <= len(settings.get('symbols', ())) <= 64:
@@ -1116,12 +1151,9 @@ class ScreeningManager:
             allowed = {f"{s['market']}:{s['code']}" for s in settings.get('symbols', [])}
             if (settings['scope'] != 'symbols' or not isinstance(warning_periods, dict)
                     or set(warning_periods) - allowed or any(not isinstance(v, list) or not v
-                                                           or any(not isinstance(p, str) or p not in FREQUENCIES for p in v)
+                                                           or any(not isinstance(p, str) or p not in SCREENING_PERIODS for p in v)
                                                            for v in warning_periods.values())):
                 raise ValueError('预警复核证据周期不合法')
-        if not self._reuse_workers:
-            from chanlun.screening.timeframe_policy import screening_settings
-            settings = screening_settings(settings)
         if holding_snapshot is not None:
             from chanlun.screening.markets import validate_symbol
             if (settings['scope']!='symbols' or not isinstance(holding_snapshot,list) or len(holding_snapshot)>10000
@@ -1130,7 +1162,7 @@ class ScreeningManager:
         if monitor_periods:
             allowed={f"{s['market']}:{s['code']}" for s in settings.get('symbols',[])}
             if (settings['scope']!='symbols' or set(monitor_periods)-allowed
-                    or any(not isinstance(v,list) or not v or set(v)-set(FREQUENCIES) for v in monitor_periods.values())):
+                    or any(not isinstance(v,list) or not v or set(v)-set(SCREENING_PERIODS) for v in monitor_periods.values())):
                 raise ValueError('持仓跟踪周期不合法')
             settings['symbols']=[{**s,'_monitor_periods':sorted(set(settings['frequencies'])|set(monitor_periods.get(f"{s['market']}:{s['code']}",[])))}
                                  for s in settings['symbols']]
@@ -1145,13 +1177,23 @@ class ScreeningManager:
                 raise ValueError('监听待更新周期不合法')
             settings['symbols']=[{**s,'_monitor_periods':sorted(set(due_periods[f"{s['market']}:{s['code']}"]))}
                                  for s in settings['symbols']]
+        if next_bar_priority_codes is not None:
+            allowed = {row['code'] for row in settings.get('symbols', ())
+                       if row['market'] == 'a' and '5m' in row.get('_monitor_periods', settings['frequencies'])
+                       and 'a:'+row['code'] not in (holding_snapshot or ())}
+            if (not self._intraday_discovery or not self._reuse_workers
+                    or not isinstance(next_bar_priority_codes, (set, frozenset))
+                    or not next_bar_priority_codes <= allowed):
+                raise ValueError('盘中发现的优先标的超出本批五分钟范围')
+            settings['symbols'] = [{**row, '_next_bar_priority': True} if row['code'] in next_bar_priority_codes
+                                   else row for row in settings['symbols']]
         if source_prefetch is not None:
             from chanlun.screening.source_prefetch import admission_matches_request
             if not admission_matches_request(source_prefetch, {'settings': settings,
                     'holding_snapshot': {'keys': holding_snapshot or []}}):
                 raise ValueError('Source prefetch admission differs from the final monitor batch')
-        # Web scheduling and an official local rerun may use separate managers.
-        # Share the same admission lock before reading or publishing latest.json.
+        # Web scheduling 和官方本地重跑可能使用独立的管理器。
+        # 在读取或发布 latest.json 前共享相同的准入锁。
         dispatch_lock = interprocess_file_lock(self.root / 'worker_dispatch.lock', timeout_seconds=15)
         with self._lock, dispatch_lock:
             if self.status()["status"] in {"starting", "running"}:
@@ -1160,8 +1202,14 @@ class ScreeningManager:
             directory = self.root / run_id
             request = {"run_id": run_id, "observed_at": self._now().isoformat(),
                        "settings": settings, 'verify_completed_inputs': True}
+            if self._intraday_discovery:
+                request.update(intraday_discovery=True, prewarm_rolling_windows=False)
+            if scheduled_cutoff is not None:
+                request['scheduled_cutoff'] = scheduled_cutoff
+            if concurrent_screening_run is not None:
+                request['concurrent_screening_run'] = concurrent_screening_run
             if deadline_at is not None:
-                request.update(deadline_at=deadline_at, deadline_kind='noon')
+                request.update(deadline_at=deadline_at, deadline_kind='discovery' if self._intraday_discovery else 'noon')
             if not self._reuse_workers and settings.get('alert_mode') == 'native_center_signals':
                 request['incremental_periods'] = True
             from chanlun.screening.compute_capacity import budget_request
@@ -1176,12 +1224,12 @@ class ScreeningManager:
             if warning_periods:
                 request['warning_evidence_periods'] = warning_periods
             if not external_notifications:
-                # Run-local delivery policy, independent of stock selection
-                # settings and the user's normal notification preference.
+                # 运行本地交付策略，独立于股票筛选设置和用户的常规通知偏好。
                 request["external_notifications"] = False
             if force_rebuild:
                 request["force_rebuild"] = True
-            write_json(directory / "request.json", request)
+            write_json(directory / "request.json",
+                       {**request, 'verified_close_codes': verified_close_codes} if verified_close_codes else request)
             launch_state = {**request, "status": "starting", "started_at": time.time(), "completed": 0, "total": 0}
             write_json(directory / "status.json", launch_state)
             write_json(self.root / "latest.json", {"run_id": run_id})
@@ -1217,26 +1265,25 @@ class ScreeningManager:
         try:
             return self._status(directory)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, EOFError) as error:
-            # The process/host has accepted this run. Its status file belongs
-            # to that worker; preserve ownership without rewriting its progress.
+            # process/host已经接受了这次运行。它的状态文件属于该工作线程；请保留所有权，无需重写其进度记录。
             _report_start_followup_failure(run_id, 'status read', error)
             return {**launch_state, 'status_unavailable': True,
                     'error': '任务已启动，详细状态暂不可读取，请稍后刷新'}
 
 
     def _warm_after_run(self, directory, process):
-        """Prepare the verified page result after the worker commits its run."""
+        """工作进程提交本批结果后，再准备供页面展示的已核验数据。"""
         try:
             process.wait()
             state = read_state_json(directory / "status.json")
             if state.get("status") == "completed" and self._directory() == directory:
                 self.results(persist=True)
         except Exception:
-            # The page can still build or retry the result on demand.
+            # 页面仍可按需构建或重试结果。
             pass
 
     def referenced_runs(self):
-        """Retain both the selected run and any frozen result reader in use."""
+        """保留所选运行及正在使用的任何冻结结果读取器。"""
         paths=[self._directory()]
         with self._results_lock:
             if self._results_key:
@@ -1244,7 +1291,8 @@ class ScreeningManager:
             reader=self._progressive_results
             if reader is not None:
                 for context in (reader.context,reader.requested_context):
-                    if context:paths.append(context[0])
+                    if context:
+                        paths.append(context[0])
         root=self.root.resolve()
         return {Path(path).name for path in paths if path and Path(path).resolve().parent==root
                 and re.fullmatch(r'[a-f0-9]{32}',Path(path).name)}
@@ -1256,8 +1304,8 @@ class ScreeningManager:
                 release(self.root)
 
     def handoff_for_priority(self, expected_run, control):
-        """Only the monitor's verified priority decision requests a soft handoff."""
-        from chanlun.screening.priority_handoff import publish_handoff
+        """仅监控器验证的优先级请求会触发软切换。"""
+        from chanlun.screening.worker_transport import publish_handoff
         with self._lock:
             directory = self._directory()
             if directory is None or directory.name != expected_run:
@@ -1272,7 +1320,7 @@ class ScreeningManager:
                     raise ValueError('Soft handoff requires a current private monitor')
                 publish_handoff(directory, read_state_json(directory / 'request.json'), control)
             except (OSError, ValueError, TypeError, KeyError):
-                # Invalid/missing control can never authorize a grace period.
+                # 无效/缺失的控制永远无法授权宽限期。
                 (directory / 'cancel').touch()
 
     def cancel(self):

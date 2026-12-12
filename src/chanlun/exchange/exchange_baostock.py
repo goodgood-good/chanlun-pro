@@ -12,6 +12,7 @@ from chanlun import fun
 
 from chanlun.exchange.exchange import *
 from chanlun.exchange.kline_precision import normalize_kline_precision
+from chanlun.exchange.trading_session import a_share_quote_session_open
 
 
 @fun.singleton
@@ -47,7 +48,7 @@ class ExchangeBaostock(Exchange):
     def _infer_baostock_type(code: str) -> str:
         """根据 baostock code 前缀推断个股 / ETF。
         - sh.6xxxxx / sz.0xxxxx / sz.3xxxxx (创业板) / bj.4|8xxxxx → stock_cn
-        - sh.5xxxxx / sz.1xxxxx → etf_cn
+        sh.5xxxxx 和 sz.1xxxxx 归为 etf_cn。
         - 其他保留 unknown，由上层"未识别默认放行"兜底。
         """
         if "." not in code:
@@ -101,22 +102,7 @@ class ExchangeBaostock(Exchange):
         return self.g_all_stocks
 
     def now_trading(self, market: str):
-        """
-        返回当前是否是交易时间
-        周一至周五，09:30-11:30 13:00-15:00
-        """
-        now_dt = datetime.datetime.now()
-        if now_dt.weekday() in [5, 6]:  # 周六日不交易
-            return False
-        hour = now_dt.hour
-        minute = now_dt.minute
-        if hour == 9 and minute >= 30:
-            return True
-        if hour in [10, 13, 14]:
-            return True
-        if hour == 11 and minute < 30:
-            return True
-        return False
+        return a_share_quote_session_open(datetime.datetime.now())
 
     def klines(
         self,
@@ -270,19 +256,3 @@ class ExchangeBaostock(Exchange):
         if data_list:
             return {"code": data_list[0][0], "name": data_list[0][1]}
         return None
-
-    def stock_owner_plate(self, code: str):
-        """
-        股票所属板块信息
-        :param code:
-        :return:
-        """
-        raise Exception("当前交易所接口不支持")
-
-    def plate_stocks(self, code: str):
-        """
-        获取板块股票列表信息
-        :param code: 板块代码
-        :return:
-        """
-        raise Exception("当前交易所接口不支持")

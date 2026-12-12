@@ -1,7 +1,6 @@
-"""Presentation and manual review for the screening workbench.
+"""展示选股工作台结果，支持人工复核。
 
-Publishes current results progressively, retaining labelled previous rows until
-their replacement is checked. Opening the workbench never starts a market scan.
+逐步发布当前结果，保留标记的先前行直到其替换被检查。打开工作台从未开始市场扫描。
 """
 
 from __future__ import annotations
@@ -15,17 +14,17 @@ from pathlib import Path
 import sqlite3
 import threading
 
+from chanlun.cl_utils.point_exits import display_exit_plan
 from chanlun import config
-from chanlun.cl_utils.point_exits import EXIT_PRICE_SOURCES
+from chanlun.screening import POLICY
+from chanlun.screening.interval_evidence import ARCHIVED_POLICY
 
 from .screening import manager
-from . import higher_context
 from .screening_filter_facts import filter_facts
 
 
 REVIEW_FIELDS = {
     "center_judgement": ("UNCERTAIN", "CONFIRMED", "REJECTED"),
-    "trend_judgement": ("UNCERTAIN", "UP", "DOWN", "CONSOLIDATION"),
     "level_judgement": ("UNCERTAIN", "30M", "5M", "1M", "OTHER"),
     "point_judgement": ("UNCERTAIN", "BUY_1", "BUY_2", "BUY_3", "SELL_1", "SELL_2", "SELL_3", "NONE"),
     "decomposition_judgement": ("UNCERTAIN", "SAME_LEVEL", "CENTER", "COMBINED"),
@@ -53,8 +52,11 @@ def _archive_root():
     return config.get_data_path() / "decision_support"
 
 
-def _identity(source, code, frequency, point_id):
-    return hashlib.sha256(json.dumps([source, code, frequency, point_id]).encode()).hexdigest()
+def _identity(source, code, frequency, point_id, *, market=None):
+    fields = [source, code, frequency, point_id]
+    if market is not None:
+        fields.append(market)
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 def _sector_catalog():
@@ -68,45 +70,54 @@ def _sector_catalog():
 def _current_rows(result, source, *, candidate_id=None, include_history=False):
     rows = []
     seen = set()
+    markets = {}
     for item in [*result.get("selected", []), *result.get("observations", []),
-                 *result.get("entry_waiting", []), *(result.get('historical_confirmed', []) if include_history else [])]:
+                 *(result.get('historical_confirmed', []) if include_history else [])]:
         point = item["point"]
         center = item.get("center") or {}
-        identity = _identity(source, item["code"], item["frequency"], point.get("point_id", point.get("render_id")))
+        market = item.get("market", "a")
+        point_id = point.get("point_id") or point.get("render_id")
+        identity = _identity(source, item["code"], item["frequency"], point_id)
+        # 旧复核记录使用四项身份，同码跨市场出现相同点位时为新增记录补入市场。
+        if markets.setdefault(identity, market) != market:
+            identity = _identity(source, item["code"], item["frequency"], point_id, market=market)
         if identity in seen:
             continue
         seen.add(identity)
         if candidate_id is not None and identity != candidate_id:
             continue
         waiting = "observation_validation" in item
-        from chanlun.screening.timeframe_policy import POLICY
         historical = item.get('historical_only') is True
         prior_trade = bool(not historical and result.get('frozen_native_review') and item['frequency'] == '5m'
-                           and item.get('timeframe_policy') != POLICY)
+                           and item.get('timeframe_policy') not in (POLICY, ARCHIVED_POLICY))
         rows.append({
             "id": identity,
             "candidate_evidence_version": hashlib.sha256(json.dumps(item, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:20],
             "code": item["code"], "name": item.get("name", item["code"]), "market": item.get("market", "a"),
             "frequency": item["frequency"], "point": point,
-            "exit_plan": item.get("exit_plan"), "confirmation_exit_plan": item.get("confirmation_exit_plan"),
+            "exit_plan": display_exit_plan(item.get("exit_plan")),
+            "confirmation_exit_plan": display_exit_plan(item.get("confirmation_exit_plan")),
             "latest_price": item.get("latest_price"), "source_closed_at": item.get("source_closed_at"),
             "input_fingerprint":item.get('input_fingerprint') or (item.get('evidence') or {}).get('input_fingerprint'),
-            '_context_evidence': higher_context.frozen_binding(item, source),
+            **({'higher_context': item['higher_context']} if item.get('higher_context') else {}),
             "gain_pct": item.get("distance_from_anchor_pct"),
             "anchor_age_sessions": item.get("anchor_age_sessions"),
             "confirmation_age_sessions": item.get("confirmation_age_sessions"),
             "confirmation_delay_sessions": item.get("confirmation_delay_sessions"),
             "confirmation_delay_bars": item.get("confirmation_delay_bars"),
+            "confirmation_timing": item.get("confirmation_timing"),
             "audit": item.get("audit", {}),
-            "stage": item.get("selection_status", point["status"] if waiting else "confirmed"),
+            "stage": "approaching" if prior_trade else item.get("selection_status", point["status"] if waiting else "confirmed"),
             "origin": 'history' if historical else "screening", 'historical_only': historical,
             'history': item.get('history'),
             'filter_facts': filter_facts(item),
             "nested_confirmation": item.get("nested_confirmation"),
+            "confirmation_mode": item.get("confirmation_mode"),
             "timeframe_policy": item.get('timeframe_policy'),
             "operating_role": item.get('operating_role') or ('trade' if prior_trade else None),
             "trade_confirmation_pending": prior_trade,
             "background_30m": item.get('background_30m'),
+            "background_diagnostics": item.get('background_diagnostics'),
             'history_repair': item.get('history_repair'),
             'center_sequence': item.get('center_sequence'),
             "selection_available_at": item.get("selection_available_at", point.get("available_at")),
@@ -117,7 +128,6 @@ def _current_rows(result, source, *, candidate_id=None, include_history=False):
             "evidence_chart_available": item.get("evidence_chart_available", False),
             "observation_validation": item.get("observation_validation"),
             "decision_reasons": item.get("decision_reasons", []),
-            "entry_waiting": item.get("entry_waiting", False),
             "operational_macd_risk": item.get("operational_macd_risk"),
             "center": {k: center.get(k) for k in (
                 "state", "center_id", "center_zd_price", "center_zg_price", "center_ended",
@@ -131,24 +141,21 @@ def _current_rows(result, source, *, candidate_id=None, include_history=False):
 
 _POINT_INDEX_FIELDS = (
     "point_id", "center_id", "point_type", "status", "confirmed_at", "available_at", "anchor_at",
-    "anchor_price", "invalidation_price", "evidence_scope", "center_ordinal", "variant", "structural_level",
+    "anchor_price", "invalidation_price", "evidence_scope", "center_ordinal", "variant", "structural_level", "secondary_kind",
+    "parent_point_id", "third_kind",
 )
 
 
-def _compact_rows(rows, compact, *, context=False):
+def _compact_rows(rows, compact):
     if compact:
         fields = {"id", "code", "name", "market", "frequency", "origin", "stage", "latest_price", "candidate_evidence_version",
                   "source_closed_at", "gain_pct", "confirmation_age_sessions", "selection_available_at",
                   "evidence_available", "evidence_chart_available", "operational_macd_risk", "nested_confirmation", "exit_plan",
                   "latest_recheck_at", "latest_recheck_closed_at", "selection_check_version", "refresh_state", "result_source",
-                  'timeframe_policy', 'operating_role', 'background_30m', 'trade_confirmation_pending', 'center_sequence',
+                  'timeframe_policy', 'operating_role', 'confirmation_mode', 'background_30m', 'trade_confirmation_pending', 'center_sequence',
                   'historical_only', 'history', 'confirmation_delay_bars', 'filter_facts'}
         point_fields = _POINT_INDEX_FIELDS
-        if context:
-            # Retain the identity, clocks and leg boundaries required by linkage,
-            # without copying full structural proof into a list response.
-            fields |= {"input_fingerprint", '_context_evidence'}
-            point_fields += ("price_basis_revision", "terminal_start_at")
+        fields.update(('input_fingerprint', 'higher_context'))
         rows = [{**{key: value for key, value in row.items() if key in fields and value is not None},
                  "point": {key: row["point"][key] for key in point_fields if row["point"].get(key) is not None},
                  "detail_loaded": bool(row.get('refresh_state'))} for row in rows]
@@ -159,13 +166,22 @@ def _compact_rows(rows, compact, *, context=False):
                 }}
             nested = row.get("nested_confirmation")
             if nested:
+                witness = nested.get('point') or nested.get('divergence') or {}
+                known_at = witness.get('available_at', nested.get('evidence_available_at'))
+                strength_frequency = (witness.get('strength_frequency')
+                    or (witness.get('divergence') or {}).get('strength_frequency')
+                    or nested.get('strength_frequency'))
                 row["nested_confirmation"] = {key: nested.get(key) for key in (
                     "state", "frequency", 'policy', 'data_errors', 'check_state', 'assessment', 'evidence_type')}
-    return rows if context else [{key:value for key,value in row.items() if key!='_context_evidence'} for row in rows]
+                if type(known_at) is int:
+                    row['nested_confirmation']['evidence_available_at'] = known_at
+                if isinstance(strength_frequency, str) and strength_frequency:
+                    row['nested_confirmation']['strength_frequency'] = strength_frequency
+    return rows
 
 
 def _index_rows(payload, source, *, compact):
-    return _compact_rows(_current_rows(payload, source), compact, context=True)
+    return _compact_rows(_current_rows(payload, source), compact)
 
 
 _INDEX_LOCK = threading.Lock()
@@ -189,12 +205,10 @@ def _published_history(payload, compact):
 
 
 def _published_index(payload, compact):
-    """Reuse one immutable verified snapshot; live checks still run per request.
+    """复用一个不可变的已验证快照；实时检查仍按请求执行。
 
-    ScreeningManager replaces its published payload when source, progress or
-    evidence changes, and deep-copies the projected view for every caller.
-    Holding the object itself also prevents an id from being reused. Active
-    scans are projected afresh, without retaining their preceding full payload.
+    ScreeningManager 在源数据、进度或证据发生变化时替换已发布的载荷，并为每个调用者深拷贝投影视图。
+    持有对象本身也防止ID被重新使用。活跃扫描会被重新投影，不保留其之前的完整载荷。
     """
     global _INDEX_CACHE
     source = payload.get('run_id', 'idle')
@@ -209,18 +223,11 @@ def _published_index(payload, compact):
         return _INDEX_CACHE[1]
 
 
-def _compact_context(context):
-    """The list needs explanations; complete peer evidence belongs in detail."""
-    return {**{key: value for key, value in context.items() if key != "periods"},
-            "periods": [{key: value for key, value in period.items() if key in {
-                "frequency", "role", "state", "label", "source_closed_at", "anchor_aligned",
-                'check_state', 'reason', 'evidence_source',
-            }} for period in context.get("periods", [])]}
 
 
 def _dashboard_projection(payload, compact):
-    # Replacement cursors are only needed while a scan is still filling its
-    # results. A completed list must not copy 16,000 task tuples on each read.
+    from chanlun.screening.evaluation import evaluation_summary
+    # 替换游标仅在扫描仍填充结果时需要。完成的列表在每次读取时不得复制16,000任务元组。
     progressive = payload.get('status') != 'completed' or payload.get('results_loading')
     failed = set()
     for error in payload.get('errors', []):
@@ -235,9 +242,10 @@ def _dashboard_projection(payload, compact):
               'unverified_contract_symbols':len({(r.get('market','a'),r['code']) for r in payload.get('errors',[])
                   if r.get('code') and set(r.get('reasons',[])) & {'SESSION_CALENDAR_UNAVAILABLE','BAR_TIME_LABEL_UNAVAILABLE'}})}
     return {**{key: value for key, value in payload.items() if key not in {
-        "selected", "observations", "historical_confirmed", "entry_waiting", "consolidation_alerts", "processed_symbols", "processed_periods",
-        "u295_lower_structural_witnesses", "recent_rejections", "verified_periods",
-    }}, 'input_coverage':coverage, "_workbench_rows": _published_index(payload, compact),
+        "selected", "observations", "historical_confirmed", "consolidation_alerts", "processed_symbols", "processed_periods",
+        "lower_point_witnesses", "recent_rejections", "verified_periods",
+    }}, 'input_coverage':coverage, 'evaluation_summary': evaluation_summary(payload),
+        "_workbench_rows": _published_index(payload, compact),
         '_workbench_history': _published_history(payload, compact),
         '_workbench_failed': sorted(failed),
         '_workbench_verified': [(r.get('market','a'),r['code'],r['frequency']) for r in payload.get('verified_periods',[])
@@ -247,7 +255,7 @@ def _dashboard_projection(payload, compact):
 
 
 def candidate_detail(source, candidate_id):
-    """Project one verified candidate before copying the full result payload."""
+    """在复制完整的有效载荷之前，项目一已经确认了候选方案的可行性。"""
     def project(payload):
         rows = _current_rows(payload, source, candidate_id=candidate_id, include_history=True)
         return {"candidate": rows[0] if rows else None}
@@ -263,11 +271,7 @@ def candidate_detail(source, candidate_id):
         if unverified:
             raise ValueError("该候选正在复核或最新行情复核失败，核验通过后再显示")
         raise ValueError("最新复核已确认该候选退出，请刷新结果")
-    context=higher_context.event_context(manager,result['candidate'],result.get('source_revision')) if result.get('source_current') and not historical else None
-    short_background = (context or {}).get('background_30m') if result['candidate']['frequency'] == '1m' else None
-    return {"source": source, "candidate": {**{k:v for k,v in result['candidate'].items() if k!='_context_evidence'}, "detail_loaded": True,
-                                              **({'background_30m':short_background} if short_background and not result['candidate'].get('background_30m') else {}),
-                                              **({'higher_context':context} if context else {})},
+    return {"source": source, "candidate": {**result['candidate'], "detail_loaded": True},
             "live_recheck_version": version,
             "evidence_version": result.get("evidence_version"),
             "result_reader_revision": result.get("result_reader_revision")}
@@ -284,27 +288,23 @@ def _live_rows(rows, source, revision, *, preserve_unverified=False):
     for row in rows:
         period = overlay.get(f"{row['market']}:{row['code']}:{row['frequency']}")
         cutoff = row.get("source_closed_at") or 0
-        verified = period and type(period.get("cutoff")) is int and period["cutoff"] >= cutoff
+        reached = period and type(period.get("cutoff")) is int and period["cutoff"] >= cutoff
+        verified = reached and isinstance(period.get("identities"), list)
         identity = None
-        if period and (verified or period.get("unverified_identities")):
+        if reached or period and period.get("unverified_identities"):
             identity = hashlib.sha256(json.dumps([row["market"], row["code"], row["frequency"], row["point"]["point_id"]]).encode()).hexdigest()
-        pending = verified and identity in period.get('pending_identities', ())
-        if verified:
-            if (identity in period.get('inactive_identities', ())
-                    or identity not in period["identities"] and not pending):
-                removed += 1
-                continue
-        if pending or (period and identity in period.get("unverified_identities", ())):
+        # 行情取数失败或点位证据待核时，空名单不能证明点位已经退出。
+        failed = period and period.get("error") and (period.get("failed_cutoff") or period.get("cutoff") or 0) >= cutoff
+        pending = (reached and (not verified or identity in period.get("pending_identities", ()))
+                   or period and identity in period.get("unverified_identities", ()))
+        if failed or pending:
             unverified += 1
             if preserve_unverified:
                 kept.append({**row, 'refresh_state': 'limited', 'result_source': row.get('result_source') or source,
                              'detail_loaded': True, 'evidence_chart_available': False})
             continue
-        if period and period.get("error") and (period.get("failed_cutoff", period.get("cutoff")) or 0) >= cutoff:
-            unverified += 1
-            if preserve_unverified:
-                kept.append({**row, 'refresh_state': 'limited', 'result_source': row.get('result_source') or source,
-                             'detail_loaded': True, 'evidence_chart_available': False})
+        if verified and (identity in period.get("inactive_identities", ()) or identity not in period["identities"]):
+            removed += 1
             continue
         if verified:
             row["latest_recheck_at"] = period["checked_at"]
@@ -334,19 +334,16 @@ def dashboard(*, background=False, compact=False):
     rows, previous_count = display.merge(result, rows, project=partial(_index_rows, compact=compact),
         live_filter=partial(_live_rows, preserve_unverified=True))
     previous_count = sum(bool(row.get('refresh_state')) for row in rows)
-    context = higher_context.snapshot(manager, source, result.get('source_revision'),candidates=rows,
-                                      source_current=result.get('source_current') is True)
     rows = _compact_rows(rows, compact)
     status = {k: v for k, v in result.items() if k not in (
-        "selected", "observations", "entry_waiting", "consolidation_alerts", "recent_rejections", "rejection_counts", "reason_labels", "errors",
+        "selected", "observations", "consolidation_alerts", "recent_rejections", "rejection_counts", "reason_labels", "errors", "evaluation_warnings", "source_rejections", "source_pending",
         "_workbench_rows", "_workbench_history", "historical_confirmed", "_workbench_verified", "_workbench_processed", "_workbench_processed_periods", "_workbench_failed",
-        "processed_symbols", "processed_periods", "u295_lower_structural_witnesses", "verified_periods",
+        "processed_symbols", "processed_periods", "lower_point_witnesses", "verified_periods",
     )}
     status["error_count"] = (result.get("error_count") if result.get("results_loading")
                              else len(result.get("errors", [])))
     status['error_symbol_count'] = len({(row.get('market', 'a'), row['code'])
                                         for row in result.get('errors', [])})
-    status["higher_context_version"] = higher_context.status_version(manager, source)
     status["live_exclusion_count"] = removed
     status["live_unverified_count"] = unverified
     status["live_recheck_version"] = live_version
@@ -354,15 +351,6 @@ def dashboard(*, background=False, compact=False):
     status['current_result_count'] = len(rows) - previous_count
     status['previous_results_loading'] = bool(source != 'idle' and (result.get('status') != 'completed' or result.get('results_loading'))
                                              and display.waiting_for_baseline(source))
-    for row in rows:
-        row['higher_context']=context['rows'].get(row['id']) or {
-            'schema':'native-period-link-v1','primary_frequency':row['frequency'],'category':'unverified',
-            'label':'联动待核验','quality':'pending','priority':5,'periods':[],
-            'notes':['等待对应周期的已核验计算结果。']}
-        if row['frequency'] == '1m' and not row.get('background_30m'):
-            row['background_30m'] = row['higher_context'].get('background_30m')
-        if compact:
-            row['higher_context'] = _compact_context(row['higher_context'])
     sectors, members, catalog_at = _sector_catalog()
     membership = {}
     for sector_id, codes in members.items():
@@ -372,7 +360,9 @@ def dashboard(*, background=False, compact=False):
     symbols = {}
     for row in [*rows, *history]:
         row["sectors"] = membership.get(row["code"], []) if row["market"] == "a" else []
-    for row in rows:
+    current = [row for row in rows if not row.get('refresh_state')]
+    confirmed = [row for row in current if row['stage'] == 'confirmed' and row['point']['status'] == 'confirmed']
+    for row in confirmed:
         for sector_id in row["sectors"]:
             counts[sector_id] += 1
             symbols.setdefault(sector_id, set()).add(row["code"])
@@ -386,12 +376,10 @@ def dashboard(*, background=False, compact=False):
     sector_rows.sort(key=lambda s: (-s["signal_count"], s["name"]))
     return {"source": source, "status": status, "candidates": rows, 'historical_candidates': history, "sectors": sector_rows,
             "compact": compact,
-            "higher_context": {k: v for k, v in context.items() if k != "rows"},
-            "point_exit_sources": EXIT_PRICE_SOURCES,
-            "diagnostics": {key: result.get(key, {} if key != "errors" else [])
-                            for key in ("rejection_counts", "reason_labels", "errors")},
-            "sector_catalog_at": catalog_at, "stage_counts": dict(Counter(r["stage"] for r in rows)),
-            "point_counts": dict(Counter(r["point"]["point_type"] for r in rows))}
+            "diagnostics": {key: result.get(key, [] if key in ('errors', 'evaluation_warnings', 'source_rejections', 'source_pending') else {})
+                            for key in ("rejection_counts", "reason_labels", "errors", "evaluation_warnings", 'source_rejections', 'source_pending')},
+            "sector_catalog_at": catalog_at, "stage_counts": dict(Counter(r["stage"] for r in current)),
+            "point_counts": dict(Counter(r["point"]["point_type"] for r in confirmed))}
 
 
 def _review_db():

@@ -1,9 +1,8 @@
-"""Independent suspension records; missing quotes never prove a suspension.
+"""使用独立的停牌记录核验状态，缺少行情本身不足以证明停牌。
 
-The public disclosure feed supplies actual SUSPEND_START_TIME/END_TIME.
-PREDICT_RESUME_DATE is deliberately not used to exempt future missing bars.
-QMT's aligned suspendFlag also marks unavailable local history and cannot be
-used as independent evidence. One replaceable feed cache is shared by scans.
+公共披露feed提供实际的SUSPEND_START_TIME/END_TIME。
+PREDICT_RESUME_DATE 是故意不用于豁免未来缺失的K线。
+QMT'的对齐 suspendFlag 也标记了不可用的本地历史数据，不能作为独立证据使用。一个可替换的行情缓存被扫描共享。
 """
 from __future__ import annotations
 
@@ -11,7 +10,6 @@ from bisect import bisect_left, bisect_right
 from datetime import datetime
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import time
@@ -31,6 +29,15 @@ def _digest(value):
                                      ensure_ascii=True, allow_nan=False).encode()).hexdigest()
 
 
+def _write_cache(path, data):
+    """用独立临时文件发布已验证的停牌记录。缓存写入失败仍可使用当次证据。"""
+    from chanlun.persistence.state_snapshot import write_json
+    try:
+        write_json(path, {**data, "sha256": _digest(data)})
+    except OSError:
+        pass
+
+
 def _read_cache(path, start, cutoff, *, source_url=SOURCE_URL):
     try:
         data = json.loads(path.read_bytes())
@@ -48,8 +55,7 @@ def _read_cache(path, start, cutoff, *, source_url=SOURCE_URL):
 
 def _fetch_records(start):
     records = []
-    # Chinese public data is reachable directly; do not inherit a foreign
-    # quote provider's proxy or credentials for this anonymous endpoint.
+    # 以独立会话读取公开披露，避免继承其他行情源的代理配置。
     with requests.Session() as session:
         session.trust_env = False
         params = {"reportName": "RPT_CUSTOM_SUSPEND_DATA_INTERFACE", "columns": "ALL",
@@ -102,15 +108,12 @@ def _stock_intervals_from_records(code, records, start, cutoff):
 
 
 def suspension_evidence(code: str, start: int, cutoff: int, *, cache_root=None) -> dict:
-    """Resolve reported intervals for one symbol, retaining feed provenance."""
+    """按交易所和证券类型核验停牌区间，记录来源与校验摘要。"""
     if not re.fullmatch(r"(?:SH|SZ|BJ)\.\d{6}", code) or start > cutoff:
         raise ValueError("suspension request identity is invalid")
-    if code.startswith('SH.5'):
-        from .fund_suspensions import suspension_evidence as fund_evidence
-        return fund_evidence(code,start,cutoff,cache_root=cache_root)
-    if code.startswith(('SH.6', 'SH.9')):
-        from .sse_stock_suspensions import suspension_evidence as stock_evidence
-        return stock_evidence(code, start, cutoff, cache_root=cache_root)
+    if code.startswith(("SH.5", "SH.6", "SH.9")):
+        from .sse_suspensions import suspension_evidence as shanghai_evidence
+        return shanghai_evidence(code, start, cutoff, cache_root=cache_root)
     if code.startswith(('SZ.00', 'SZ.30')):
         from .szse_stock_suspensions import suspension_evidence as stock_evidence
         return stock_evidence(code, start, cutoff, cache_root=cache_root)
@@ -118,7 +121,7 @@ def suspension_evidence(code: str, start: int, cutoff: int, *, cache_root=None) 
 
 
 def latest_suspension_evidence(code, start, cutoff, *, cache_root=None):
-    """Fallback disclosure feed for markets without a verified history API."""
+    """读取缺少交易所历史记录时使用的备用停牌披露。"""
     first = datetime.fromtimestamp(start, CN).date().isoformat()
     if cache_root is None:
         from chanlun import config
@@ -130,27 +133,14 @@ def latest_suspension_evidence(code, start, cutoff, *, cache_root=None):
         try:
             intervals = _stock_intervals_from_records(code, data["records"], start, cutoff)
         except (ValueError, TypeError):
-            # A valid cache hash does not prove that this symbol's dates are
-            # usable. Refresh without discarding records for other symbols.
+            # 一个有效的缓存哈希值并不能保证该“目标”的日期是有效的。可以进行刷新操作，同时不必丢弃其他“目标”的相关记录。
             data = None
     if data is None:
         data = {"schema": SCHEMA, "source_url": SOURCE_URL, "query_from": first,
                 "records": _fetch_records(first), "fetched_at": int(time.time())}
-        # Invalid fetched intervals must not replace the shared cache.
+        # 无效获取的区间不得替换共享缓存。
         intervals = _stock_intervals_from_records(code, data["records"], start, cutoff)
-        temp = path.with_suffix(f".{os.getpid()}.tmp")
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temp.write_text(json.dumps({**data, "sha256": _digest(data)}, ensure_ascii=False,
-                                       allow_nan=False), encoding="utf-8")
-            os.replace(temp, path)
-        except OSError:
-            pass  # The optional feed cache cannot invalidate a fetched record.
-        finally:
-            try:
-                temp.unlink(missing_ok=True)
-            except OSError:
-                pass
+        _write_cache(path, data)
     evidence = {"schema": SCHEMA, "symbol": code, "source_url": SOURCE_URL,
                 "source_page": SOURCE_PAGE, "checked_through": cutoff,
                 "intervals": intervals}
@@ -158,13 +148,12 @@ def latest_suspension_evidence(code, start, cutoff, *, cache_root=None):
 
 
 def exempt_closes(frame, context, expected):
-    """Consume only explicit matching evidence; reject any conflict with trades."""
+    """仅消费明确匹配的证据；拒绝任何与交易冲突的证据。"""
     evidence = frame.attrs.get("screening_suspensions")
     if evidence is None:
         return set()
     try:
-        from .fund_suspensions import SOURCE_URL as FUND_SOURCE_URL
-        from .sse_stock_suspensions import SOURCE_URL as SSE_STOCK_SOURCE_URL
+        from .sse_suspensions import FUND_SOURCE_URL, STOCK_SOURCE_URL as SSE_STOCK_SOURCE_URL
         from .szse_stock_suspensions import SOURCE_URL as SZSE_STOCK_SOURCE_URL
         content = {k: v for k, v in evidence.items() if k != "revision"}
         codes = {context["symbol"]} if "symbol" in context else set(frame.code) if "code" in frame else set()
@@ -190,8 +179,7 @@ def exempt_closes(frame, context, expected):
             if first > last or last > evidence["checked_through"]:
                 raise ValueError("suspension evidence interval is invalid")
             if len(evidence["intervals"]) == 1:
-                # One interval is cheaper to scan directly than to sort two
-                # histories. Keep the common case free of setup overhead.
+                # 一个区间直接扫描比排序两个历史数据更便宜。保持常见情况免于初始化开销。
                 if ((dates - step >= first) & (dates <= last) & (volume > 0)).any():
                     raise ValueError("suspension record conflicts with recorded trades")
                 output.update(at for at in expected if first <= at - step and at <= last)
@@ -205,8 +193,7 @@ def exempt_closes(frame, context, expected):
                 raise ValueError("suspension record conflicts with recorded trades")
             if ordered_expected is None:
                 ordered_expected = sorted(expected)
-            # Each bar must be wholly inside the suspension interval. Reuse
-            # the ordered clocks rather than scanning every bar per record.
+            # 每个K线必须完全处于停牌区间内。重用有序时钟而非每条记录都扫描每个K线。
             output.update(ordered_expected[bisect_left(ordered_expected, lower):bisect_right(ordered_expected, last)])
         return output
     except (KeyError, TypeError, AttributeError) as exc:

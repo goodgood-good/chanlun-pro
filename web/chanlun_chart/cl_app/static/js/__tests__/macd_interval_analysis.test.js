@@ -3,6 +3,34 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {computeStats,parseExport,rawHtfInput,rangeIndices,Controller}=require('../macd_interval_analysis.js');
 
+test('time inputs display and parse Beijing dates across midnight and US DST independently of browser time',()=>{
+  const previousTZ=process.env.TZ;
+  process.env.TZ='America/Los_Angeles';
+  try {
+    for(const [utc,beijing] of [
+      ['2026-11-11T21:00:00Z','2026-11-12T05:00:00'],
+      ['2026-07-15T13:30:00Z','2026-07-15T21:30:00'],
+      ['2026-11-11T14:30:00Z','2026-11-11T22:30:00'],
+    ]) {
+      const c=new Controller({widget:{symbolInterval:()=>({symbol:'us:AAPL.US',interval:'5'})}});
+      c.startTime=Date.parse(utc)/1000;c.endTime=c.startTime+300;
+      const listeners=new Map();
+      c.panel={hidden:false,style:{},innerHTML:'',querySelector:selector=>({
+        addEventListener:(name,fn)=>listeners.set(selector+':'+name,fn),replaceChildren(){},textContent:''}),
+        querySelectorAll:()=>[]};
+      c.render();
+      assert.ok(c.panel.innerHTML.includes('北京时间（UTC+8）'));
+      assert.ok(c.panel.innerHTML.includes('value="'+beijing+'"'));
+      listeners.get('[data-field="start"]:change')({target:{value:beijing}});
+      assert.equal(c.startTime,Date.parse(utc)/1000);
+      listeners.get('[data-field="start"]:change')({target:{value:''}});
+      assert.equal(c.startTime,null);
+    }
+  } finally {
+    if(previousTZ===undefined)delete process.env.TZ;else process.env.TZ=previousTZ;
+  }
+});
+
 test('signed line statistics and histogram areas use each plotted bar exactly once',()=>{
   const r=computeStats([100,200,300,400],[2,3,-1,-4],0,3,{difArr:[-2,-1,1,4],deaArr:[-3,-1,0,2]});
   assert.deepEqual([r.posArea,r.negArea,r.netArea,r.absoluteArea],[5,5,0,10]);

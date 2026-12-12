@@ -1,0 +1,4 @@
+﻿代码,名称,无行情收盘数,交易所披露,处理,历史解析可豁免根数,项目闭合区间判定,披露查询截至,冻结披露抓取时间,交易所来源,冻结文件 SHA256,解析证据 SHA256
+SH.603030,全筑股份,9,12月1日起连续停牌，未给复牌日,当日无K线，不能计算买卖点,0,连续停牌未提供结束日,2026-12-03,2026-12-03 15:07:27,https://query.sse.com.cn/commonSoaQuery.do,6500a11e93fac48b75cf7009de1353f7899ad7af1e6fbcaa2d686f4b9022dcec,e34f25f4b0a8f0310425055efe99a10b9014e9a2af8390dcdbbf4b2bfd8bef84
+SH.688059,华锐精密,9,12月1日起连续停牌，未给复牌日,当日无K线，不能计算买卖点,0,连续停牌未提供结束日,2026-12-03,2026-12-03 15:24:52,https://query.sse.com.cn/commonSoaQuery.do,7816c6cbde1bd8eb8944006fa1afb3b5af322c33f3e3d2e5d54d9ad4f4deca01,3522aedbc64564dd8e10f469d8ac30872f3b0fd23d78fd3d4125b8c776c9648f
+SZ.000877,天山股份,9,12月3日开市停牌，12月4日开市复牌,当日无K线，不能计算买卖点,0,截至12月3日15:00尚未到公告复牌开市时刻,2026-12-03,2026-12-03 15:05:40,https://www.szse.cn/api/report/ShowReport/data,f9594deec9db20d38273192298acb07c21d31eb1a68c78ef9f2e3b74a2afd86e,4a094ea6b3a30bdc6a496701e6a85ad884793fc066e98de25b586f8dc0598157

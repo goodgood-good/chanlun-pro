@@ -11,7 +11,7 @@
     <script src="{{ url_for('static', filename='jquery-3.7.0.min.js') }}?asset={{ static_asset_token }}"></script>
     <script src="{{ url_for('static', filename='layui.js') }}?asset={{ static_asset_token }}"></script>
     {% include 'dark.html' %}
-    {% include 'workspace_head.html' %}
+    {% with device_profile_loaded=true %}{% include 'workspace_head.html' %}{% endwith %}
   </head>
   <body class="cp-ui zx-manager-page">
     {% include 'workspace_nav.html' %}

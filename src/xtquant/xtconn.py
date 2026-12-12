@@ -2,10 +2,10 @@
 
 from .xtdatacenter import try_create_client
 
-### config
+# ## 配置
 localhost = '127.0.0.1'
 
-### function
+# ## 函数
 status_callback = None
 
 def try_create_connection(addr):
@@ -42,10 +42,10 @@ def scan_all_server_instance():
     '''
     扫描当前环境下所有XTQuant服务实例
 
-    return: list
-        [ config1, config2,... ]
+    return: 列表
+        配置列表示例：[config1, config2, ...]。
 
-        config: dict
+        config: 字典
             {
                 'ip': '127.0.0.1', 'port': 58610,
                 'is_running': False,
@@ -108,8 +108,7 @@ def get_internal_server_addr():
     '''
     获取内部XTQuant服务地址
 
-    return: str
-        '127.0.0.1:58610'
+    返回值：字符串 '127.0.0.1:58610'
     '''
     try:
         from .xtdatacenter import get_local_server_port
@@ -125,7 +124,7 @@ def scan_available_server_addr():
     '''
     扫描当前环境下可用的XTQuant服务实例
 
-    return: list
+    return: 列表
         [ '0.0.0.0:58610', '0.0.0.0:58611', ... ]
     '''
 

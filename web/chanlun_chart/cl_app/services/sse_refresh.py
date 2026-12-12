@@ -33,9 +33,7 @@ def recompute_chart_data(market, code, frequency, cl_config, cache_key):
         _mark_negative_cache,
     )
     try:
-        # The history request owns initial publication. Starting a full SSE
-        # rebuild with no displayed snapshot can take the chart lock first and
-        # block the first candles behind the entire structure calculation.
+        # 历史请求拥有初始发布权。启动一个完整的SSE重建时，若没有显示的快照，可以先获取图表锁，并阻塞整个结构计算后的第一根K线。
         entry = _get_chart_cache_entry_ram_only(cache_key)
         if entry is None or (entry.get("data") or {}).get("_initial_structure_build_id"):
             return None
@@ -44,9 +42,8 @@ def recompute_chart_data(market, code, frequency, cl_config, cache_key):
             and entry["data"].get("strict_structure_mode") == "replace"
             and _cache_entry_recently_validated(entry)
         ):
-            # History, initial builds, and revalidation already fetched this
-            # closed source. Deliver their snapshot immediately; do not start
-            # another full quote/structure job on the stream's first tick.
+            # 历史记录、初始构建结果以及“复核”操作都已经获取到了这些闭源数据。请立即提交他们的快照文件；
+            # 不要在流的第一个周期开始另一个完整的quote/structure任务。
             return entry["data"]
         # 负缓存:退市/新上市等空数据标的 5min 内不再反复拉数据源(审查 L1)。与 tv_history
         # 共享同一负缓存,口径一致;只有 client 连着才会走到这,故不会无谓占用。

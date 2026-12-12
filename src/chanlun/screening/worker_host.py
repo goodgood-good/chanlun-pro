@@ -1,14 +1,17 @@
-"""Own one reusable Windows worker pool for a private monitor run directory."""
+"""在私有监听任务目录下管理一个可复用的 Windows 工作进程池。"""
 from pathlib import Path
 import os
 import re
 import time
 
 from chanlun.persistence.file_lock import interprocess_file_lock, InterprocessLockTimeout
-from .runner import run_screening, source_revision, write_json
+from chanlun.screening.runner import run_screening
+from chanlun.screening.calculation_revision import source_revision
+from chanlun.persistence.state_snapshot import write_json
 from .worker_pool import ReusableWorkerPool
+from .compute_capacity import idle_worker_limit
 from .worker_lifetime import process_identity
-from .state_io import read_state_json
+from chanlun.persistence.state_snapshot import read_state_json
 
 SCHEMA = 'monitor-worker-runtime-v1'
 HOST_FILE = 'worker_host.json'
@@ -61,6 +64,8 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
             process_birth = identity['birth']
             pool = pool_factory(revision)
             last_work = time.monotonic()
+            last_budget = None
+            next_reclaim = last_work
             last_heartbeat = 0.0
 
             def publish(status, run_id=None, *, force=False):
@@ -78,6 +83,10 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
             try:
                 publish('idle', force=True)
                 while True:
+                    keep = None
+                    if last_budget and pool.slots and time.monotonic() >= next_reclaim:
+                        keep = idle_worker_limit(last_budget)
+                        next_reclaim = time.monotonic() + 1
                     with interprocess_file_lock(root/DISPATCH_LOCK, timeout_seconds=15):
                         candidate = pending_run(root)
                         request_runtime = (candidate[1].get('worker_runtime', {}) if candidate else {})
@@ -93,19 +102,20 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
                             if pool.busy:
                                 raise RuntimeError('Monitor coordinator still owns an active worker batch')
                             if pool.closed:
-                                # Failed teardown is not an idle reusable pool.
-                                # Reap all previous children before replacing it.
+                                # 失败的释放不是空闲可重用的池。
+                                # 在替换之前，先收获所有之前的子节点。
                                 pool.close()
                                 pool = pool_factory(revision)
                             directory, request = candidate
-                            # The dispatcher publishes the owner before release
-                            # of this same lock. A ready host is the only writer.
+                            # 调度器在释放此同一锁之前发布所有者。准备好的主机是唯一的写入者。
                             initial = read_optional(directory/'status.json')
                             write_json(directory/'status.json', {**initial, 'worker_pid': os.getpid(),
                                                                 'worker_process_birth': process_birth,
                                                                 'updated_at': time.time()})
                             publish('running', directory.name, force=True)
                     if candidate is None:
+                        if keep is not None:
+                            pool.release_one_idle(keep)
                         publish('idle')
                         time.sleep(poll_seconds)
                         continue
@@ -117,14 +127,15 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
                     from .source_prefetch import run_idle_prefetch
                     run_idle_prefetch(root, directory, candidate[1], pool, revision, generation,
                                       revision_reader=revision_reader)
+                    last_budget = candidate[1].get('compute_budget')
+                    next_reclaim = last_work + 2
             finally:
                 try:
                     pool.close()
                 finally:
                     publish('stopped', force=True)
     except InterprocessLockTimeout:
-        # An existing coordinator still owns this directory. Never run a
-        # second pool or mark its currently owned batch failed from here.
+        # 该目录仍然由某个现有的协调器管理着。请不要运行第二个池，也不要将当前由该协调器管理的批次标记为失败。
         return
 
 

@@ -1,9 +1,9 @@
-------------------------------------------------------------
+-- ----------------------------------------------------------
 -- 逻辑函数
 -- 由脚本引擎预先定义，如果有性能问题，可用C++改写
--- @author zhangjin
+-- @author 张进
 -- @since 2012-9-18
------------------------------------------------------------
+-- ---------------------------------------------------------
 function c_any()
     local count = 0
     local history = FormulaDataCacheBool(1)
@@ -79,7 +79,6 @@ function c_cross()
 end
 
 function iff(condition, v1, v2)
-    --print(type(v1),type(v2))
     if condition then
         return v1;
     else
@@ -109,38 +108,39 @@ end
 
 --todo: 当A, B, C中出现无效值时，金字塔返回无效值，该函数返回false
 --function between(A, B, C)
-    --if (A - B >= 1e-6 and A - C <= 1e-6) or (A - B <= 1e-6 and A - C >= 1e-6) then
-        --return true
-    --else
-        --return false
-    --end
---end
+    -- 如果满足以下条件之一，则继续进行后续操作：A - B >= 1e-6 且 A - C <= 1e-6，
+    -- 或者 A - B <= 1e-6 且 A - C >= 1e-6。
+        -- 返回true
+    -- 否则的话……
+        -- 返回 false
+    -- 结束
+-- 结束
 
 --todo 这三个函数是隐藏的行情函数
 --function isdown(timetag, __formula)
-    --if close(timetag, __formula) - open(timetag, __formula) < 1e-6 then
-        --return true
-    --else
-        --return false
-    --end
---end
+    -- 如果 close(timetag, __formula) - open(timetag, __formula) < 1e-6) 那么
+        -- 返回true
+    -- 否则的话……
+        -- 返回 false
+    -- 结束
+-- 结束
 --
---function isequal(timetag, __formula)
-    ----if close(timetag, __formula) == open(timetag, __formula) then
-    --if math.fabs(close(timetag, __formula) - open(timetag, __formula)) < 1e-6 then
-        --return true
-    --else
-        --return false
-    --end
---end
+-- function isequal(timetag, __formula)
+    -- --if close(timetag, __formula) == open(timetag, __formula) then
+    -- 如果 math.fabs(关闭时间标签, __formula) - 打开时间标签, __formula) < 1e-6，那么
+        -- 返回true
+    -- 否则的话……
+        -- 返回 false
+    -- 结束
+-- 结束
 --
---function isup(timetag, __formula)
-    --if close(timetag, __formula) - open(timetag, __formula) > 1e-6 then
-        --return true
-    --else
-        --return false
-    --end
---end
+-- function isup(timetag, __formula)
+    -- 如果 close(timetag, __formula) - open(timetag, __formula) > 1e-6，那么
+        -- 返回true
+    -- 否则的话……
+        -- 返回 false
+    -- 结束
+-- 结束
 
 function islastbar(timetag, __formula)
     return timetag == __formula:getLastBar()
@@ -156,20 +156,9 @@ function c_last()
     end
     return last
 end
---[[
-function c_longcross(A, B, N)
-    local historyA = FormulaDataCacheDouble(0)
-    local historyB = FormulaDataCacheDouble(0)
-    local lessCount = 0
-    function longcross(A, B, N, type)
-        lessCount, ret = longcross_c(A, B, N, type, historyA, historyB, lessCount)
-        return ret
-    end
-    return longcross
-end
-]]--
 
-function c_longcross(A, B, N) --jch
+
+function c_longcross(A, B, N) -- jch 公式
     local lessCount = 0
     local tmplessCount = 0
     local lastTimetag = -1

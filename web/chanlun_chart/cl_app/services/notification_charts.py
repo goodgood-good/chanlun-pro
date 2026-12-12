@@ -1,4 +1,4 @@
-"""Asynchronous, frozen-evidence charts with expiring capability URLs."""
+"""异步生成冻结证据图表，访问链接按时失效。"""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -24,7 +24,7 @@ class _ChartExpired(Exception):
 
 
 class ChartHistoryPending(Exception):
-    """A bounded history slice finished without producing another sendable PNG."""
+    """一个有上限的历史片段完成，且未产生另一个可发送的PNG。"""
     def __init__(self, coverage):
         self.coverage = coverage or {period: {'state': 'pending'} for period in ('1m','5m','30m')}
         super().__init__('notification background history is not complete')
@@ -41,7 +41,7 @@ def preparing_history_periods(coverage):
 
 
 def history_source_limited(history, present, missing, initial_hash):
-    """A delivered three-panel chart can have a terminal history-source limit."""
+    """所交付的三面板图表可能具有终端的历史-来源限制。"""
     outstanding = missing_history_periods(history)
     return bool(initial_hash and not missing and {'1m', '5m', '30m'} <= set(present)
                 and outstanding and all(history[p].get('state') == 'unsupported' for p in outstanding))
@@ -94,12 +94,14 @@ def _frequency_priority(payload):
 
 
 def _historical_view(payload):
-    try:return int(json.loads(payload).get('historical_chart_only') is True)
-    except (ValueError,TypeError,AttributeError):return 0
+    try:
+        return int(json.loads(payload).get('historical_chart_only') is True)
+    except (ValueError,TypeError,AttributeError):
+        return 0
 
 
 class RenderedChart(bytes):
-    """A real PNG plus the periods which were actually exported into it."""
+    """一个实际的PNG加上实际导出到其中的周期。"""
 
     def __new__(cls, png, *, periods, missing_periods=(), errors=None, primary_frequency=None,
                 history_coverage=None, panels=None):
@@ -131,9 +133,8 @@ class ChartStore:
                 fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(secrets.token_bytes(32))
-                # Both workers may publish their first PNG simultaneously.
-                # Link only a completely written key, never expose an empty
-                # O_EXCL destination to the other publisher.
+                # 两个工作者可能同时发布他们的第一个PNG。
+                # 仅链接一个完全写入的键，绝不将空的O_EXCL目标暴露给其他发布者。
                 try:
                     os.link(temporary, path)
                 except FileExistsError:
@@ -171,8 +172,7 @@ class ChartStore:
                 saved = self.coverage(name)
                 if saved is None or any(saved.get(key) != coverage.get(key) for key in ('periods', 'missing_periods', 'primary_frequency')):
                     raise ValueError('existing image coverage cannot be changed')
-            # A sent image's completeness cannot change when a later render
-            # succeeds. Each content hash owns its original coverage record.
+            # 即使经过后续的渲染处理，图像的完整性也不会发生变化。每个内容哈希值都对应着其原始的覆盖记录。
             if not metadata.exists():
                 temporary = metadata.with_suffix('.' + secrets.token_hex(6) + '.tmp')
                 try:
@@ -203,7 +203,7 @@ class ChartStore:
             return None
 
     def cleanup(self, *, protected_hashes=None):
-        # Standalone callers cannot prove that old pixels are unreferenced.
+        # Standalone callers 无法证明旧像素未被引用。
         if protected_hashes is None or not self.root.is_dir():
             return
         if (not isinstance(protected_hashes, (set, frozenset)) or any(
@@ -217,8 +217,7 @@ class ChartStore:
                         or not re.fullmatch(r'[a-f0-9]{64}', path.stem)
                         or path.resolve().parent != self.root.resolve()):
                     continue
-                # Re-read age under the same lock as publish(), which may have
-                # refreshed an existing content hash after the reference scan.
+                # 重新读取年龄，在与publish()相同的锁下进行，这可能在参考扫描后刷新了现有内容哈希。
                 if self.now() - path.stat().st_mtime > self.lifetime + 86400:
                     path.unlink(missing_ok=True)
                     path.with_suffix('.json').unlink(missing_ok=True)
@@ -234,7 +233,7 @@ class ChartStore:
 
 
 def render_signal_chart(event, runs_root, *, completion=False, history_period=None, previous_history=None):
-    """Export the real TradingView renderer using verified, frozen evidence."""
+    """导出已验证、冻结的 TradingView 渲染器使用证据。"""
     from .tradingview_snapshot import capture, prepare_history_layout, PanelImageCache
     cache = PanelImageCache(event, Path(runs_root).parent / 'chart_panel_cache')
     reused = cache.read()
@@ -263,7 +262,7 @@ def load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
 
 
 def _load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
-    """Reject a stale or mismatched event before opening a browser."""
+    """在打开浏览器之前，可以拒绝那些已经过期或不匹配的事件。"""
     run_id = event.get("evidence_run_id", "")
     if not re.fullmatch(r"[a-f0-9]{32}", run_id):
         raise ValueError("chart evidence run is missing")
@@ -296,7 +295,7 @@ def _load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
     consolidation = event.get("signal_type") == "consolidation_divergence"
     if (event.get('warning_assessment') or {}).get('schema') == 'warning-lifecycle-v1':
         from .warning_lifecycle import warning_reference, read_warning_source
-        from chanlun.core.strict_structure.warning_lifecycle import bind_warning, assess_warning
+        from cl_app.services.warning_lifecycle import bind_warning, assess_warning
         reference = warning_reference(event.get('invalidation_reference') or event)
         summary_only=False
         try:
@@ -304,7 +303,8 @@ def _load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
             hypothesis = bind_warning(original, reference)
         except (OSError,ValueError,KeyError):
             hypothesis=event.get('warning_hypothesis') or (event.get('invalidation_reference') or {}).get('warning_hypothesis')
-            if not allow_summary_reference or not isinstance(hypothesis,dict):raise
+            if not allow_summary_reference or not isinstance(hypothesis,dict):
+                raise
             summary_only=True
         verified = assess_warning(hypothesis, snapshot, frame)
         if verified != event['warning_assessment']:
@@ -339,7 +339,7 @@ def _load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
                                                  'consolidation_checks':checks})
         if any(event.get(k)!=verified[k] for k in ('invalidation_reason_code','invalidation_reason')):
             raise ValueError('invalidation chart reason disagrees with evidence')
-        # The marker denotes the invalidation check, not a still-active preview.
+        # 这个标记表示无效检查的结果，并不代表预览仍然有效。
         return frame,snapshot,{'anchor_at':cutoff,'anchor_price':float(frame.close.iloc[-1]),
                               'reference_anchor_at':reference['anchor_at'],'reference_anchor_price':reference['anchor_price'],
                               'reference_basis_current':reference.get('price_basis_revision')==snapshot['price_basis_revision']}
@@ -347,7 +347,7 @@ def _load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
         matches = [a for a in snapshot.get("native_consolidation_alerts", [])
                    if a.get("hypothesis_id") == event.get("hypothesis_id") and a.get("status") == event.get("stage")]
     else:
-        from chanlun.core.strict_structure.native_point_preview import is_point_preview
+        from chanlun.screening.center_evidence import is_point_preview
         preview = event.get('signal_type') == 'native_point_preview' and event.get('stage') == 'approaching'
         matches = [p for level in snapshot["levels"] for p in level.get("points", [])
                    if p.get("point_id") == event.get("point_id") and
@@ -441,8 +441,7 @@ class NotificationCharts:
             ready=ready and 'updated' in {row[1] for row in db.execute('PRAGMA table_info(jobs)')}
             ready=ready and db.execute("SELECT COUNT(*) FROM settings WHERE k IN ('enabled_at','archive_enabled_at')").fetchone()[0]==2
             if not ready:
-                # Preserve one-time legacy upgrades without giving routine
-                # status reads write access or a long lock wait.
+                # 能够保留那些具有特殊意义的旧版本升级，同时不会允许对其进行常规的读写操作，也不会导致长时间的锁定等待时间。
                 db.close()
                 db=None
                 with self._db(timeout=0.1):
@@ -489,8 +488,7 @@ class NotificationCharts:
                                        (signal_key(event),json.dumps(event,ensure_ascii=False),sent_at)).rowcount > 0
                 job=db.execute('SELECT status,error FROM jobs WHERE id=?',(signal_key(event),)).fetchone()
                 if job and job['status'] in {'failed','expired'}:
-                    # A crash or temporary outbox failure after a terminal job
-                    # write must not leave its combined message waiting forever.
+                    # 在终端作业执行写入操作之后，如果出现崩溃或临时输出盒故障，系统不应一直显示相关的错误信息。
                     self.outbox.finish_inline_chart(event,job['status'],job['error'])
         if inserted:
             self._wake.set()
@@ -539,28 +537,35 @@ class NotificationCharts:
             self.enqueue(events,stamp)
 
     def recover_retained_invalidation_views(self):
-        """Backfill an already-delivered text record without another push."""
+        """Backfill 一个已发送的文本记录，无需再次推送。"""
         marker='native_invalidation_views_v1'
         with self._db() as db:
-            if db.execute('SELECT 1 FROM settings WHERE k=?',(marker,)).fetchone():return
-        if not self.outbox.path.is_file():return
+            if db.execute('SELECT 1 FROM settings WHERE k=?',(marker,)).fetchone():
+                return
+        if not self.outbox.path.is_file():
+            return
         with self.outbox._read_connect() as db:
             rows=db.execute("SELECT p.events,o.sent FROM outbox o JOIN signal_payloads p ON p.outbox_id=o.id "
                 "WHERE o.kind='signals' AND o.status='sent' AND o.sent>=?",(self.outbox.now()-self.store.lifetime,)).fetchall()
         for raw,sent in rows:
-            try:events=json.loads(raw)
-            except (ValueError,TypeError):continue
+            try:
+                events=json.loads(raw)
+            except (ValueError,TypeError):
+                continue
             for original in events if isinstance(events,list) else []:
                 if (not isinstance(original,dict) or original.get('signal_type')!='native_point_preview'
-                        or original.get('stage')!='invalidated'):continue
+                        or original.get('stage')!='invalidated'):
+                            continue
                 event={**original,'historical_chart_only':True}
                 receipt=self.outbox.retained_signal_receipt(event)
-                if receipt is None:continue
+                if receipt is None:
+                    continue
                 from .dingtalk_notifications import signal_key
                 with self._db() as db:
                     db.execute("INSERT OR IGNORE INTO jobs(id,event,status,created) VALUES (?,?,'pending',?)",
                         (signal_key(event),json.dumps(event,ensure_ascii=False),sent))
-        with self._db() as db:db.execute('INSERT OR IGNORE INTO settings VALUES (?,1)',(marker,))
+        with self._db() as db:
+            db.execute('INSERT OR IGNORE INTO settings VALUES (?,1)',(marker,))
         self._history_wake.set()
 
     @staticmethod
@@ -582,19 +587,18 @@ class NotificationCharts:
             db.execute("INSERT OR IGNORE INTO jobs(id,event,status,created,error,updated) VALUES (?,?,'failed',?,?,?)",
                        (failure_id,json.dumps({'outbox_id':identity}),created,error,self.outbox.now()))
         with self.outbox._lock,self.outbox._connect() as db:
-            # Preserve actual text receipts; cancel only unsent malformed work.
-            # A concurrent validator may have replaced the payload meanwhile.
+            # Preserve 实际文本回执；取消仅限未发送的格式错误工作。
+            # 与此同时，另一个验证器可能已经替换了原始负载。
             db.execute("UPDATE outbox SET status=CASE WHEN status='sent' THEN status ELSE 'failed' END,error=? "
                        "WHERE id=? AND status IN ('sent','pending','retry','sending') AND EXISTS "
                        "(SELECT 1 FROM signal_payloads p WHERE p.outbox_id=outbox.id AND p.events=?)",
                        (error,identity,payload))
 
     def process_one(self, lane=None):
-        """One first image or one history slice; at most two across processes.
+        """一个初始图像或一个历史切片；跨进程最多两个。
 
-        Hold the lane lock beyond the SQLite claim lease. Slow provider/browser
-        calls therefore cannot be reclaimed while their owner is still alive.
-        Process exit releases the lock, preserving the existing crash retry.
+        持有车道锁超过SQLite声明租期。因此，缓慢的提供者/浏览器调用在其所有者仍存活期间无法被回收。
+        进程退出会释放锁，保留现有的崩溃重试。
         """
         from chanlun.persistence.file_lock import interprocess_file_lock, InterprocessLockTimeout
         if lane not in (None, 'initial', 'history'):
@@ -614,8 +618,7 @@ class NotificationCharts:
         worker_progress = self.progress if lane == 'initial' else self.history_progress
         holding_symbols = self.outbox._holding_snapshot()
         with self._db(holding_symbols=holding_symbols) as db:
-            # Schema migration precedes an explicit serialized claim. The lane
-            # file lock bounds execution across separate outbox instances too.
+            # Schema迁移在显式序列化声明之前进行。车道文件锁限制了不同出箱实例之间的执行范围。
             db.commit()
             db.execute('BEGIN IMMEDIATE')
             if lane == 'history' and db.execute(
@@ -651,8 +654,8 @@ class NotificationCharts:
         initial_hash = row['initial_image_hash'] or self.outbox.initial_chart_hash(event)
         view_only=event.get('historical_chart_only') is True
         if lane == 'initial' and initial_hash:
-            # The first receipt can survive a crash before the chart job write.
-            # Move recovered completion work out of the latency-sensitive lane.
+            # 第一条回执可在图表任务写入前存活一次崩溃。
+            # 将恢复完成的工作移出延迟敏感的通道。
             with self._db() as db:
                 db.execute("UPDATE jobs SET status='pending',initial_image_hash=?,attempts=?,next_try=0 "
                            "WHERE id=? AND status='running'", (initial_hash,row['attempts'],row['id']))
@@ -692,8 +695,7 @@ class NotificationCharts:
             advanced = signature != progress
             stalls = 0 if advanced else min(stalls + 1, 6)
             progress = signature
-            # A successful page slice/deadline is scheduling, not a rendering
-            # failure. Persist its cursor proof and back off if no progress.
+            # 成功的页面slice/deadline正在等待渲染，而非出现渲染失败的情况。如果仍然没有进展，请暂停该页面的渲染操作。
             attempts = row['attempts']
             retry_delay = 5 if advanced else min(300, 15 * 2 ** stalls)
             return 'pending', '历史范围正在补齐：' + '、'.join(outstanding)
@@ -714,8 +716,7 @@ class NotificationCharts:
                                        (row['attempts'],now+retry_delay(pending),row['id']))
                         if (not skip_waiting and row['error'] == '等待信号有效性复核'
                                 and queued_priority(row['event'], holding_symbols) > 0):
-                            # Preserve due holding priority, then let one
-                            # ready same-lane image proceed if still unknown.
+                            # 保留“持仓”的优先权，如果相关信息仍然不清楚的话，就让同一通道中的图像处理流程继续运行。
                             self._process_one(lane, skip_waiting=True)
                         return True
                     if not valid:
@@ -759,14 +760,14 @@ class NotificationCharts:
                 if view_only:
                     accepted=self.outbox.save_retained_chart_view(event,url)
                 elif initial_hash and (missing or preparing_history_periods(history)):
-                    accepted = True  # Do not send a second partial copy.
+                    accepted = True  # 不要发送第二个部分复制。
                 elif initial_hash and (image_hash == initial_hash or previous
                                       and previous.get('schema') == 'notification-chart-coverage-v2'
                                       and set(previous.get('periods', [])) == {'1m','5m','30m'}
                                       and not previous.get('missing_periods')
                                       and all(previous.get('history_coverage', {}).get(p, {}).get('state')
                                               in ('target_reached','source_exhausted') for p in ('1m','5m','30m'))):
-                    accepted = True  # A committed complete image survived a crash.
+                    accepted = True  # 一个完整的、经过精心设计的图像在崩溃后依然得以保留。
                 else:
                     accepted = (self.outbox.enqueue_chart(event, url, complete=True) if initial_hash
                                 else self.outbox.enqueue_chart(event, url))
@@ -814,8 +815,7 @@ class NotificationCharts:
 
     @contextmanager
     def _read_image_outbox(self):
-        # Cleanup must not run the outbox's compatibility migrations. An
-        # absent/old/unreadable schema means image references are unknown.
+        # 清理操作不得执行输出盒的兼容性迁移。absent/old/unreadable模式意味着图像引用是未知的。
         db = sqlite3.connect(self.outbox.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.1)
         try:
             db.execute('BEGIN')
@@ -824,12 +824,10 @@ class NotificationCharts:
             db.close()
 
     def cleanup(self):
-        """Expire historical diagnostics even when no new charts are generated."""
+        """即使在没有生成新的图表的情况下，也会失效历史诊断数据。"""
         image_cleanup_error = ''
         try:
-            # Commit job retirement before deleting any image. Otherwise a
-            # later transaction rollback could restore a job referencing a
-            # PNG already removed from disk.
+            # 提交作业停用后再删除任何图像。否则后续事务回滚可能会恢复一个引用已从磁盘删除的PNG的作业。
             with self._db() as db:
                 db.execute("DELETE FROM jobs WHERE status IN ('ready','limited','failed','expired') AND COALESCE(updated,created)<?",
                            (self.outbox.now()-8*86400,))
@@ -997,8 +995,8 @@ class NotificationCharts:
                                     "SELECT MIN(next_try) FROM jobs WHERE status IN ('pending','running') AND " + condition
                                 ).fetchone()[0]
                             if lane == 'history' and not processed and next_attempt_at is not None and next_attempt_at <= self.outbox.now():
-                                # Initial jobs or another process own the lane.
-                                # Yield without spinning on a due history task.
+                                # 初始任务或另一个进程拥有该通道。
+                                # 在给定历史条件下，无需旋转即可获得收益。
                                 next_attempt_at = self.outbox.now() + .25
                         if lane == 'history':
                             try:
@@ -1006,8 +1004,8 @@ class NotificationCharts:
                             except (OSError,sqlite3.Error):
                                 self._archive_error='原始证据归档暂不可用，正在等待恢复'
                     if next_attempt_at is not None:
-                        # Neither lane idles between ready work of its own.
-                        # Recompute after archiving so its work is not waited twice.
+                        # 每条线路在准备好之后都会立即开始工作，不会处于闲置状态。
+                        # 重新计算是在归档之后进行，以避免工作被重复等待。
                         wait_seconds = max(0.01, min(2.0, next_attempt_at - self.outbox.now()))
                 except (OSError,ValueError,sqlite3.Error):
                     if lane == 'initial':

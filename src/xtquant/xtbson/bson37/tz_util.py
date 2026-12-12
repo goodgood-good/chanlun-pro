@@ -1,18 +1,9 @@
-# Copyright 2010-2015 MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2010-2015 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Timezone related utilities for BSON."""
+"""时间相关工具用于 BSON。"""
 
 from datetime import datetime, timedelta, tzinfo
 from typing import Optional, Tuple, Union
@@ -21,11 +12,11 @@ ZERO: timedelta = timedelta(0)
 
 
 class FixedOffset(tzinfo):
-    """Fixed offset timezone, in minutes east from UTC.
+    """固定偏移时区，以分钟为单位东偏 UTC。
 
-    Implementation based from the Python `standard library documentation
+    基于 Python 的标准库文档实现
     <http://docs.python.org/library/datetime.html#tzinfo-objects>`_.
-    Defining __getinitargs__ enables pickling / copying.
+    定义 __getinitargs__ 可以启用序列化 / 复制。
     """
 
     def __init__(self, offset: Union[float, timedelta], name: str) -> None:
@@ -49,4 +40,4 @@ class FixedOffset(tzinfo):
 
 
 utc: FixedOffset = FixedOffset(0, "UTC")
-"""Fixed offset timezone representing UTC."""
+"""固定偏移时区，表示 UTC。"""

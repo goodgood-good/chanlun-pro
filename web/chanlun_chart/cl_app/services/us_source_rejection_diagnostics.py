@@ -1,4 +1,4 @@
-"""Bounded, best-effort US source rejection logs for owned compute children."""
+"""限量记录子计算进程中美股行情源拒绝数据的原因，诊断写入失败不影响计算。"""
 
 from functools import wraps
 import logging
@@ -19,8 +19,7 @@ _STATIC_REASONS = {
 
 
 def _reason(error, original):
-    # A provider may raise the same text. Only the original reader's own
-    # terminal raise site is evidence of one of its static validation rejects.
+    # A provider 可能抛出相同的文本。只有原始读者自己的终端抛出位置是其静态验证拒绝的证据。
     trace = error.__traceback__
     while trace is not None and trace.tb_next is not None:
         trace = trace.tb_next
@@ -57,22 +56,20 @@ def _safe_frequency(value):
 
 def _wrap_read(original):
     @wraps(original)
-    def read(self, name, code, frequency, start_date, end_date, args):
+    def read(self, name, code, frequency, *args, **kwargs):
         try:
-            return original(self, name, code, frequency, start_date, end_date, args)
+            return original(self, name, code, frequency, *args, **kwargs)
         except Exception as error:
             try:
                 provider = name if type(name) is str and name in {"usmart", "longbridge"} else "unknown"
-                # Never attach the exception, traceback, request arguments,
-                # dates, SDK text, or arbitrary SDK error codes to the record.
+                # 永远不要将异常、堆栈跟踪、请求参数、日期、SDK文本或任意SDK错误代码附加到记录中。
                 _LOGGER.warning(
                     "us_source_rejection provider=%s code=%s frequency=%s reason=%s",
                     provider, _safe_code(code), _safe_frequency(frequency),
                     _reason(error, original),
                 )
             except BaseException:
-                # Diagnostics cannot replace the original failure, including
-                # cancellation, even if a logging handler itself fails.
+                # 诊断结果无法替代原始的故障原因，包括取消操作在内。即使日志处理程序本身出现了故障，诊断结果仍然无法替代原始的问题。
                 pass
             raise
 
@@ -88,13 +85,12 @@ def install_source_rejection_diagnostics():
             DualUSHistory._read = _wrap_read(DualUSHistory._read)
         return True
     except Exception:
-        # A diagnostic import/install failure must not disable the worker.
+        # 诊断错误import/install绝不能导致工作线程被禁用。
         return False
 
 
 def diagnostic_reusable_worker(connection):
-    # This importable spawn target runs in each owned compute child. Installing
-    # only in the coordinator's main() would not survive Windows spawn.
+    # 此可导入的启动目标在每个拥有的计算子进程中运行。仅在协调器的main()中安装将无法在Windows启动时存活。
     install_source_rejection_diagnostics()
     from chanlun.screening.worker_pool import reusable_worker
 

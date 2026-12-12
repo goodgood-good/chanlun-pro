@@ -1,8 +1,7 @@
-"""Shared, bounded native-minute preparation for canonical US intraday bars.
+"""统一准备已收盘的美股原始分钟行情，用于合成标准日内 K 线。
 
-Only uSMART type1 opening-labelled rows enter this store. Native type2/type5
-bars and old frozen notification frames cannot be relabelled into this basis.
-Each caller advances a bounded slice; incomplete history is explicit pending.
+仅 uSMART 类型1带有开盘标记的行进入此存储。原生 type2/type5 K线和旧的冻结通知帧无法被重新标记为本基础。
+每个调用者推进一个有上限的切片；未完成的历史是显式的待处理。
 """
 from __future__ import annotations
 
@@ -28,8 +27,7 @@ RAW_SCHEMA = 'usmart-shared-native-open-minutes-v1'
 META = '_usmart_canonical_source'
 VALUES = ['open', 'high', 'low', 'close', 'volume']
 COLUMNS = ['date', 'frequency', 'code', *VALUES]
-# Exact pre-migration raw cache contracts; these are numeric native1m caches,
-# not signal snapshots. Only fresh, hash-verified files may seed preparation.
+# 这些是精确的迁移前原始缓存合约；它们属于数值型本地缓存，而非信号快照。只有经过哈希验证的新文件才能用于准备过程。
 LEGACY_REVISIONS = ('e23574fc60bb6618bdac72b8383af620852760d7d0a8c361375652832888d9e7',
                     '419f65393b2c651d5d3b2b0772f25cdde7d5b406e204a404039359bc6a2e25ac')
 
@@ -59,8 +57,7 @@ def _fingerprint(frame):
 
 
 def _same_values(left, right):
-    # Parquet/legacy minutes can store integer volume as float. Compare exact
-    # values, not pandas dtypes; no price tolerance or rounding is permitted.
+    # 旧分钟文件可能以浮点数保存整数成交量。逐值精确比较，允许同一位置同时缺失。
     return bool((left.eq(right) | (left.isna() & right.isna())).all().all())
 
 
@@ -247,12 +244,10 @@ class CanonicalUSmartHistory:
 
     @staticmethod
     def _merge_recovery(raw, page, meta, invalid):
-        """Replace a provider page only while its valid overlap has the same basis.
+        """替换提供者页面仅当其有效重叠部分具有相同基础时。
 
-        A change to any normal neighbour, or insufficient overlap, invalidates
-        the old cache. Rebuild from the head instead of joining revised history
-        to unverified prices elsewhere. Known invalid values are never repaired
-        locally: the entire replacement page must come from the provider.
+        任何正常邻居的更改，或重叠不足，均会使旧缓存失效。应从头开始重建，而不是将修订的历史与未经验证的价格其他部分连接。已知无效的值永远不会被修复。
+        locally: 全页替换必须来自提供者。
         """
         old, fresh = raw.set_index('date'), page.set_index('date')
         common = old.index.intersection(fresh.index)
@@ -265,7 +260,7 @@ class CanonicalUSmartHistory:
             meta.clear()
             meta['rebuilding'] = True
             return _empty(), True
-        # Do not advance the history frontier or infer an origin from a repair.
+        # 不要推进历史前沿或从修复中推断出原点。
         merged = pd.concat([raw, page], ignore_index=True).drop_duplicates('date', keep='last').sort_values('date').reset_index(drop=True)
         merged.attrs = {'bar_time_label': 'start'}
         return merged, False
@@ -280,8 +275,7 @@ class CanonicalUSmartHistory:
         if target_rows is not None and not all_origin:
             expected_start = expected_closed_window_start(frequency, cutoff, target_rows)
             beginning = expected_start if beginning is None else max(beginning, expected_start)
-        # Keep the predecessor: otherwise a missing first expected minute can
-        # be mistaken for the source's paginated left boundary.
+        # 保持前驱：否则缺失的第一个预期分钟可能被误认为源的分页左边界。
         frame, diagnostic = aggregate_closed_us_minutes(visible, frequency, cutoff, start=beginning)
         frame = canonical_metadata(frame, code, right)
         invalid = any(diagnostic.get(key, 0) for key in ('missing_minute_count','duplicate_minute_count','invalid_minute_count'))
@@ -363,8 +357,7 @@ class CanonicalUSmartHistory:
                     try:
                         page = self._page(code, cursor, right, count, deadline)
                     except USmartRateLimitTimeout as exc:
-                        # Local admission exhausted this slice, not the data
-                        # source. Previously saved minutes remain resumable.
+                        # 本地准入已耗尽此切片，而非数据源。 previously saved minutes 剩余可恢复。
                         admission_timeout = exc
                         break
                     except TimeoutError:
@@ -380,7 +373,7 @@ class CanonicalUSmartHistory:
                         raise
                     if page.empty:
                         if recovery:
-                            # An empty interior page is not the source origin.
+                            # 一个空内页不是源起点。
                             self._record_recovery(meta, faults, [target])
                             attempted.add(target)
                             self._save(path, raw, meta)
@@ -415,7 +408,7 @@ class CanonicalUSmartHistory:
                     head = False
                 frame, coverage = self._view(raw, meta, code, frequency, cutoff, right, target_from, all_origin, target_rows)
                 if self._recovery_due(meta, self._faults(coverage), attempted, force=force):
-                    # More interior pages can advance in another bounded slice.
+                    # 本轮配额用尽时，把尚未读取的区间内分页留到下一轮继续。
                     coverage.update(complete=False, can_resume=True, reason='preparing')
                 if head or admission_timeout is not None:
                     coverage.update(complete=False, can_resume=True, reason='deadline')
@@ -427,7 +420,6 @@ class CanonicalUSmartHistory:
             frame, coverage = self._view(raw, meta, code, frequency, cutoff, right, target_from, all_origin, target_rows)
             coverage['lock_wait'] = True
             if force or self._faults(coverage):
-                # Another writer may be verifying the bad page. Lock admission
-                # is preparation work, not another failed source observation.
+                # 另一个写入者可能在验证坏页。锁准入是准备工作的，不是另一个失败的源观察。
                 coverage.update(complete=False, can_resume=True, reason='preparing')
             return frame, coverage

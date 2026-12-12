@@ -34,9 +34,7 @@ class CL_Kline_Process:
         # 供下游增量计算使用的进程内数据代次。每次实际处理新增/更新原始 K 后
         # 单调递增；旧 pickle 没有该字段时由 property 安全回退到 0。
         self._structure_revision: int = 0
-        # L065 82–100 的方向定义需要此前不包含的 K 线。没有前情时
-        # 分别保留向上、向下两个假设，输出共同几何及带候选证据的左肩。
-        # 这是对资料缺失的工程处理，不是作者规定的第三种包含方向。
+        # 缺少前一组非包含 K 线时，同时保留向上与向下假设，只发布共有几何和相应左肩证据。
         self._initial_direction = _initial_direction
         self._initial_variants = ()
         self._initial_signature = None
@@ -70,9 +68,7 @@ class CL_Kline_Process:
 
     @staticmethod
     def _initial_geometry(k):
-        # L062 37–61 的分型只比较高低价；保留极值的实际时间/坐标，
-        # 防止把不同位置的同价 K 线混为一根。原始成员归属另行保存，
-        # 不能因为成员不同而丢掉两种初始前情都已经确定的左肩。
+        # 以高低价判定分型，保留同价极值各自的实际位置。两种初始方向共同确认的左肩可直接使用。
         return k.h, k.l, k.date, k.k_index
 
     def _process_without_initial_context(self, src_klines):

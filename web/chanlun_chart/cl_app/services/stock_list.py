@@ -50,10 +50,9 @@ _KNOWN_A_INSTRUMENT_TYPES = frozenset(
     {"stock_cn", "etf_cn", "index_cn", "fund_cn", "unsupported_cn"}
 )
 
-# The ordinary application runtime owns a deliberately small identity catalog.
-# These are the same explicit symbols as the focused real-data validation
-# profile; keeping the tuple here makes cold startup independent from a large
-# on-disk catalog and, critically, from ``ExchangeQMT.all_stocks()``.
+# 普通应用运行时拥有一个刻意保持较小的标识符目录。
+# 这些是与聚焦的实盘验证配置相同的显式符号；在此处保留元组可以使冷启动独立于大型磁盘目录，
+# 并且关键的是独立于``ExchangeQMT.all_stocks()``。
 DEFAULT_VALIDATION_SYMBOL_CODES = (
     "SZ.000932",
     "SZ.000923",
@@ -71,9 +70,7 @@ DEFAULT_VALIDATION_SYMBOL_CODES = (
 BOUNDED_VALIDATION_CATALOG = "BOUNDED_VALIDATION_CATALOG"
 FULL_IDENTITY_CATALOG = "FULL_IDENTITY_CATALOG"
 
-# Secure process defaults.  ``create_app`` re-applies its effective config
-# before any preload thread can start, so stale module/cache state from another
-# app factory cannot silently widen the catalog.
+# 安全进程默认设置。``create_app``在任何预加载线程启动前都会重新应用其有效配置，因此其他应用工厂中的过时模块/缓存状态无法静默地扩展目录。
 _symbol_catalog_mode = BOUNDED_VALIDATION_CATALOG
 _symbol_catalog_codes_by_exchange = {
     "a": DEFAULT_VALIDATION_SYMBOL_CODES,
@@ -139,7 +136,7 @@ _symbol_runtime_closed = False
 
 
 def _catalog_scope_snapshot(exchange: str) -> tuple[str, tuple[str, ...], bool]:
-    """Return the immutable catalog scope without performing external I/O."""
+    """返回不可变的目录作用域，不执行外部I/O操作。"""
 
     with _stock_cache_lock:
         return (
@@ -150,7 +147,7 @@ def _catalog_scope_snapshot(exchange: str) -> tuple[str, tuple[str, ...], bool]:
 
 
 def _project_rows_to_catalog_scope(exchange: str, rows):
-    """Project restored/last-known rows onto the current bounded admission."""
+    """项目 restored/last-known 行映射到当前有上限的准入。"""
 
     mode, admitted_codes, _authorized = _catalog_scope_snapshot(exchange)
     if mode == FULL_IDENTITY_CATALOG:
@@ -176,11 +173,10 @@ def configure_symbol_catalog(
     validation_codes=None,
     full_catalog_authorized: bool = False,
 ) -> dict[str, object]:
-    """Install the process catalog scope before any preload work starts.
+    """安装进程目录范围在任何预加载工作开始之前。
 
-    Ordinary mode always admits an explicit A-share cohort capped at twelve.
-    Full identity enumeration is a separate boolean authorization; it is never
-    inferred from screening/full-coverage settings.
+    普通模式始终允许明确的A股群体，上限为十二。
+    全身份枚举是一种独立的布尔授权；它 never 从 screening/full-coverage 设置推断得出。
     """
 
     global _symbol_catalog_mode, _symbol_catalog_codes_by_exchange
@@ -249,6 +245,25 @@ def _cached_symbols_or_empty(exchange: str):
         return stock_cache.get(exchange) or []
 
 
+def cached_a_instrument_types(codes):
+    """从加载的目录中分类整理成员信息，无需获取报价或元数据。"""
+    return {row['code']: row['type'] for row in _cached_symbols_or_empty('a')
+            if row.get('code') in codes and row.get('type') in _KNOWN_A_INSTRUMENT_TYPES}
+
+
+def discovery_stocks(exclude_st):
+    """使用应用的完整股票目录；绝不通过轮询 tick 获取行情。"""
+    from chanlun.screening.runner import is_a_share
+    with _stock_cache_lock:
+        if not _full_catalog_refresh_authorized or _symbol_catalog_mode != FULL_IDENTITY_CATALOG:
+            return []
+        rows = stock_cache.get('a') or ()
+    stocks = {r['code']: r for r in rows if is_a_share(r)}
+    return [{'code': r['code'], 'market': 'a', 'name': r['name']} for r in stocks.values()
+            if isinstance(r.get('name'), str) and r['name'].strip()
+            and (not exclude_st or 'ST' not in r['name'].upper() and '退' not in r['name'])]
+
+
 def get_cached_processed_stock(exchange: str, code: str):
     """无外部 I/O 地返回一个缓存标的。
 
@@ -270,7 +285,7 @@ def get_cached_processed_stock(exchange: str, code: str):
 
 
 def require_preload_markets(markets):
-    """Health-checked markets must load identities even if optional preload is off."""
+    """健康检查的市场必须加载身份，即使可选预加载关闭。"""
     global PRELOAD_EXCHANGES
     required = [market for market in markets if market in _ALL_PRELOAD_EXCHANGES]
     with _stock_cache_lock:
@@ -278,7 +293,7 @@ def require_preload_markets(markets):
 
 
 def get_symbol_readiness(exchange: str):
-    """Return an in-memory snapshot without triggering a refresh or external I/O."""
+    """返回一个内存中的快照，不触发刷新或外部I/O操作。"""
     with _stock_cache_lock:
         cached = stock_cache.get(exchange)
         state = _symbol_states.get(exchange)
@@ -509,9 +524,7 @@ def _warm_cache_from_disk() -> None:
                 f"[stocks_cache] 从磁盘恢复 {exchange} stocks，共 {len(processed)} 条"
             )
             if len(scoped_stocks) != len(raw_stocks):
-                # Atomically replace a legacy broad catalog with its admitted
-                # projection so a later restart cannot resurrect out-of-scope
-                # identities even if its in-memory cache is empty.
+                # 原子性地用已承认的投影替换旧的广义目录，以便后续重启时即使内存缓存为空，也不能恢复超出范围的标识。
                 _save_stocks_to_disk(exchange, scoped_stocks)
         except Exception as e:
             _mark_symbol_degraded(exchange, str(e) or type(e).__name__)
@@ -519,7 +532,7 @@ def _warm_cache_from_disk() -> None:
 
 
 def _authorized_full_catalog_rows(ex, exchange: str):
-    """Enumerate a market only while the independent authorization is live."""
+    """仅在独立授权生效的情况下，才列出该市场的详细信息。"""
 
     mode, _admitted_codes, authorized = _catalog_scope_snapshot(exchange)
     if mode != FULL_IDENTITY_CATALOG or not authorized:
@@ -548,13 +561,10 @@ def _process_stock_list(all_stocks):
 
 
 def _recent_full_disk_cache_covers_scope(exchange: str, cached) -> bool:
-    """Return whether a disk-restored full catalog can skip one startup refresh.
+    """返回是否在磁盘恢复完整目录时可以跳过一次启动刷新。
 
-    Runtime full-catalog authorization remains mandatory and is never restored
-    from disk.  The cache must additionally carry current provenance, an exact
-    row count, and a timestamp no older than one refresh interval.  Periodic
-    rounds still refresh normally because this gate is used only when
-    ``skip_if_disk_warm`` is true.
+    运行时全目录授权仍为必需，且从磁盘 never 恢复。缓存还必须携带当前来源，精确的行数，以及不超过一次刷新间隔的时间戳。周期性轮询仍正常刷新，
+    因为此门禁仅在 ``skip_if_disk_warm`` 为真时使用。
     """
 
     if not cached:
@@ -576,7 +586,7 @@ def _recent_full_disk_cache_covers_scope(exchange: str, cached) -> bool:
 
 
 def _bounded_stock_info_rows(ex, exchange: str, admitted_codes: tuple[str, ...]):
-    """Resolve only explicitly admitted identities, never a market catalog."""
+    """仅解析明确承认的身份，不得作为市场目录。"""
 
     with _stock_cache_lock:
         existing = {
@@ -705,9 +715,7 @@ def _preload_single_exchange(exchange: str, skip_if_disk_warm: bool = False) -> 
                 f"市场 {exchange} 证券身份目录返回空列表，保留现有缓存"
             )
             return
-        # Re-project immediately before publication.  If another app factory
-        # narrows the process scope while a refresh is in flight, its old
-        # result cannot repopulate out-of-scope identities.
+        # Re-project 立即发布前执行。如果另一个 app factory 在刷新过程中缩小进程范围，其旧结果无法重新填充出范围的标识。
         raw_stocks = _project_rows_to_catalog_scope(exchange, raw_stocks)
         processed_stocks = _process_stock_list(raw_stocks)
         if not processed_stocks:
@@ -739,7 +747,7 @@ def _preload_single_exchange(exchange: str, skip_if_disk_warm: bool = False) -> 
 
 
 class SymbolPreloadHandle:
-    """Stoppable singleton handle for the periodic symbol preload loop."""
+    """可停止的单例处理程序，用于周期性符号预加载循环。"""
 
     def __init__(self, stop_event, thread):
         self._stop_event = stop_event
@@ -760,7 +768,7 @@ class SymbolPreloadHandle:
 
 
 def _start_preload_attempt(exchange: str, *, skip_if_disk_warm: bool = False):
-    """Start at most one daemon refresh attempt for a market."""
+    """最多启动一个守护进程刷新尝试。"""
     with _preload_attempts_lock:
         existing = _preload_attempts.get(exchange)
         if existing is not None:
@@ -788,9 +796,7 @@ def _start_preload_attempt(exchange: str, *, skip_if_disk_warm: bool = False):
                         _preload_attempts.pop(exchange, None)
                 with _async_refresh_lock:
                     _async_refresh_in_flight.discard(exchange)
-                # A completed round must not observe `done` before the market
-                # slot is free; otherwise an immediate next round can reuse
-                # the finished attempt and silently skip its refresh.
+                # 一个完成的周期不得在市场时段释放前观察`done`；否则下一个周期可以重用已完成的尝试并静默跳过其刷新。
                 done.set()
 
         thread = threading.Thread(
@@ -841,7 +847,7 @@ def _run_preload_round(stop_event=None, *, skip_if_disk_warm: bool = False) -> b
 
 
 def preload_symbols(stop_event=None):
-    """Periodically refresh configured markets without waiting forever on one market."""
+    """定期更新已配置的市场信息，而无需在一个市场上等待太久。"""
     if not PRELOAD_EXCHANGES:
         LogUtil.info("config.PRELOAD_MARKETS 为空，跳过 symbols 预加载线程")
         return
@@ -871,7 +877,7 @@ def preload_symbols(stop_event=None):
 
 
 def start_symbol_preload_thread():
-    """Start the periodic preload once and return a stoppable shared handle."""
+    """启动一次周期性预加载并返回一个可停止的共享句柄。"""
     global _preload_handle, _symbol_runtime_closed
     with _preload_handle_lock:
         if _preload_handle is not None and _preload_handle.is_alive():
@@ -892,7 +898,7 @@ def start_symbol_preload_thread():
 
 
 def shutdown_symbol_preload(timeout=1.0):
-    """Stop periodic scheduling; hung exchange calls remain bounded daemon attempts."""
+    """停止周期性调度；挂起的交易所调用仍保持有上限的守护进程尝试。"""
     global _preload_handle, _symbol_runtime_closed
     with _preload_handle_lock:
         _symbol_runtime_closed = True
@@ -909,7 +915,7 @@ def shutdown_symbol_preload(timeout=1.0):
     return stopped
 
 def _trigger_async_refresh(exchange: str) -> None:
-    """Start a single bounded, observable refresh attempt for one market."""
+    """启动一次有限范围、可观察的刷新尝试，用于一个市场。"""
     attempt = _start_preload_attempt(exchange)
     if attempt is None:
         return

@@ -1,11 +1,12 @@
-"""Dispatch private monitor jobs to an owned reusable coordinator."""
+"""将私有监听任务交给本服务管理的可复用协调器。"""
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
 
-from chanlun.screening.runner import source_revision, write_json
+from chanlun.screening.calculation_revision import source_revision
+from chanlun.persistence.state_snapshot import write_json
 from chanlun.screening.worker_host import SCHEMA, HOST_FILE, STOP_FILE, read_optional
 from chanlun.screening.worker_lifetime import process_identity
 
@@ -17,14 +18,14 @@ def runtime_request():
 
 
 def dispatch(root, directory, request, *, project, env, popen, creationflags):
-    """Caller holds the directory's cross-process dispatch lock throughout."""
+    """调用者在整个过程中持有目录的跨进程分发锁。"""
     root, directory = Path(root), Path(directory)
     (root/STOP_FILE).unlink(missing_ok=True)
     runtime = request['worker_runtime']
     try:
         host = read_optional(root/HOST_FILE)
     except (ValueError, OSError):
-        host = None  # A cache hint cannot prevent a fresh, single-owner launch.
+        host = None  # 缓存提示并不能阻止一次性的、仅由单一用户发起的启动操作。
     if not isinstance(host, dict):
         host = {}
     process = None

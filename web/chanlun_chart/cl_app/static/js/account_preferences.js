@@ -68,7 +68,7 @@
         var key = root.localStorage.key(i);
         if (key && isApprovedKey(key) && keys.indexOf(key) === -1) keys.push(key);
       }
-    } catch (_) { /* storage enumeration is optional */ }
+    } catch (_) { /* 存储枚举是可选的。 */ }
     return keys;
   }
 
@@ -104,8 +104,7 @@
       if (active(key)) storageSet(key, nextValues[key]);
     });
     if (device && device.isPhone && storageGet('phone_tv_chart') === null) {
-      // Carry common defaults into the first phone view without importing a
-      // desktop split-screen choice or modifying its persisted preferences.
+      // 将通用默认设置应用到第一个手机视图中，无需导入桌面分屏选项，也无需修改其持久化的偏好设置。
       var inherited = {};
       try {
         var desktop = JSON.parse(nextValues.tv_chart || '{}');
@@ -178,9 +177,8 @@
       return false;
     }).finally(function () {
       savePromise = null;
-      // Retry new changes that arrived during a successful in-flight save.
-      // A network failure stays in the account-specific pending cache and is
-      // retried on the next user change/page load, avoiding a tight retry loop.
+      // // 重试在成功飞行保存期间到达的新更改。
+      // 网络故障信息会保留在账户特定的缓存中，并在下次用户change/page访问时重新尝试处理，从而避免陷入重复的重试循环。
       if (dirty && !failed && !saveTimer) scheduleSave();
     });
     return savePromise;
@@ -257,13 +255,9 @@
   if (enabled) {
     var serverValues = cloneValues(bootstrap.preferences.values);
     var pendingCache = readAccountCache();
-    // A pending per-account snapshot represents a user change that the server
-    // has not acknowledged yet.  It must win over an older server snapshot on
-    // reload, otherwise a transient network failure silently rolls settings
-    // back to their previous values.
+    // 待处理的每个账户快照表示服务器尚未确认的用户变更。在重新加载时，这个快照必须能够取代旧的服务器快照。否则，由于临时的网络故障，设置将会被回退到之前的值。
     if (pendingCache) {
-      // Legacy pending caches did not record deletions. Include every server
-      // key as changed so an absent local key is removed during the merge.
+      // 那些尚未被删除的缓存记录仍然存在。因此，所有服务器密钥都被视为已更改，这样在合并过程中，缺失的本地密钥就会被移除。
       var pendingKeys = pendingCache.changedKeys.concat(
         pendingCache.hasChangedKeys ? [] : Object.keys(serverValues).filter(function (key) {
           return !Object.prototype.hasOwnProperty.call(pendingCache.values, key);

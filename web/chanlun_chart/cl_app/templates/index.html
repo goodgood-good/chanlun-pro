@@ -43,7 +43,7 @@
       type="text/javascript"
       src="{{ url_for('static', filename='datafeeds/udf/dist/bundle.js') }}?asset={{ static_asset_token }}"></script>
     {% include 'dark.html' %}
-    {% include 'workspace_head.html' %}
+    {% with device_profile_loaded=true %}{% include 'workspace_head.html' %}{% endwith %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/chart_pane_layout.css') }}?asset={{ static_asset_token }}" />
   </head>
 
@@ -150,10 +150,7 @@
           #chart_menu_toggle:focus-visible,
           #chart_menu_inline_collapse:focus-visible,
           #toggle-menu:focus-visible,
-          #symbols_list_wrap:focus-visible,
-          #bkgn_table_wrap:focus-visible,
-          #bkgn_table_wrap .layui-table-body tr:focus-visible,
-          #bkgn_stock_wrap:focus-visible {
+          #symbols_list_wrap:focus-visible {
             outline: 2px solid #1e9fff;
             outline-offset: 2px;
           }
@@ -283,7 +280,6 @@
             </table></div></details>
             <details id="ca-point-details" class="ca-center-details"><summary id="ca-points-detail-label">买卖点止盈止损参考</summary>
               <div id="ca-point-exits" class="ca-native-table-scroll"></div>
-              <details><summary>价格依据</summary><div id="ca-point-exit-sources" class="ca-disclaimer"></div></details>
             </details>
             <p class="ca-disclaimer">中枢核心为三段重叠区间；进入段与离开段独立显示。中枢结束按严格离开、回试条件确认，触边不算结束。</p>
           </section>
@@ -493,106 +489,6 @@
                 <hr class="layui-border-red" />
               </div>
             </div>
-            <div class="layui-colla-item" id="collapse-bkgn">
-              <div class="layui-colla-title" data-ca-title="板块概念">
-                <span class="ca-menu-title-main">板块联动</span>
-                <small class="ca-menu-title-meta">板块 → 成分股</small>
-              </div>
-              <div class="layui-colla-content" style="padding: 0">
-                <p class="ca-tool-intro">先选板块，再从成分股中切换主图；支持 ↑ / ↓ 连续浏览。仅 A 股市场提供板块数据。</p>
-                <style>
-                  .symbol-code-link { color: var(--ca-blue); cursor: pointer; font-weight: 500; }
-                  .bkgn-total-tip { color: var(--ca-text-muted); font-size: 12px; }
-                  .bkgn-layer-header {
-                    display: flex; align-items: center; justify-content: space-between;
-                    padding: 6px 10px; cursor: pointer; user-select: none;
-                    color: var(--ca-text-secondary); background: var(--ca-surface-soft);
-                    border-radius: 2px; font-size: 13px;
-                  }
-                  button.bkgn-layer-header { width: 100%; border: 0; font: inherit; text-align: left; }
-                  .bkgn-layer-header:hover { background: var(--ca-blue-soft); }
-                  .bkgn-layer-header:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
-                  .bkgn-layer-header .caret { transition: transform 0.15s; }
-                  .bkgn-layer-header.is-collapsed .caret { transform: rotate(-90deg); }
-                  .bkgn-search-row { display: flex; gap: 4px; margin-bottom: 6px; }
-                  .bkgn-search-row .layui-input { flex: 1; }
-                  .bkgn-action-row {
-                    display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
-                  }
-                </style>
-                <div id="bkgn_layer" style="padding: 6px 10px 0 10px;">
-                  <button type="button" class="bkgn-layer-header" id="bkgn_layer_toggle"
-                    aria-expanded="true" aria-controls="bkgn_layer_body">
-                    <span><i class="layui-icon layui-icon-triangle-d caret"></i> 板块列表</span>
-                    <span id="bkgn_total_tip" class="bkgn-total-tip"></span>
-                  </button>
-                  <div id="bkgn_layer_body" style="padding-top: 6px;">
-                    <div class="bkgn-search-row">
-                      <input
-                        type="text"
-                        id="bkgn_search"
-                        class="layui-input"
-                        placeholder="搜索板块名称"
-                        aria-label="搜索板块名称"
-                        autocomplete="off" />
-                    </div>
-                    <div class="bkgn-action-row">
-                      <button type="button" id="bkgn_search_btn"
-                        class="layui-btn layui-bg-red layui-btn-sm">
-                        <i class="layui-icon layui-icon-search"></i> 筛选
-                      </button>
-                      <button type="button" id="bkgn_reset_btn"
-                        class="layui-btn layui-btn-primary layui-border-red layui-btn-sm">
-                        <i class="layui-icon layui-icon-refresh"></i> 清空
-                      </button>
-                    </div>
-                    <div id="bkgn_table_wrap" tabindex="0" role="region"
-                      aria-label="板块列表；使用上下方向键选择，按 Enter 加载成分股">
-                      <table
-                        class="layui-hide"
-                        id="bkgn_table"
-                        lay-filter="bkgn_table"
-                        style="width: 100%;"></table>
-                    </div>
-                    <p id="bkgn_keyboard_status" class="cp-sr-only" aria-live="polite"></p>
-                  </div>
-                </div>
-                <hr style="margin: 8px 0;" />
-                <div style="padding: 0 10px 10px 10px;">
-                  <div class="bkgn-layer-header" style="cursor: default; background: transparent; padding: 0 0 6px 0;">
-                    <span>成分股</span>
-                    <span id="bkgn_stock_total_tip" class="bkgn-total-tip"></span>
-                  </div>
-                  <div class="bkgn-search-row">
-                    <input
-                      type="text"
-                      id="bkgn_stock_search"
-                      class="layui-input"
-                      placeholder="搜索代码或名称"
-                      aria-label="搜索成分股"
-                      autocomplete="off" />
-                  </div>
-                  <div class="bkgn-action-row">
-                    <button type="button" id="bkgn_stock_search_btn"
-                      class="layui-btn layui-bg-red layui-btn-sm">
-                      <i class="layui-icon layui-icon-search"></i> 筛选
-                    </button>
-                    <button type="button" id="bkgn_stock_reset_btn"
-                      class="layui-btn layui-btn-primary layui-border-red layui-btn-sm">
-                      <i class="layui-icon layui-icon-refresh"></i> 清空
-                    </button>
-                  </div>
-                  <div id="bkgn_stock_wrap" tabindex="0">
-                    <table
-                      class="layui-hide"
-                      id="bkgn_stock_table"
-                      lay-filter="bkgn_stock_table"
-                      style="width: 100%;"></table>
-                  </div>
-                </div>
-                <hr class="layui-border-red" />
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -621,8 +517,7 @@
           .split(",")
           .map(function (value) { return value.trim(); })
           .filter(Boolean);
-        // A single-period link must choose its interval before TradingView
-        // restores a saved layout and starts a different history/build job.
+        // 一个单周期链接必须在TradingView恢复保存的布局并启动不同的历史/构建任务之前选择其间隔。
         var frequencyIntervals = {
           "1m": "1", "2m": "2", "3m": "3", "5m": "5", "10m": "10",
           "15m": "15", "30m": "30", "60m": "60", "120m": "120",
@@ -686,8 +581,7 @@
               layout: urlLayout,
               intervals: selectedIntervals.slice(),
             };
-            // Selecting a screening candidate pins this iframe's context;
-            // it does not replace the account's saved workspace defaults.
+            // 选择一个筛选候选项会固定此iframe的上下文；它不会替换账户保存的工作区默认设置。
             if (params.get('workspace_layout') !== '1') {
               setLocalValue("chart_layout_type", window.WorkspaceDevice?.layout(urlLayout) || urlLayout);
               selectedIntervals.forEach(function (interval, index) {
@@ -769,22 +663,7 @@
     }
   </script>
   <script src="{{ url_for('static', filename='js/utils.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_ama.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_atr.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_cdbb.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_cmcm.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_fcx.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_hdly.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_heima.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_hlblw.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_hlftx.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_kdj.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_ltqs.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_ma.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_macdbl.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_vegasma.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_vol.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/tv_indicators/chart_idx_macd_backend.js') }}?asset={{ static_asset_token }}"></script>
+  {% include 'chart_indicators.html' %}
   <script src="{{ url_for('static', filename='js/sse_gap.js') }}?asset={{ static_asset_token }}"></script>
   <script src="{{ url_for('static', filename='js/chart_structure_reconcile.js') }}?asset={{ static_asset_token }}"></script>
   <script src="{{ url_for('static', filename='js/chart_transition.js') }}?asset={{ static_asset_token }}"></script>
@@ -795,9 +674,7 @@
   <script src="{{ url_for('static', filename='js/chart_navigation.js') }}?asset={{ static_asset_token }}"></script>
   <script src="{{ url_for('static', filename='js/chart_pane_layout.js') }}?asset={{ static_asset_token }}"></script>
   <script src="{{ url_for('static', filename='js/macd_interval_analysis.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/macd_stats.js') }}?asset={{ static_asset_token }}"></script>
   <script src="{{ url_for('static', filename='js/zixuan.js') }}?asset={{ static_asset_token }}"></script>
-  <script src="{{ url_for('static', filename='js/bkgn.js') }}?asset={{ static_asset_token }}"></script>
   <script nonce="{{ csp_nonce }}">
     // 右栏「标的列表」区块：按市场全量加载标的，本地过滤，点击代码直接切图。
     // 不依赖 layui.table，纯 jQuery + AJAX 渲染，避免折叠面板内表格高度计算问题。
@@ -1588,11 +1465,6 @@
             ZiXuan.set_rate_polling_active(is_open);
           }
 
-          if (ca_title === "板块概念") {
-            if (is_open) {
-              BKGN.init_bkgn_opts();
-            }
-          }
         });
 
         form.val("select_market_form", {
@@ -1623,11 +1495,6 @@
         } else if (stored_market && stored_market !== initial_market) {
           location.replace("/?market=" + encodeURIComponent(stored_market));
           return;
-        }
-
-        // 非 A 股市场隐藏板块概念面板（仅 A 股有板块数据）
-        if (Utils.get_market() !== "a") {
-          $("#collapse-bkgn").hide();
         }
 
         var url_bootstrap = window.__chanlunUrlBootstrap;
@@ -1704,7 +1571,7 @@
       }
       function requestsInitialCollapse() {
         try {
-          // Chart layers and the watchlist's visibility are independent preferences.
+          // 图表分层和看板的可见性是独立的偏好设置。
           return /(?:^|[?&])chart_sidebar=collapsed(?:&|$)/.test(window.location.search || '');
         } catch (_) {
           return false;

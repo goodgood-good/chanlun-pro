@@ -1,4 +1,4 @@
-"""Conservative image references for local chart cleanup; never changes links."""
+"""清理本地通知图时核对仍在使用的引用，保留既有链接。"""
 import hashlib
 import hmac
 import html
@@ -68,19 +68,17 @@ def _text_references(text, *, now, key, allow_expired, require_json=False):
                 protected.add(digest)
             remaining = remaining.replace(raw, '')
         if '/public/alert-chart/' in remaining:
-            # A local chart reference whose image cannot be identified must
-            # preserve the entire store, not be mistaken for no references.
+            # 那些无法识别图像的本地图表引用，必须保留整个存储内容，而不要被误认为是没有任何引用的状态。
             raise UnknownImageReferences('Unrecognized local chart image reference')
         protected.update(_HASH.findall(remaining))
     return protected
 
 
 def protected_image_hashes(jobs, outbox, *, now, signing_key, archive_roots=()):
-    """Protect every retained job and every non-expired or uncertain link.
+    """保护每一个保留的作业和每一个未过期或不确定的链接。
 
-    Call after expired terminal jobs have been durably deleted. The caller
-    owns read transactions. Missing schemas/read errors propagate so cleanup
-    cannot use a partial or empty set. Never create a signing key while reading.
+    在终端任务已过期后进行的调用操作已被永久删除。调用者拥有对该任务的读取权限。如果缺少schemas/read错误，则清理操作将无法进行，
+    因为清理所需的数据集要么为空，要么不完整。在读取数据时，切勿创建签名密钥。
     """
     key = signing_key if isinstance(signing_key, bytes) and len(signing_key) == 32 else None
     protected = set()
@@ -110,9 +108,8 @@ def protected_image_hashes(jobs, outbox, *, now, signing_key, archive_roots=()):
         add(row[2], require_json=True)
         add(row[3], require_json=True)
         add(row[4])
-    # A committed first-image receipt may survive a crash before initial_hash
-    # is written into its job. The recovery path binds this receipt without
-    # republishing the PNG, so a retained job protects that link even if old.
+    # 一个已提交的首张图像回执可能在 initial_hash 被写入其任务之前存活。恢复路径会绑定此回执而无需重新发布 PNG，
+    # 因此保留的任务会保护该链接即使旧数据存在。
     retained_receipts = {prefix + identity for identity in retained_jobs
                          for prefix in ('chart:', 'chart-complete:')}
     for identity, status, content in outbox.execute('SELECT id,status,content FROM outbox'):

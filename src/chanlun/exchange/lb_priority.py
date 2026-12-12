@@ -21,7 +21,7 @@ def current_priority() -> str:
 
 
 def quote_request_priority() -> str:
-    """Shared provider priority: process workers and marked prewarm stay background."""
+    """共享提供者优先级：进程工作者和标记预热的保持后台。"""
     if multiprocessing.current_process().name != "MainProcess" or current_priority() != "interactive":
         return "background"
     return "interactive"

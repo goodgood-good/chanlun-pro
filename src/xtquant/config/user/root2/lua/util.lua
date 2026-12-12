@@ -1,8 +1,8 @@
--------------------------------------------------------------
+-- -----------------------------------------------------------
 -- 脚本引擎工作期间用到的辅助函数
--- @author zhangjin
+-- @author 张进
 -- @since 2012-7-17
--------------------------------------------------------------
+-- -----------------------------------------------------------
 
 
 function unpackEx(arglist)
@@ -16,7 +16,6 @@ end
 
 function pack(func, arglist)
     f = _G[func]
-    --print(func, type(f))
     return f(unpack(arglist))
 end
 
@@ -41,7 +40,7 @@ function List.popright (list)
     local last = list.last
     if list.first > last then error("list is empty") end
     local value = list[last]
-    list[last] = nil -- to allow garbage collection
+    list[last] = nil -- 以允许垃圾回收
     list.last = last - 1
     return value
 end

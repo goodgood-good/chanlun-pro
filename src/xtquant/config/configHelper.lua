@@ -20,8 +20,8 @@ local function split(str,sep)
         local ret={}
         local n=1
         for w in str:gmatch("([^" .. sep .. "]*)") do
-            ret[n]=ret[n] or w -- only set once (so the blank after a string is ignored)
-            if w=="" then n=n+1 end -- step forwards on a blank but not a string
+            ret[n]=ret[n] or w -- 仅设置一次（因此字符串后的空格会被忽略）
+            if w=="" then n=n+1 end -- 在空白位置进行下一步操作，而不是在字符串上操作。
         end
         return ret
 end

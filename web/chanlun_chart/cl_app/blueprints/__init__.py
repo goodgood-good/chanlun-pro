@@ -1,8 +1,7 @@
 """
-Flask blueprints for cl_app.
+定义 cl_app 的 Flask 蓝图。
 
-Each module encapsulates a coherent set of routes. Blueprints will be
-registered in the app factory to keep the package modular and maintainable.
+每个模块封装了一组协调的路由。蓝图将在应用工厂中注册，以保持包的模块化和可维护性。
 """
 
 __all__ = [

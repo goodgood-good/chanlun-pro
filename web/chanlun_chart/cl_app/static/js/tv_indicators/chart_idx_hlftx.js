@@ -153,10 +153,10 @@ var TvIdxHLFTX = (function () {
             this._context = context;
             this._input = inputCallback;
 
-            var N1 = this._input(0); // STOCHLENGTH
-            var N2 = this._input(1); // FASTLENGTH
-            var N3 = this._input(2); // SLOWLENGTH
-            var N4 = this._input(3); // SIGNALLENGTH
+            var N1 = this._input(0); // 随机指标的回看周期。
+            var N2 = this._input(1); // 快线周期。
+            var N3 = this._input(2); // 慢线周期。
+            var N4 = this._input(3); // 信号线周期。
 
             const o = this._context.new_var(PineJS.Std.open(this._context));
             const h = this._context.new_var(PineJS.Std.high(this._context));
@@ -164,7 +164,7 @@ var TvIdxHLFTX = (function () {
             const c = this._context.new_var(PineJS.Std.close(this._context));
             const v = this._context.new_var(PineJS.Std.volume(this._context));
 
-            // STICKLINE(CLOSE>=OPEN,VOL,0,0.8,1) / STICKLINE(CLOSE<OPEN,VOL,0,0.8,0)
+            // 原公式 STICKLINE(CLOSE>=OPEN,VOL,0,0.8,1) / STICKLINE(CLOSE<OPEN,VOL,0,0.8,0)
             const vol_up = c.get(0) >= o.get(0) ? v.get(0) : NaN;
             const vol_down = c.get(0) < o.get(0) ? v.get(0) : NaN;
 
@@ -181,23 +181,23 @@ var TvIdxHLFTX = (function () {
               PineJS.Std.ema(c, N3, this._context)
             );
 
-            // STOCH_FASTMA:=IF(HIGHHV-LOWLV,(FAST_MA-LOWLV)/(HIGHHV-LOWLV),0);
+            // 原公式 STOCH_FASTMA:=IF(HIGHHV-LOWLV,(FAST_MA-LOWLV)/(HIGHHV-LOWLV),0);
             const range = highhv - lowlv;
             const stoch_fastma = this._context.new_var(
               range !== 0 ? (fast_ma.get(0) - lowlv) / range : 0
             );
 
-            // STOCH_SLOWMA:=IF(HIGHHV-LOWLV,(SLOW_MA-LOWLV)/(HIGHHV-LOWLV),0);
+            // 原公式 STOCH_SLOWMA:=IF(HIGHHV-LOWLV,(SLOW_MA-LOWLV)/(HIGHHV-LOWLV),0);
             const stoch_slowma = this._context.new_var(
               range !== 0 ? (slow_ma.get(0) - lowlv) / range : 0
             );
 
-            // STOCHASTIC_MACD:(STOCH_FASTMA-STOCH_SLOWMA)*100,COLOR03F2F2;
+            // 原公式 STOCHASTIC_MACD:(STOCH_FASTMA-STOCH_SLOWMA)*100,COLOR03F2F2;
             const stochastic_macd = this._context.new_var(
               (stoch_fastma.get(0) - stoch_slowma.get(0)) * 100
             );
 
-            // SIGNAL:EMA(STOCHASTIC_MACD,N4),COLORD59D06;
+            // 原公式 SIGNAL:EMA(STOCHASTIC_MACD,N4),COLORD59D06;
             const signal = this._context.new_var(
               PineJS.Std.ema(stochastic_macd, N4, this._context)
             );

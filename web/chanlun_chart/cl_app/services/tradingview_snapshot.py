@@ -1,4 +1,4 @@
-"""Native TradingView snapshots in an isolated browser with no live requests."""
+"""在隔离浏览器中用 TradingView 生成原生快照，行情来自冻结数据。"""
 from __future__ import annotations
 
 import base64
@@ -17,6 +17,8 @@ import re
 import secrets
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from chanlun.cl_utils.point_exits import display_frozen_structure
+
 from .notification_text import POINTS, heading, price
 
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -24,14 +26,14 @@ LOG = logging.getLogger(__name__)
 ORIGIN = "http://notification-chart.invalid"
 VIEW = "/?screening_source=notification&default_study=MACD"
 PERIODS = ("1m", "5m", "30m")
-# Calendar windows are consistent across regular and continuously traded markets.
+# 日历窗口在常规市场和连续交易市场中保持一致。
 VISIBLE_DAYS = {"1m": 30, "5m": 90, "30m": None}
 HISTORY_RESOLVED = {'target_reached', 'source_exhausted'}
 PANEL_ID = re.compile(r'(?:(?:proof|context):)?(?:1m|5m|30m)\Z|history:(?:1m|5m|30m):[a-f0-9]{64}\Z')
 
 
 class PanelImageCache:
-    """Reuse only exported pixels belonging to this exact frozen event."""
+    """仅重用属于此 exact frozen event 的导出像素。"""
 
     def __init__(self, event, root):
         self.identity = hashlib.sha256(json.dumps(event, sort_keys=True, ensure_ascii=True,
@@ -91,7 +93,7 @@ def prepare(event, runs_root, *, allow_summary_reference=False):
 
 def _prepare_panel(event, frame, snapshot, signal, *, context=False):
     from .constants import frequency_maps, market_session, market_timezone, market_types
-    from chanlun.screening.rules import CN
+    from chanlun.screening.markets import CN
 
     frequency, market = snapshot["source_frequency"], event["market"]
     resolution = frequency_maps[frequency]
@@ -116,7 +118,7 @@ def _prepare_panel(event, frame, snapshot, signal, *, context=False):
     history = {**chart, **columns, "t": times, "s": "ok", "update": False,
                "full_snapshot": False, "bar_time_label": "end",
                "strict_structure_mode": "replace",
-               "strict_structure": {k: v for k, v in snapshot.items() if k != "chart"}}
+               "strict_structure": display_frozen_structure({k: v for k, v in snapshot.items() if k != "chart"})}
     anchor_pos = positions[signal["anchor_at"]]
     days = VISIBLE_DAYS[frequency]
     history_start = 0 if days is None else bisect_left(times, times[-1] - days * 86400)
@@ -149,7 +151,7 @@ def _prepare_panel(event, frame, snapshot, signal, *, context=False):
     timezone = market_timezone.get(market, "Asia/Shanghai")
     cutoff = datetime.fromtimestamp(times[-1], CN).strftime("%Y-%m-%d %H:%M:%S")
     display_from = datetime.fromtimestamp(times[left], CN).strftime('%Y-%m-%d')
-    caption = f"行情截止 {cutoff}（北京时间） · 图中时间 {timezone}"
+    caption = f"行情截止 {cutoff}（北京时间） · 图中时间 北京时间（UTC+8）"
     if signal.get('reference_summary_only'):
         caption += '\n原预警参考K线文件缺失；参考信息来自通知保存的摘要，当前图为本次冻结现场'
     if frequency == '30m':
@@ -189,7 +191,7 @@ def _prepare_panel(event, frame, snapshot, signal, *, context=False):
 
 
 def prepare_periods(event, runs_root, *, reused_images=None):
-    """Keep the trigger's frozen proof; add independently labelled context charts."""
+    """保持触发点的冻结证明；添加独立标注的上下文图表。"""
     from .notification_charts import load_chart_evidence
     from .notification_periods import context_evidence
 
@@ -212,8 +214,7 @@ def prepare_periods(event, runs_root, *, reused_images=None):
                                     'anchor_price': float(context_frame.close.iloc[-1])}, context=True)
             panels.append(panel)
         except Exception as exc:
-            # One unavailable context period must not suppress verified signal
-            # evidence. Never relabel another period or synthesize missing bars.
+            # 一个不可用的上下文周期不得抑制已验证的信号证据。永远不要重新标记另一个周期或合成缺失的K线。
             LOG.warning('notification context unavailable market=%s code=%s frequency=%s error=%s',
                         event['market'], event['code'], frequency, type(exc).__name__)
             panels.append({'settings': {'frequency': frequency, 'signal_panel': False},
@@ -223,8 +224,8 @@ def prepare_periods(event, runs_root, *, reused_images=None):
 
 
 def history_description(frequency, coverage):
-    """Describe the actual obtained range without treating a budget as origin."""
-    from chanlun.screening.rules import CN
+    """描述实际获取的范围，不将预算视为原点。"""
+    from chanlun.screening.markets import CN
     def day(value):
         if isinstance(value, (int, float)):
             return datetime.fromtimestamp(value, CN).strftime('%Y-%m-%d')
@@ -253,7 +254,7 @@ def _background_panel(event, frame, snapshot, coverage):
     panel = _prepare_panel(event, frame, snapshot,
         {'anchor_at': snapshot['source_closed_at'], 'anchor_price': float(frame.close.iloc[-1])}, context=True)
     frequency = snapshot['source_frequency']
-    from chanlun.screening.rules import CN
+    from chanlun.screening.markets import CN
     visible_from = datetime.fromtimestamp(panel['settings']['from'], CN).strftime('%Y-%m-%d')
     visible_to = datetime.fromtimestamp(panel['settings']['cutoff'], CN).strftime('%Y-%m-%d %H:%M:%S')
     caption = (history_description(frequency, coverage)
@@ -274,10 +275,10 @@ def _background_panel(event, frame, snapshot, coverage):
 def prepare_history_layout(event, runs_root, *, reused_images=None, history_period=None,
                            initial_only=False, defer_context=False, previous_history=None,
                            allow_summary_reference=False):
-    """Three period groups; preserve proof pixels and add independent history.
+    """三个周期组；保留证明像素并添加独立历史。
 
-    At most one background period advances a bounded fetch slice per call.
-    A normal first render does not start long-history paging.
+    每次调用最多一个后台周期推进一个有上限的获取切片。
+    正常的首次渲染并不会开始长时间的历史页面加载过程。
     """
     from .notification_charts import load_chart_evidence
     from .notification_periods import background_evidence, context_evidence, HistoryPending, HistoryUnavailable
@@ -301,9 +302,7 @@ def prepare_history_layout(event, runs_root, *, reused_images=None, history_peri
         return panel
 
     if initial_only:
-        # The direct attachment must never wait for another period's provider,
-        # snapshot calculation or history archive. The first verified proof is
-        # cached by capture and reused verbatim in the later complete image.
+        # 直接关联操作绝不能等待下一期的提供者、快照计算或历史记录档案。第一个经过验证的证据会被缓存起来，并在后续的完整图像中直接重复使用。
         for frequency in PERIODS:
             histories[frequency] = {'state': 'pending', 'reason': 'background_queued',
                                     'target_days': VISIBLE_DAYS[frequency], 'can_resume': True,
@@ -345,8 +344,7 @@ def prepare_history_layout(event, runs_root, *, reused_images=None, history_peri
                          'background_only': True}, 'cached_image': reused[key]}
             else:
                 panel = _background_panel(event, history_frame, history_snapshot, coverage)
-            # A primary proof already covering the exact same target needs no
-            # duplicate chart. A longer/different independent background does.
+            # 那些已经能够覆盖相同目标的主要证明，不需要重复展示。而那些依赖于longer/different独立背景的证明，则必须被重复展示。
             if (frequency != primary or coverage.get('source_view') == 'current_source_history'
                     or int(history_frame.date.iloc[0].timestamp()) < int(primary_frame.date.iloc[0].timestamp())):
                 panels.append(panel)
@@ -361,10 +359,8 @@ def prepare_history_layout(event, runs_root, *, reused_images=None, history_peri
             panels.append(frozen(frequency))
             continue
         if defer_context and histories.get(frequency, {}).get('state') in ('pending', 'source_error'):
-            # A preparing history panel is not sendable yet. Its anchor is
-            # already persisted by the selected bounded slice; fetching and
-            # calculating auxiliary contexts again would repeat cold work on
-            # every slice. Terminal source limits still get their short view.
+            # 该准备历史面板目前还无法发送。其锚点已经由所选的有界切片所记录；再次获取并计算辅助上下文将会在每一个切片上重复相同的操作。
+            # 终端源限定的内容仍然可以立即查看。
             panels.append({'settings': {'frequency': frequency, 'panel_id': key, 'signal_panel': False},
                            'error': '该周期图表正在后台准备；完成后自动补图',
                            'error_type': 'BackgroundPending'})
@@ -373,8 +369,7 @@ def prepare_history_layout(event, runs_root, *, reused_images=None, history_peri
             frame, snapshot = context_evidence(event, runs_root, frequency, primary_frame.attrs)
             panels.append(frozen(frequency, frame, snapshot,
                 {'anchor_at': snapshot['source_closed_at'], 'anchor_price': float(frame.close.iloc[-1])}))
-            # Persist the first same-period anchor without starting another
-            # network history slice or replacing an earlier saved anchor.
+            # 保持第一个相同时期的锚点不变，无需开始新的网络历史切片，也无需替换之前保存的锚点。
             try:
                 background_frame, background_snapshot, coverage = background_evidence(
                     event, runs_root, frequency, primary_frame.attrs, anchor_frame=frame, fetch=False)
@@ -382,8 +377,7 @@ def prepare_history_layout(event, runs_root, *, reused_images=None, history_peri
                 panels[-1] = _background_panel(event, background_frame, background_snapshot, coverage)
                 history_panels[frequency] = 'history:'+frequency
             except (HistoryPending, HistoryUnavailable) as exc:
-                # Persisting an anchor without fetching cannot turn an earlier
-                # source/contract failure in this slice into normal progress.
+                # 即使成功保存了锚点，但如果未能完成获取操作，那么之前在这一阶段的source/contract失败情况也无法转化为正常的进度。
                 if histories.get(frequency, {}).get('state') not in ('source_error','invalid','unsupported'):
                     histories[frequency] = dict(exc.coverage)
         except Exception as exc:
@@ -393,7 +387,7 @@ def prepare_history_layout(event, runs_root, *, reused_images=None, history_peri
 
 
 def route_request(route, payload):
-    """Fulfill every request locally; never touch accounts, providers or saved layouts."""
+    """在本地完成所有请求；切勿接触账户、服务提供商或已保存的布局设计。"""
     request = route.request
     url = urlsplit(request.url)
     path = unquote(url.path)
@@ -442,13 +436,11 @@ def capture(payload, *, diagnostics=None, panel_sink=None, completion_event=None
     def bind_routes(panel):
         return lambda route: route_request(route, panel)
 
-    # Each of the two bounded workers owns its short-lived browser. A failed export closes
-    # its context/process in finally and cannot contaminate the next symbol.
+    # 每个 bounded 工作者拥有自己的短生命周期浏览器。导出失败时会在 finally 中关闭其上下文/进程，无法污染下一个符号。
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, timeout=20000)
         try:
-            # This bundled TV snapshot implementation misaligns axes at a
-            # fractional devicePixelRatio; native export is verified at 1:1.
+            # 此捆绑的TV快照实现会在分数devicePixelRatio处对齐轴；原生导出在1:1处已验证。
             context = browser.new_context(viewport={"width": 1440, "height": 960}, device_scale_factor=1,
                                           locale="zh-CN", timezone_id="Asia/Shanghai", service_workers="block")
             panels = payload.get('panels', [payload])
@@ -474,8 +466,7 @@ def capture(payload, *, diagnostics=None, panel_sink=None, completion_event=None
                     error = page.evaluate("window.__notificationError || null")
                     if error:
                         raise ValueError("TradingView export: " + error)
-                    # Each panel uses TradingView's own export. Compose those
-                    # native canvases into one attachment and one send job.
+                    # 每个面板使用TradingView自身的导出。将这些原生画布组合成一个附件和一个发送任务。
                     data = page.evaluate("() => Promise.race([window.exportNotificationChart(), new Promise((_, reject) => setTimeout(() => reject(new Error('snapshot timeout')), 15000))])")
                     if not isinstance(data, str) or not data.startswith('data:image/png;base64,'):
                         raise ValueError('TradingView did not export a PNG')
@@ -507,15 +498,13 @@ def capture(payload, *, diagnostics=None, panel_sink=None, completion_event=None
             if composer is None:
                 if not any(panel.get('cached_image') and panel['settings'].get('signal_panel', True) for panel in panels):
                     raise ValueError('no verified signal chart to export')
-                # The primary pixels are already frozen. A blank canvas can
-                # compose them without re-opening a TradingView chart.
+                # 主要像素已冻结。空白画布可无需重新打开TradingView图表即可组合它们。
                 composer = context.new_page()
                 composer.set_content('<!doctype html><meta charset="utf-8">')
                 compose_source = (APP_ROOT / 'static/js/notification_chart.js').read_text(encoding='utf-8')
                 begin = compose_source.index('window.composeNotificationCharts = async function (panels) {')
                 end = compose_source.index('\n    };', begin) + len('\n    };')
-                # Playwright invokes a returned function with its argument
-                # (null here). Install without returning the compositor.
+                # Playwright 调用返回函数并传入其参数（此处为 null）。安装时无需返回组合器。
                 composer.evaluate('() => {\n' + compose_source[begin:end] + '\n}')
             data = composer.evaluate("images => window.composeNotificationCharts(images)", images) if len(images) > 1 else images[0]['data']
             histories = deepcopy(payload.get('history_coverage'))
@@ -538,9 +527,8 @@ def capture(payload, *, diagnostics=None, panel_sink=None, completion_event=None
                     ctx.drawImage(image, 0, 126); return canvas.toDataURL('image/png');
                 }""", {'data': data, 'lines': lines})
             if completion_event and all(image.get('data') for image in images):
-                from chanlun.screening.rules import CN
-                # DingTalk's chart transport sends pixels only. Label the new
-                # supplement without altering any frozen individual panel.
+                from chanlun.screening.markets import CN
+                # DingTalk的图表传输仅发送像素数据。请为新的补充内容标注标签，同时不要修改任何已冻结的单个面板。
                 caption = '原行情截止 ' + datetime.fromtimestamp(completion_event['source_closed_at'], CN).strftime('%Y-%m-%d %H:%M:%S')
                 if completion_event.get('recorded_at'):
                     caption += ' · 原记录 ' + datetime.fromtimestamp(completion_event['recorded_at'], CN).strftime('%Y-%m-%d %H:%M:%S')

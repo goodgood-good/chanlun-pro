@@ -9,7 +9,8 @@ param(
     [switch]$PreflightOnly,
     [switch]$SkipWatchdog,
     [switch]$OpenBrowser,
-    # Internal entry point for the independent deployment process.
+    [switch]$KeepCompletedScreeningSchedule,
+    # 独立部署进程使用的内部入口。
     [switch]$DeploymentWorker,
 
 
@@ -26,12 +27,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'deploy_common.ps1')
-. (Join-Path $PSScriptRoot 'no_console.ps1')
 
-# Services must outlive the launching terminal and its Windows job. Dispatch
-# through the interactive user's Task Scheduler service, then wait only for
-# that deployment task's receipt. The worker keeps its normal ops log.
-# A preflight creates no persistent children and retains its existing output.
+# 服务必须在启动终端及其 Windows 作业退出后继续运行。通过交互用户的任务计划程序派发部署，只等待本次部署的回执。工作进程继续写入原有运维日志。
+# 预检结束后不会留下常驻子进程，检查结果仍写入原有输出。
 if (-not $PreflightOnly -and -not $DeploymentWorker) {
     $workerArguments = @(
         '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File',
@@ -39,12 +37,11 @@ if (-not $PreflightOnly -and -not $DeploymentWorker) {
         '-WebReadinessTimeoutSeconds', [string]$WebReadinessTimeoutSeconds,
         '-PreflightTimeoutSeconds', [string]$PreflightTimeoutSeconds
     )
-    foreach ($name in @('SkipWatchdog', 'OpenBrowser', 'EnableFullSymbolCatalog', 'DisableFullSymbolCatalog')) {
+    foreach ($name in @('SkipWatchdog', 'OpenBrowser', 'KeepCompletedScreeningSchedule', 'EnableFullSymbolCatalog', 'DisableFullSymbolCatalog')) {
         if (Get-Variable -Name $name -ValueOnly) { $workerArguments += ('-' + $name) }
     }
     $workerRoot = Split-Path -Parent $PSScriptRoot
     Write-Host ('Starting managed deployment; logs: {0}' -f (Join-Path $PSScriptRoot 'logs'))
-    . (Join-Path $PSScriptRoot 'deployment_task.ps1')
     $deploymentExit = Invoke-IndependentDeployment -ScriptPath $PSCommandPath -ProjectRoot $workerRoot `
         -WorkerArguments $workerArguments -TimeoutSeconds $WebReadinessTimeoutSeconds
     Write-Host ('Managed deployment exited with code {0}.' -f $deploymentExit)
@@ -59,12 +56,11 @@ $SrcPath      = Join-Path $ProjectRoot 'src'
 $AppScript    = Join-Path $AppDir 'app.py'
 $verifyScript = Join-Path $ProjectRoot 'ops\verify_deploy.ps1'
 $watchdogScript = Join-Path $ProjectRoot 'ops\watch_web.ps1'
-$watchdogInstaller = Join-Path $ProjectRoot 'ops\install_web_watchdog.ps1'
+$watchdogInstaller = Join-Path $ProjectRoot 'ops\install_app_autostart.ps1'
 $watchdogStateRoot = Join-Path $ProjectRoot '.cache\chanlun_web_watchdog'
 $watchdogScopePath = Join-Path $watchdogStateRoot 'deployment_scope.json'
 $PreflightTimeoutSec = $PreflightTimeoutSeconds
 $LogDir       = Join-Path $PSScriptRoot 'logs'
-# ----------------------------------------------------------------------------
 
 if (-not (Test-Path -LiteralPath $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
@@ -465,9 +461,7 @@ function Start-WebProcess {
     }
     $startedWeb = Start-NoConsoleProcess @spArgs
     try {
-        # The task launcher can inherit BelowNormal. Keep request handling,
-        # market warmup and scheduling responsive while calculation children
-        # retain their explicitly configured BelowNormal priority.
+        # 计划任务启动器可能继承 BelowNormal 优先级。请求处理、行情预热和调度须保持响应，计算子进程仍按自身设置使用较低优先级。
         $startedWeb.PriorityClass = [Diagnostics.ProcessPriorityClass]::Normal
         Log ('web project priority set to Normal: PID={0}' -f $startedWeb.Id)
     } catch {
@@ -478,8 +472,8 @@ function Start-WebProcess {
 
 function Test-WebLiveness {
     param(
-        # Both Diagnostics.Process and the handle-owning no-console child expose
-        # Refresh, HasExited and Id; recovery must accept either representation.
+        # Diagnostics.Process 对象和 no-console 管理的子进程句柄都提供 Refresh、HasExited 和 Id，
+        # 恢复流程须兼容两种表示。
         [Parameter(Mandatory = $true)][object]$Process,
         [int]$TimeoutSeconds = 30
     )
@@ -589,8 +583,7 @@ try {
     )
     Import-ProjectDotEnv -Path (Join-Path $ProjectRoot '.env') `
         -OverrideNames $deploymentManagedNames
-    # Identity metadata scope remains separate from strategy execution. The
-    # matching saved deployment choice is restored below after resolving port.
+    # 标的身份元数据的核验范围与策略执行分开。确定端口后再恢复与本次部署匹配的已保存范围。
     [Environment]::SetEnvironmentVariable(
         'CHANLUN_SYMBOL_CATALOG_VALIDATION_CODES',
         'SZ.000932,SZ.000923,SH.600516,SZ.001203,SZ.000783,SZ.000987,SH.601377,SH.601628,SZ.002377,SH.601808,SZ.000698,SH.600583',
@@ -665,6 +658,10 @@ $env:CHANLUN_BUILD_REVISION = $deploymentRevision
 $pyPathParts = @($SrcPath, $AppDir)
 if ($env:PYTHONPATH) { $pyPathParts += $env:PYTHONPATH }
 $env:PYTHONPATH = ($pyPathParts -join ';')
+if (-not $env:PYTHONPYCACHEPREFIX) {
+    # 预检、Web 及其选股子进程共用用户缓存，避免字节码写回源码目录。
+    $env:PYTHONPYCACHEPREFIX = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'chanlun-pro\pycache'
+}
 Log ('web bind host = {0}:{1}; source revision = {2}' -f $env:CHANLUN_WEB_HOST, $webPort, $sourceRevision)
 
 # 无副作用预检：在内存中编译源码并检查运行模块。
@@ -789,6 +786,14 @@ if ($portOwners.Count -eq 0 -and $webProcs.Count -gt 0) {
 $script:PreviousWebWasRunning = $targetWebProcs.Count -gt 0
 $script:RollbackPythonExe = if ($script:PreviousWebWasRunning) { [string]$targetWebProcs[0].ExecutablePath } else { '' }
 
+if ($KeepCompletedScreeningSchedule) {
+    & $PythonExe -m cl_app.services.screening_refresh_schedule
+    if ($LASTEXITCODE -ne 0) {
+        Log 'ERROR: cannot preserve the completed screening schedule; existing web process was not stopped'
+        exit 1
+    }
+}
+
 foreach ($process in $targetWebProcs) {
     try {
         Log ('stop web project PID={0} owning port {1}' -f $process.ProcessId, $webPort)
@@ -824,10 +829,7 @@ if ($remainingWebIds.Count -gt 0 -or $remainingPortOwners.Count -gt 0) {
 }
 if (-not $script:PreviousWebWasRunning) { Log 'web project not running on configured port, skip stop' }
 
-# An elevated deployment needs its extra privilege only to stop an elevated
-# legacy process.  Starting the replacement in the same token would make every
-# later release require UAC again.  Hand the empty port to a one-shot scheduled
-# task that explicitly runs under the interactive user's limited token.
+# 提升权限只用于停止旧的高权限进程。须将已释放的端口交给一次性计划任务，再用交互用户的受限令牌启动服务，以免之后每次部署都要求 UAC 授权。
 if (Test-CurrentProcessElevated) {
     $handoffToken = ($deploymentMutexName -replace '[^A-Za-z0-9]', '')
     if ($handoffToken.Length -gt 16) {
@@ -847,8 +849,7 @@ if (Test-CurrentProcessElevated) {
         )
     }
 
-    # HANDOFF-LOCK-RELEASE: the limited child runs the same deployment script
-    # and must be able to acquire the single-flight mutex before starting Web.
+    # HANDOFF-LOCK-RELEASE: 受限子进程会再次执行本部署脚本。启动 Web 前须先释放单实例互斥锁，供子进程获取。
     Log ('deployment single-flight lock released for limited-token handoff: {0}; owner PID={1}' -f $deploymentMutexName, $PID)
     Exit-DeploymentMutex -Mutex $deploymentMutex
     $deploymentMutex = $null
@@ -858,7 +859,7 @@ if (Test-CurrentProcessElevated) {
     $handoffPid = 0
     $handoffLastDetail = 'limited-token launch not started'
     try {
-        # HANDOFF-LIMITED-START: the task principal is RunLevel Limited.
+        # HANDOFF-LIMITED-START: 计划任务使用交互用户的受限运行级别（RunLevel Limited）。
         Start-ScheduledTask -TaskName $handoffTaskName
         Log ('limited-token Web launch requested via scheduled task {0}' -f $handoffTaskName)
         $handoffDeadline = (Get-Date).AddSeconds($WebReadinessTimeoutSeconds)
@@ -940,11 +941,8 @@ if (Test-CurrentProcessElevated) {
             exit 1
         }
         if (-not $SkipWatchdog) {
-            # The handoff child exits after starting Web and deliberately cannot
-            # own a long-running watchdog.  Replace an exact stale instance,
-            # then let the installed Limited task load the authenticated scope
-            # persisted above.  This keeps both Web and its recovery path out of
-            # the elevated deployment token.
+            # 交接子进程启动 Web 后即退出。核对并替换陈旧的守护实例，再由已安装的受限计划任务读取前面持久化的范围，
+            # 确保 Web 及其恢复过程均以普通用户权限执行。
             $watchdogScriptToken = '-File {0}' -f $watchdogScript
             $watchdogRootToken = '-ProjectRoot {0}' -f $ProjectRoot
             $watchdogPortToken = '-WebPort {0}' -f $webPort
@@ -983,6 +981,7 @@ if (Test-CurrentProcessElevated) {
                 -NoProfile `
                 -ExecutionPolicy Bypass `
                 -File $watchdogInstaller `
+                -WebOnly `
                 -ProjectRoot $ProjectRoot `
                 -WebPort $webPort 2>&1
             $watchdogInstallExit = $LASTEXITCODE
@@ -1074,11 +1073,7 @@ try {
     exit 1
 }
 if (-not $SkipWatchdog) {
-    # A watchdog is part of the deployed configuration, not merely a duplicate
-    # background process.  Reusing one from an earlier bounded/full-scope launch
-    # would silently restore stale flags after the next crash.  Replace only the
-    # exact watchdog for this project root and port while the deployment mutex is
-    # held; watchdogs for other worktrees or ports remain untouched.
+    # 守护进程携带本次部署的范围配置。沿用旧实例会在故障恢复时重新使用旧参数。持有部署互斥锁时，只替换根目录和端口都匹配的实例。
     $watchdogScriptToken = '-File {0}' -f $watchdogScript
     $watchdogRootToken = '-ProjectRoot {0}' -f $ProjectRoot
     $watchdogPortToken = '-WebPort {0}' -f $webPort

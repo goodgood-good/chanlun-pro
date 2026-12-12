@@ -1,4 +1,4 @@
-"""Optional disk caching, versioned separately from screening interpretation."""
+"""可选的磁盘结果缓存使用独立版本，选股结果的解释规则另行校验。"""
 
 import gzip
 import hashlib
@@ -52,7 +52,7 @@ def save(directory, state, key, payload):
         temporary.write_bytes(gzip.compress(encoded, compresslevel=3))
         os.replace(temporary, path)
     except (OSError, TypeError, ValueError):
-        # Optional persistence cannot discard a successfully verified result.
+        # 可选持久化不能丢弃已验证成功的结果。
         pass
     finally:
         try:

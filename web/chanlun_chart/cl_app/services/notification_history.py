@@ -1,9 +1,7 @@
-"""Bounded, resumable notification background history; never signal evidence.
+"""限量获取可续传的通知图表背景行情。信号证据另行核验。
 
-This module never changes the event's frozen frame. Production uSMART history
-uses the shared canonical minute source; returned candles still require the
-consumer's session and strict OHLCV validation. The raw-page parser is retained
-only for explicit source replay and is not the production history path.
+本模块从未修改事件的冻结帧。生产环境uSMART历史使用共享的标准分钟源；返回的K线仍需消费者会话和严格的OHLCV验证。
+原始页面解析器仅保留用于显式源回放，不是生产历史路径。
 """
 from __future__ import annotations
 
@@ -87,8 +85,7 @@ def _frame_contract(frame, code, frequency, cutoff):
     for key, expected in (("code", code), ("frequency", frequency)):
         if key in frame and not frame[key].eq(expected).all():
             raise HistoryContractError("frame_identity_conflict")
-    # Bad OHLC geometry is deliberately not repaired or dropped here. The
-    # renderer/structure consumer must reject it with its existing validator.
+    # 坏的 OHLC 几何结构在此处故意不修复或删除。渲染器/结构消费者必须使用其现有验证器拒绝它。
     if any(not pd.api.types.is_numeric_dtype(frame[key]) for key in VALUES):
         raise HistoryContractError("invalid_frame_values")
 
@@ -100,8 +97,7 @@ def _overlap(frame, anchor):
     if not expected.empty:
         left = expected.set_index("date")[VALUES].astype(float)
         right = actual[VALUES].astype(float)
-        # Exact normalized values, including volume, are evidence. Equal NaN
-        # remains invalid for consumers but does not authorize price repair.
+        # 精确归一化值，包括成交量，为证据。Equal NaN 仍对消费者无效，但不授权价格修复。
         if not expected.date.isin(frame.date).all():
             raise HistoryContractError("anchor_rows_missing")
         if not ((left == right) | (left.isna() & right.isna())).all().all():
@@ -110,11 +106,10 @@ def _overlap(frame, anchor):
 
 
 class USmartPageSource:
-    """A dedicated background client with a bounded gate and no page retry.
+    """一个专用的后台客户端，带有限定的门禁和无页面重试。
 
-    Creating this object is offline. Credentials/session are reused across pages
-    and slices. A quote can replay once after an explicit rejected credential;
-    login and replay share the same deadline. Ordinary network retries are off.
+    创建这个对象的过程是离线进行的。Credentials/session在各个页面和片段中会被重复使用。一旦凭证被明确拒绝，报价可以“回放”一次；
+    登录和“回放”的过程具有相同的截止时间。普通的网络重试机制是不适用的。
     """
     def __init__(self, *, monotonic=time.monotonic):
         from chanlun import config
@@ -183,7 +178,7 @@ class USmartPageSource:
 
 @lru_cache(maxsize=4)
 def _cached_page_source(public_identity, credential_revision):
-    # Neither key nor credentials are persisted or exposed in chart metadata.
+    # 既不保存也不暴露图表元数据中的密钥或凭证。
     return USmartPageSource()
 
 
@@ -227,7 +222,7 @@ def _decode_page(data, *, code, frequency, cursor, right):
 
 def _canonical_history(event, frequency, primary_attrs, *, anchor, cutoff,
                        target, previous, max_pages, timeout_seconds, fetch):
-    """Use the same verified minute source as charts/monitoring at a frozen clock."""
+    """使用与图表/监控相同的已验证分钟级数据源，在冻结时钟下运行。"""
     from chanlun.exchange import get_exchange
     from chanlun.market import Market
     from chanlun.exchange.errors import USmartHistoryPending
@@ -296,15 +291,12 @@ def prepare_notification_history(event, frequency, primary_attrs, *, anchor_fram
                                  aligned_cutoff, page_source=None, previous=None,
                                  max_pages=4, timeout_seconds=20., monotonic=time.monotonic,
                                  fetch=True, allow_source_revisions=False):
-    """Return raw independent context plus honest coverage and resume state.
+    """返回独立读取的原始背景行情，并记录实际覆盖范围和续取位置。
 
-    ``aligned_cutoff`` must come from the verified period calendar and may not
-    exceed the captured event clock. ``anchor_frame`` is same-period evidence
-    ending exactly there. ``previous`` is an earlier HistoryResult for the same
-    immutable inputs. A custom page_source has USmartPageSource's call signature
-    and a stable, non-sensitive ``identity`` attribute. Caps/deadlines/errors do
-    not prove provider origin. Caller schedules continuation; this does no I/O
-    beyond bounded native pages and never modifies caller data or the event.
+    ``aligned_cutoff`` 取自已核验的周期日历，不能晚于事件记录时刻。``anchor_frame`` 是恰好结束于该截止的同周期证据。
+    ``previous`` 是相同不可变输入的较早 HistoryResult。
+    自定义 page_source 须遵循 USmartPageSource 的调用签名，并提供稳定且不含敏感信息的 ``identity``。
+    数量上限、时限及异常均不能证明行情来源。调用方安排续取，此处仅限量读取原生分页，并保留调用方数据和事件原貌。
     """
     if frequency not in TARGET_DAYS:
         raise ValueError("unsupported notification frequency")
@@ -329,7 +321,7 @@ def prepare_notification_history(event, frequency, primary_attrs, *, anchor_fram
                            and str(config.US_HISTORY_KLINE_SOURCE).lower() in {'longbridge','dual'}
                            and str(config.EXCHANGE_US).lower() in {'usmart','cq','longbridge'})
     supported = native_supported or longbridge_supported
-    # Frozen evidence already spanning a finite target needs no new requests.
+    # 那些已经存在于有限目标区域内的冷冻证据，无需再提出新的请求。
     reusable = target is not None and anchor.date.min() <= target
     if page_source is None and native_supported and not reusable:
         return _canonical_history(event, frequency, primary_attrs, anchor=anchor, cutoff=cutoff,
@@ -474,7 +466,7 @@ def prepare_notification_history(event, frequency, primary_attrs, *, anchor_fram
             reason, error_code, usable = "contract_error", exc.code, False
             break
         except Exception as exc:
-            # No provider message/request body is copied into persisted state.
+            # 没有提供者message/request的实体被复制到持久化状态中。
             reason = "deadline" if (isinstance(exc, TimeoutError) or monotonic() - started >= timeout_seconds
                 or getattr(exc, 'code', None) == 'usmart_quote_rate_limit_timeout') else "source_error"
             error_code = type(exc).__name__
@@ -486,11 +478,10 @@ def prepare_notification_history(event, frequency, primary_attrs, *, anchor_fram
 
 
 class HistoryArchive:
-    """Atomic per-event display preparation, separate from signal evidence.
+    """原子级每事件显示准备，独立于信号证据。
 
-    Callers hold ``lock_path`` while reading/updating. Object names are content
-    hashes; the manifest is published last, then superseded objects are removed.
-    A crash cannot pair an old cursor with a new candle frame.
+    调用方在读取/更新时持有``lock_path``。对象名称是内容哈希；清单最后发布，随后被取代的对象会被移除。
+    崩溃现象使得旧的“游标”无法与新的烛台框架进行配对。
     """
     schema = "notification-background-archive-v1"
 
@@ -588,7 +579,7 @@ class HistoryArchive:
 
     @classmethod
     def cleanup(cls, root, *, now=None, lifetime=8*86400):
-        """Prune expired display objects only; open job locks are never removed."""
+        """仅会删除已过期的显示对象；正在进行的作业锁始终不会被移除。"""
         from chanlun.persistence.file_lock import interprocess_file_lock, InterprocessLockTimeout
         current = time.time() if now is None else now
         root = Path(root).resolve()

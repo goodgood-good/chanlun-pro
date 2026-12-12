@@ -1,5 +1,4 @@
 import datetime
-import time
 import traceback
 from typing import Dict, List, Union
 
@@ -13,18 +12,17 @@ from chanlun import fun
 from chanlun.market import Market
 from chanlun.persistence.db import db
 from chanlun.exchange.exchange import (
-    Exchange,
     Tick,
     convert_tdx_futures_kline_frequency,
 )
-from chanlun.exchange.quote_change import quote_change_rate, quote_price
 from chanlun.exchange.kline_precision import normalize_kline_precision
+from chanlun.exchange.trading_session import futures_quote_session_open
 from chanlun.persistence.file_db import FileCacheDB
-from chanlun.tools import tdx_best_ip as best_ip
+from chanlun.exchange.tdx_extended import TDXExtendedMarket
 
 
 @fun.singleton
-class ExchangeTDXFutures(Exchange):
+class ExchangeTDXFutures(TDXExtendedMarket):
     """
     通达信期货行情接口
     """
@@ -92,16 +90,6 @@ class ExchangeTDXFutures(Exchange):
             print(traceback.format_exc())
             print("通达信 期货行情接口初始化失败，期货行情不可用")
 
-    def reset_tdx_ip(self):
-        """
-        重新选择tdx最优服务器
-        """
-        connect_info = best_ip.select_best_ip("future")
-        connect_info = {"ip": connect_info["ip"], "port": int(connect_info["port"])}
-        db.cache_set("tdxex_connect_ip", connect_info)
-        self.connect_info = connect_info
-        return connect_info
-
     def default_code(self):
         return "QS.RBL8"
 
@@ -156,14 +144,6 @@ class ExchangeTDXFutures(Exchange):
         self.g_all_stocks = __all_stocks
 
         return self.g_all_stocks
-
-    def to_tdx_code(self, code):
-        """
-        转换为 tdx 对应的代码
-        """
-        code_infos = code.split(".")
-        market_info = self.market_maps[code_infos[0]]
-        return market_info["market"], code_infos[1]
 
     @retry(
         stop=stop_after_attempt(3),
@@ -332,105 +312,20 @@ class ExchangeTDXFutures(Exchange):
             dt = dt - datetime.timedelta(days=1)
         return fun.datetime_to_str(dt)
 
-    def stock_info(self, code: str) -> Union[Dict, None]:
-        """
-        获取股票名称
-        """
-        all_stock = self.all_stocks()
-        stock = [_s for _s in all_stock if _s["code"] == code]
-        if not stock:
-            return None
-        return {"code": stock[0]["code"], "name": stock[0]["name"]}
-
     def ticks(self, codes: List[str]) -> Dict[str, Tick]:
-        """获取期货实时行情快照。"""
-        ticks = {}
         client = TdxExHq_API(raise_exception=True, auto_retry=True)
         with client.connect(self.connect_info["ip"], self.connect_info["port"]):
-            for _code in codes:
-                _market, _tdx_code = self.to_tdx_code(_code)
-                if _market is None:
-                    continue
-                _quote = client.get_instrument_quote(_market, _tdx_code)
-                if len(_quote) > 0:
-                    _quote = _quote[0]
-                    ticks[_code] = Tick(
-                        code=_code,
-                        last=_quote["price"],
-                        buy1=_quote["bid1"],
-                        sell1=_quote["ask1"],
-                        low=_quote["low"],
-                        high=_quote["high"],
-                        volume=_quote["zongliang"],
-                        open=_quote["open"],
-                        reference_price=quote_price(_quote.get("pre_close")),
-                        rate=(
-                            quote_change_rate(_quote["price"], _quote.get("pre_close"))
-                        ),
-                    )
-        return ticks
+            return self._instrument_ticks(client, codes)
 
     def all_ticks(self) -> Dict[str, Tick]:
-        ticks = {}
         client = TdxExHq_API(raise_exception=True, auto_retry=True)
         with client.connect(self.connect_info["ip"], self.connect_info["port"]):
-            for _name, _mc in self.market_maps.items():
-                _quotes = []
-                _req_start = 0
-                while True:
-                    # count 固定 80(接口单次上限)。pytdx 解析期货报价时会 print 游标
-                    # 位置(库漏删的调试输出)，由 app 启动时安装的 stdout 噪音过滤吞掉。
-                    _qs = client.get_instrument_quote_list(
-                        _mc["market"],
-                        _mc["category"],
-                        start=_req_start,
-                        count=80,
-                    )
-                    _quotes.extend(_qs)
-                    _req_start += 80
-                    if len(_qs) < 80:
-                        break
-                for _quote in _quotes:
-
-                    if _quote["MaiChu"] == 0.0:
-                        continue
-
-                    ticks[f"{_name}.{_quote['code']}"] = Tick(
-                        code=f"{_name}.{_quote['code']}",
-                        last=_quote["MaiChu"],
-                        buy1=_quote["MaiRuJia"],
-                        sell1=_quote["MaiChuJia"],
-                        low=_quote["ZuiDi"],
-                        high=_quote["ZuiGao"],
-                        volume=_quote["ZongLiang"],
-                        open=_quote["JinKai"],
-                        reference_price=quote_price(_quote.get("ZuoJie")),
-                        rate=(
-                            quote_change_rate(_quote["MaiChu"], _quote.get("ZuoJie"))
-                        ),
-                    )
-        return ticks
+            return self._futures_ticks(client, require_volume=False)
 
     def now_trading(self, market: str):
-        """返回当前是否处于期货交易时段（简化判断，未区分品种夜盘差异）。"""
-        hour = int(time.strftime("%H"))
-        minute = int(time.strftime("%M"))
-        if (
-            hour in {9, 10, 14, 21, 22, 23, 0, 1}
-            or (hour == 11 and minute < 30)
-            or (hour == 13 and minute >= 30)
-            or (hour == 2 and minute <= 30)
-        ):
-            return True
-        return False
+        return futures_quote_session_open(datetime.datetime.now())
 
     @staticmethod
     def __convert_date(dt: datetime.datetime):
         # 通达信期货日线时间后对齐，统一设为 23:00 与分钟线区分
         return dt.replace(hour=23, minute=0)
-
-    def stock_owner_plate(self, code: str):
-        raise Exception("交易所不支持")
-
-    def plate_stocks(self, code: str):
-        raise Exception("交易所不支持")

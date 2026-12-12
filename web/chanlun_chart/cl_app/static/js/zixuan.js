@@ -8,13 +8,12 @@ var ZiXuan = (function () {
   var timeout_update_rates = null;
   var update_request_in_flight = false;
   var update_poll_generation = 0;
-  // The accordion records user intent; only a visible standalone page performs I/O.
+  // accordion 记录用户意图；仅可见的独立页面进行输入输出。
   var rate_polling_requested = true;
   var rate_polling_active = rate_polling_requested && pageIsVisible();
   var UPDATE_NORMAL_DELAY_MS = 3000;
-  // HTTP/1.1 also carries the chart's stream and history on this origin.
-  // Reserve connections for switching charts instead of occupying all six
-  // with slow quotes from every market in a cross-market watchlist.
+  // HTTP/1.1 也承载了该源点的图表流和历史数据。
+  // // 保留连接用于切换图表，而非占用全部六个连接处理每个市场的慢速行情数据。
   var MAX_QUOTE_REQUESTS = 2;
   var UPDATE_CLOSED_DELAY_MS = 300000;
   var UPDATE_RETRY_DELAYS_MS = [6000, 12000, 24000, 30000];
@@ -58,7 +57,7 @@ var ZiXuan = (function () {
     return encodeURIComponent(String(value == null ? "" : value));
   }
 
-  // Stop the active polling generation before a group or table is replaced.
+  // 停止在组或表被替换之前主动轮询生成。
   function stop_timer() {
     if (timeout_update_rates !== null) {
       clearTimeout(timeout_update_rates);
@@ -784,7 +783,7 @@ var ZiXuan = (function () {
         while (nextBatch < batches.length && activeBatches < MAX_QUOTE_REQUESTS) {
           var batch = batches[nextBatch++];
           if (request_generation !== update_poll_generation || !rate_polling_active) {
-            // A replaced/hidden watchlist must not start its remaining I/O.
+            // A 替换/隐藏的看板必须不得启动其剩余的 I/O。
             finishBatch();
             continue;
           }
@@ -827,9 +826,7 @@ var ZiXuan = (function () {
               return;
             }
             if (response.quote_state === "deferred") {
-              // Another tab/request is already reading this provider. The
-              // server shares that real result when it completes; preserve the
-              // last rendered quote instead of reporting a provider failure.
+              // 又有一个tab/request正在读取这个提供器的数据。服务器在完成操作后会共享真实的结果；因此，应该保留最后渲染的报价，而不是报告提供器的故障。
               delete marketRetryState[batch.market];
               marketStates[batch.market] = "deferred";
               setMarketQuoteState(

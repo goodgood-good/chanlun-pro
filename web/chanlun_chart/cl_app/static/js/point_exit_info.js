@@ -12,8 +12,8 @@
   function time(value) {
     return !Number.isFinite(value) ? '—' : new Date(value * 1000).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai', hour12: false});
   }
-  function describe(plan, sources = {}) {
-    if (!plan) return {stop: '依据不足', profit: '待结构证据', lines: ['尚无可核对的止盈止损价格依据。'], sources: []};
+  function describe(plan) {
+    if (!plan) return {stop: '依据不足', profit: '待结构证据', lines: ['尚无可核对的止盈止损价格依据。']};
     const sl = plan.stop_loss || {}, tp = plan.take_profit || {};
     const native = plan.evidence_scope === 'native_center_signal';
     const scope = native ? '本周期' : '同级';
@@ -41,11 +41,7 @@
     }
     if (provisional) lines.push('该买卖点尚未确认；以上价格为条件预案，随未完成结构更新。');
     if (plan.side === 'sell') lines.push('卖点后的价格用于反向风险和回补观察，不表示已建立空头仓位。');
-    const refs = [...new Set([...(sl.sources || []), ...(tp.sources || []), ...(plan.profit_observation?.sources || [])])];
-    return {stop, profit, lines, sources: refs.map(id => {
-      const source = sources[id];
-      return source ? `${source.title}：${source.path}，第 ${source.lines} 行（正文 / 作者回复；价格映射为系统推导）。` : id;
-    })};
+    return {stop, profit, lines};
   }
   function title(plan) {
     return describe(plan).lines.join('\n');

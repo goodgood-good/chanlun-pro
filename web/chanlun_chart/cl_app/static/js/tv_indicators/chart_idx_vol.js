@@ -117,18 +117,18 @@ var TvIdxVOL = (function () {
             const c = this._context.new_var(PineJS.Std.close(this._context));
             const v = this._context.new_var(PineJS.Std.volume(this._context));
 
-            // STICKLINE(CLOSE>=OPEN,VOL,0,0.8,1),COLORFF3232;
-            // STICKLINE(CLOSE<OPEN,VOL,0,0.8,0),COLOR00A843;
+            // 原公式 STICKLINE(CLOSE>=OPEN,VOL,0,0.8,1),COLORFF3232;
+            // 原公式 STICKLINE(CLOSE<OPEN,VOL,0,0.8,0),COLOR00A843;
             const vol_up = c.get(0) >= o.get(0) ? v.get(0) : NaN;
             const vol_down = c.get(0) < o.get(0) ? v.get(0) : NaN;
 
-            // MAVOL1:MA(VOL,5),COLORFF8D1E;
+            // 原公式 MAVOL1:MA(VOL,5),COLORFF8D1E;
             const mavol1 = PineJS.Std.sma(v, 5, this._context);
 
-            // MAVOL2:MA(VOL,10),COLOR0CAEE6;
+            // 原公式 MAVOL2:MA(VOL,10),COLOR0CAEE6;
             const mavol2 = PineJS.Std.sma(v, 10, this._context);
 
-            // MAVOL3:MA(VOL,20),COLORE970DC;
+            // 原公式 MAVOL3:MA(VOL,20),COLORE970DC;
             const mavol3 = PineJS.Std.sma(v, 20, this._context);
 
             return [

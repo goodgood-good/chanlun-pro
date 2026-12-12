@@ -18,8 +18,7 @@
       posSegments:[], negSegments:[], segmentCount:0, excludedLast:false};
     if (!times || !hist || !Number.isInteger(startIdx) || !Number.isInteger(endIdx) || startIdx < 0 || endIdx < startIdx) return r;
     let end = Math.min(endIdx, times.length - 1), difSum = 0, deaSum = 0, segment = null;
-    // This option means the last bar of the whole chart, never a historical
-    // interval's endpoint. Single-bar intervals follow the same rule.
+    // 此选项表示整个图表的最后一个K线，绝非历史区间的终点。单K线区间遵循相同规则。
     if (opts.excludeLast && end === times.length - 1) { end--; r.excludedLast = true; }
     r.endIdx = end;
     const flush = () => { if (segment) (segment.sign > 0 ? r.posSegments : r.negSegments).push(segment); segment = null; };
@@ -105,10 +104,13 @@
 
   function localInput(time) {
     if (!valid(time)) return '';
-    const d=new Date(seconds(time)*1000), pad=value=>String(value).padStart(2,'0');
-    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return new Date((seconds(time)+8*3600)*1000).toISOString().slice(0,19);
   }
-  function inputTime(value) {const time=new Date(value).getTime()/1000;return Number.isFinite(time)?time:null;}
+  function inputTime(value) {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value || '')) return null;
+    const time=new Date(value+'+08:00').getTime()/1000;
+    return Number.isFinite(time)?time:null;
+  }
   let nextId=0;
 
   class Controller {
@@ -271,7 +273,7 @@
         this.panel.querySelector('[data-cancel]').addEventListener('click',()=>{this.stopPicker();this.status='已取消图上选点，可输入时间或重新选择。';this.render();});
         return;
       }
-      const disabled=this.busy?'disabled':'', zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const disabled=this.busy?'disabled':'', zone='北京时间（UTC+8）';
       this.panel.innerHTML=`<style>#${this.id} button,#${this.id} input{font:inherit;color:inherit;background:#2b3445;border:1px solid #536078;border-radius:5px;padding:5px 8px;}#${this.id} button{cursor:pointer;}#${this.id} button:disabled{opacity:.5;cursor:wait;}#${this.id} label{display:flex;flex-direction:column;gap:4px;}#${this.id} input{min-width:0;box-sizing:border-box;}#${this.id} .macd-muted{color:#abb8ca;font-size:11px;}#${this.id} .macd-controls{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;}#${this.id} .macd-metric{background:#252d3c;padding:12px;border-radius:7px;margin-top:12px;overflow-x:auto;}#${this.id} table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12px;}#${this.id} th,#${this.id} td{text-align:right;padding:7px 3px;border-bottom:1px solid #3b4658;}#${this.id} th:first-child{text-align:left;}#${this.id} .macd-area{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 0;}#${this.id} strong{display:block;color:#fcd34d;font-variant-numeric:tabular-nums;}</style>
         <div data-drag style="display:flex;justify-content:space-between;align-items:center;cursor:move;"><b style="font-size:16px">MACD HTF 区间统计</b><button data-act="close" aria-label="关闭区间统计">×</button></div>
         <p class="macd-muted">${escape(this.identity())} · 输入时间：${escape(zone)}</p>

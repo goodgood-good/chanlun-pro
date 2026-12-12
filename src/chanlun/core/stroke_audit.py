@@ -1,11 +1,4 @@
-"""笔端点区间极值的只读核验，不承担分型取舍与自动回退。
-
-依据：D:/缠论/chanlun_lesson_corpus/L066_主力资金的食物链(2007-07-30224205).md
-256–280 行，作者 2007-07-31 16:14:47 回复（不是课程正文）。
-工程转写：在两端中心所在的合并 K 线闭区间比较最高、最低值；
-不包含起点左肩和终点右肩，也不重新加入包含处理已消去的原始价格。
-核验通过仅说明这一个必要条件成立，不证明分型相邻或图形完成。
-"""
+"""在两端分型中心的合并 K 线闭区间内复核最高价和最低价，审计结果单独保存。"""
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
@@ -45,13 +38,7 @@ class BiAdjacencyViolation:
 def audit_bi_adjacency(
     bis: Sequence[BI], fxs: Sequence[FX], cl_klines: Sequence[CLKline],
 ) -> list[BiAdjacencyViolation]:
-    """核验跨笔反例，不代替整个分型序列的取舍证明。
-
-    L062 正文 64–70 行、L065 正文 166–214 行要求不能把应保留的上下
-    笔直接跨成一笔。此处独立枚举每个输出跨度内的连接，找到从同一起点
-    到同一终点、至少三条合格旧笔连接的证据，即报告该长连接可再分。
-    不复用选择器的节点、前驱或位图，不在行情更新的热路径自动执行。
-    """
+    """从同一起点到终点独立枚举连接。若能连成至少三笔，则报告这条长连接还可细分。"""
     ranges = StrokeRanges()
     ranges.update(cl_klines)
     centers = [fx.k.index for fx in fxs]

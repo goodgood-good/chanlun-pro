@@ -1,4 +1,4 @@
-"""Idle, revocable preparation of source receipts; never a calculation queue."""
+"""在空闲时准备行情源回执，任务可撤销，计算队列单独调度。"""
 from copy import deepcopy
 from datetime import datetime
 import hashlib
@@ -28,29 +28,28 @@ def control_value(state, version, generation):
 
 def publish_control(root, value, previous):
     if value != previous:
-        from .runner import write_json
+        from chanlun.persistence.state_snapshot import write_json
         write_json(root / CONTROL_FILE, value, durable=True)
     return value
 
 
 def make_hint(launch, state, control, select, *, batch_limit=None):
-    """Predict only sources from the already built plan, without admitting work."""
+    """预测仅从已构建的计划中获取源，不接受工作。"""
     try:
         return _make_hint(launch, state, control, select, batch_limit)
     except (KeyError, TypeError, ValueError):
-        return None  # Optional source hints never widen normal dispatch failures.
+        return None  # 可选的源码提示永远不会扩大正常分发失败。
 
 
 def _make_hint(launch, state, control, select, batch_limit):
-    from .timeframe_policy import POLICY
+    from chanlun.screening import POLICY
     if (launch.get('mode') != 'live' or not callable(batch_limit)
             or not control.get('enabled') or not control.get('generation')
             or not launch.get('fair_plan') or launch['settings'].get('timeframe_policy') != POLICY):
         return None
     plan = deepcopy(launch['fair_plan'])
     current = {f"{s['market']}:{s['code']}" for s in launch['settings']['symbols']}
-    # This is the same actual admission calculation used by _fair_batch,
-    # after memory trimming. It is a scheduling intent, not a size heuristic.
+    # 这是_fair_batch实际使用的准入计算方式，内存优化后保持一致。它是一种调度意图，而非尺寸启发式算法。
     limit = batch_limit(plan, launch['settings']['workers'])
     if type(limit) is not int or not 1 <= limit <= 64 or len(current) != limit:
         return None
@@ -64,7 +63,7 @@ def _make_hint(launch, state, control, select, batch_limit):
         if symbol.get('market') == 'a' and f"a:{symbol['code']}" not in priority
         and f"a:{symbol['code']}" in plan['recent'] and set(symbol['_monitor_periods']) == {'5m'})
     if not ordinary:
-        return None  # A holding/notification-only batch is never an idle prefetch owner.
+        return None  # A holding/notification-only batch 是永不处于空闲状态的预取所有者。
     admission = {'schema': ADMISSION_SCHEMA, 'kind': 'normal_live', 'limit': limit,
                  'count': len(current), 'ordinary_5m_keys': ordinary,
                  'priority_keys': sorted(current & priority),
@@ -97,7 +96,7 @@ def _make_hint(launch, state, control, select, batch_limit):
 
 
 def validate_hint(hint):
-    from .timeframe_policy import POLICY
+    from chanlun.screening import POLICY
     if not isinstance(hint, dict) or set(hint) != {'schema', 'admission', 'control', 'cutoff', 'expires_at', 'settings', 'symbols'}:
         raise ValueError('Invalid source prefetch hint')
     control, settings, symbols = hint['control'], hint['settings'], hint['symbols']
@@ -129,7 +128,7 @@ def validate_hint(hint):
 
 
 def members_digest(settings):
-    """Bind all admitted market/code/period tuples, including non-A members."""
+    """绑定所有已接受的市场/代码/周期组合，包括非A类成员。"""
     members, keys = [], set()
     symbols = settings.get('symbols')
     if not isinstance(symbols, list) or not 1 <= len(symbols) <= 64:
@@ -147,7 +146,7 @@ def members_digest(settings):
             raise ValueError('Invalid admitted market/code/period tuple')
         keys.add((market, code))
         members.append({'market': market, 'code': code, 'periods': sorted(set(periods))})
-    # Preserve queue member order; only period ordering is semantically normalized.
+    # 保持队列中元素的顺序；只有按时间顺序排序才符合语义规范。
     return hashlib.sha256(json.dumps(members, sort_keys=True, separators=(',', ':'),
                                      ensure_ascii=False).encode()).hexdigest()
 
@@ -171,8 +170,8 @@ def validate_admission(value):
 
 
 def admission_matches_request(hint, request):
-    """Bind the private scheduling intent to the final, period-trimmed request."""
-    from .timeframe_policy import POLICY
+    """绑定私有调度意图至最终、周期修剪后的请求。"""
+    from chanlun.screening import POLICY
     admission = hint['admission']
     settings = request.get('settings') or {}
     symbols = settings.get('symbols', [])
@@ -198,9 +197,10 @@ def admission_matches_request(hint, request):
 def run_idle_prefetch(root, directory, request, pool, revision, generation, *,
                       revision_reader, now=time.time, monotonic=time.monotonic,
                       prepare=None, context_reader=None, identity_reader=None):
-    """Use the owned idle preparation child; a formal run always revokes this work."""
-    from .runner import ScreeningCancelled, _a_calendar_context, write_json
-    from .rules import CN
+    """使用已拥有的空闲预处理子进程；正式运行总是会撤销此工作。"""
+    from chanlun.screening.runner import ScreeningCancelled, _a_calendar_context
+    from chanlun.persistence.state_snapshot import write_json
+    from chanlun.screening.markets import CN
     from .tail_preparation import prepare_inputs, saved_preparation
     from .worker_host import read_optional, STOP_FILE
     from .worker_lifetime import process_identity
@@ -257,12 +257,7 @@ def run_idle_prefetch(root, directory, request, pool, revision, generation, *,
         if not isinstance(context, dict) or context.get('calendar_error') or context.get('cutoff') != hint['cutoff']:
             metrics['stop_reason'] = 'unknown_context'
             return
-        peer = context_reader(datetime.fromtimestamp(hint['cutoff'], CN), '30m',
-                              settings['recent_sessions'], settings['max_anchor_sessions'])
-        if not isinstance(peer, dict) or peer.get('calendar_error') or type(peer.get('cutoff')) is not int or peer['cutoff'] > hint['cutoff']:
-            metrics['stop_reason'] = 'unknown_context'
-            return
-        expected = {'5m': hint['cutoff'], '1m': hint['cutoff'], '30m': peer['cutoff']}
+        expected = {'5m': hint['cutoff']}
         def cancelled():
             reason = stop_reason()
             if reason:
@@ -299,8 +294,7 @@ def run_idle_prefetch(root, directory, request, pool, revision, generation, *,
                     stream.close()
                 except BaseException as exc:
                     cleanup_error = exc
-                # Process.close() makes its pid property unreadable. Keep the
-                # original numeric PID/birth and verify even when close failed.
+                # Process.close() 使 pid 属性不可读。保留原始数值 PID/出生时间，并在 close 失败时仍进行验证。
                 try:
                     current = identity_reader(original_pid)
                     retired = (current.get('alive') is False or bool(current.get('birth') and current['birth'] != owner['birth']))
@@ -328,4 +322,4 @@ def run_idle_prefetch(root, directory, request, pool, revision, generation, *,
         try:
             write_json(root / STATUS_FILE, metrics)
         except OSError:
-            pass  # Diagnostic output cannot become a delivery/dispatch dependency.
+            pass  # 诊断输出不能成为交付/调度依赖。

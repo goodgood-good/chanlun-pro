@@ -2,7 +2,7 @@
 .gitattributes text eol=lf
 .gitignore text eol=lf
 
-# Reproducible source and evidence hashes across Windows/Linux checkouts.
+# Reproducible source 和 evidence hashes 在 Windows/Linux 检出中保持一致。
 *.py text eol=lf
 *.pyi text eol=lf
 *.json text eol=lf

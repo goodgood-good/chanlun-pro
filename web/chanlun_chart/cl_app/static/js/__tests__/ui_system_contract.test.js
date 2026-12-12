@@ -10,7 +10,6 @@ const cssPath = path.join(__dirname, '..', '..', 'css', 'ui-system.css');
 const chartAnalysisCssPath = path.join(__dirname, '..', '..', 'css', 'chart_analysis.css');
 const zixuanCssPath = path.join(__dirname, '..', '..', 'css', 'zixuan.css');
 const zixuanJsPath = path.join(__dirname, '..', 'zixuan.js');
-const bkgnJsPath = path.join(__dirname, '..', 'bkgn.js');
 const layuiAccessibilityPath = path.join(__dirname, '..', 'layui_accessibility.js');
 
 const fullPages = [
@@ -182,22 +181,16 @@ test('shared adapters make generated accordions, search widgets, dialogs and not
   assert.match(css, /\.cp-ui details:not\(\[open\]\) > :not\(summary\)\s*\{[^}]*display:\s*none\s*!important/s);
 });
 
-test('workbench auxiliary tables offer keyboard-equivalent selection and context actions', () => {
+test('watchlist offers keyboard-equivalent selection and context actions', () => {
   const index = template('index.html');
   const zixuan = fs.readFileSync(zixuanJsPath, 'utf8');
-  const bkgn = fs.readFileSync(bkgnJsPath, 'utf8');
 
   assert.match(index, /id="zixuan_stock_wrap"[^>]*tabindex="0"[^>]*role="region"/);
   assert.match(index, /Shift\+F10/);
-  assert.match(index, /id="bkgn_layer_toggle"[^>]*aria-expanded="true"[^>]*aria-controls="bkgn_layer_body"/);
-  assert.match(index, /id="bkgn_table_wrap"[^>]*tabindex="0"[^>]*role="region"/);
   assert.match(index, /id="zixuan_keyboard_status"[^>]*aria-live="polite"/);
-  assert.match(index, /id="bkgn_keyboard_status"[^>]*aria-live="polite"/);
   assert.match(zixuan, /function bindWatchlistKeyboard\(/);
   assert.match(zixuan, /event\.key === "ContextMenu" \|\| \(event\.shiftKey && event\.key === "F10"\)/);
   assert.match(zixuan, /new MouseEvent\("contextmenu"/);
-  assert.match(bkgn, /function bind_bkgn_table_keyboard\(/);
-  assert.match(bkgn, /attr\("aria-expanded", collapsed \? "false" : "true"\)/);
 });
 
 test('form action docks stay in document flow and never cover controls', () => {

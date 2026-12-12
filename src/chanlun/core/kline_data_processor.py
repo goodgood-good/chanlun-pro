@@ -17,18 +17,11 @@ class KlineDataProcessor:
         """
         初始化K线数据处理器
 
-        Args:
-            start_datetime (datetime.datetime, optional): 过滤此时间之前的数据. Defaults to None.
+        参数
+            start_datetime (datetime.datetime, optional): 过滤此时间之前的数据. 默认为 None.
         """
         self.klines: List[Kline] = []
         self.start_datetime = start_datetime
-
-    @staticmethod
-    def _normalize_ohlc_geometry(open_, high, low, close):
-        """保持 OHLC 蜡烛几何约束，输入必须已是有限浮点数。"""
-        normalized_high = max(high, open_, close, low)
-        normalized_low = min(low, open_, close, high)
-        return open_, normalized_high, normalized_low, close
 
     @staticmethod
     def _finite_volume(volume) -> float:
@@ -46,10 +39,10 @@ class KlineDataProcessor:
 
         此函数现在可以高效处理“全量”或“增量”的 klines_df。
 
-        Args:
+        参数
             klines_df (pd.DataFrame): 包含新K线数据的DataFrame。
 
-        Returns:
+        返回值
             List[Kline]: 返回增量更新或新增的K线数据列表。
         """
         if klines_df is None or klines_df.empty:
@@ -102,11 +95,8 @@ class KlineDataProcessor:
             if ts < start_ts:
                 return []
         vol = self._finite_volume(volume)
-        # 审计 D4-HIGH-2: OHLC NaN/Inf 兜底,与 _convert(:177-184)的 ffill 根因防护对齐。
-        # 本快路径用于 CL 追加和修订行情数据，原仅 volume 有
-        # pd.isna 兜底, OHLC 裸 float() → 坏 bar 把 NaN 灌进 klines → bi/xd `.val` 比较静默失效
-        # (nan>x 与 nan<x 皆 False)+ MACD inc≠batch。坏值前向填充上一根(无前根则用本 bar 任一
-        # 有限 OHLC bfill,全非有限则丢弃该 bar,免填 0 造假跳变)。干净数据零改变。
+        # 缺失的价格优先使用上一根 K 线的同一价格，再用本根的有效价格补齐。
+        # 两者都缺失时跳过这根 K 线，避免无效极值进入笔和 MACD 计算。
         def _to_float(value):
             try:
                 return float(value)
@@ -133,8 +123,7 @@ class KlineDataProcessor:
             h_ = _fill(h_, prev.h if prev else None)
             l_ = _fill(l_, prev.l if prev else None)
             if None in (o_, h_, l_, c_):
-                return []  # 全非有限且无前根可顶 → 丢弃该 bar, 不灌 NaN
-        o_, h_, l_, c_ = self._normalize_ohlc_geometry(o_, h_, l_, c_)
+                return []  # 没有可用于补齐的有效价格
         kline = Kline(
             index=0,
             date=ts,
@@ -153,10 +142,10 @@ class KlineDataProcessor:
         copy + to_numeric + sort，避免对全 N 行做无用重活（tick 更新场景里
         前 N-1 行最终都会被丢弃）。
 
-        Args:
+        参数
             klines_df (pd.DataFrame): 原始K线数据 (可能是全量或增量)。
 
-        Returns:
+        返回值
             pd.DataFrame: 经过预处理和剪切的K线数据 (仅包含增量部分)。
         """
         # ---- 快速路径：已有数据时先粗筛到尾段 ----
@@ -280,12 +269,8 @@ class KlineDataProcessor:
             # 否则 NaN 会进入 Kline.a 并经 cl_kline 合并 a=k1.a+k2.a 扩散。
             _vol = getattr(row, 'volume', None) if has_volume else None
             vol = self._finite_volume(_vol)
-            open_, high, low, close = self._normalize_ohlc_geometry(
-                float(row.open),
-                float(row.high),
-                float(row.low),
-                float(row.close),
-            )
+            open_, high = float(row.open), float(row.high)
+            low, close = float(row.low), float(row.close)
             kline = Kline(
                 index=0,  # 占位符，将在 _update_internal_klines 中被修正
                 date=row.date,
@@ -305,7 +290,7 @@ class KlineDataProcessor:
         注意：此函数现在假定传入的 new_klines 已经是 "预剪切" 过的，
         即 new_klines[0].date >= self.klines[-1].date (如果 self.klines 不为空)。
 
-        Returns:
+        返回值
             List[Kline]: 返回增量更新或新增的K线数据列表。
         """
         if not new_klines:

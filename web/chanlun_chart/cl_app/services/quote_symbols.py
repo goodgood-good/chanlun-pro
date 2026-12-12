@@ -1,4 +1,4 @@
-"""Match supported quote-code variants within one explicit market."""
+"""在明确指定的单一市场内匹配受支持的报价代码格式。"""
 from collections.abc import Mapping
 
 from chanlun.market import Market
@@ -27,7 +27,7 @@ def quote_code_identity(market: str, code: object) -> str:
 
 
 class QuoteLookup:
-    """Prefer exact codes; accept only unambiguous equivalent quotes."""
+    """优先精确代码；仅接受无歧义的等效引号。"""
     def __init__(self, market, quotes, *, equivalent=None):
         if not isinstance(quotes, Mapping):
             raise TypeError('quote response must be a mapping')

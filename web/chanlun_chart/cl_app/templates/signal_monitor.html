@@ -39,18 +39,20 @@
 <a class="cp-skip-link" href="#main-content">跳到信号监听</a>
 {% include 'workspace_nav.html' %}
 <main id="main-content">
+  <div class="monitor-page-header">
   <header class="hero"><div><small>SIGNAL MONITOR</small><h1>信号监听</h1><p>集中查看最近通知、我的持仓提醒与各周期信号。</p></div><span class="tag" id="enabled-label">正在连接…</span></header>
-  <div id="monitor-message" class="notice" role="alert" hidden></div>
   <nav class="monitor-tabs" role="tablist" aria-label="监听页面分区">
     <button type="button" id="monitor-notifications-tab" role="tab" data-monitor-tab="notifications" aria-controls="monitor-notifications-panel" aria-selected="true" tabindex="0">最近通知</button>
     <button type="button" id="monitor-signals-tab" role="tab" data-monitor-tab="signals" aria-controls="monitor-signals-panel" aria-selected="false" tabindex="-1">实时信号与持仓</button>
     <button type="button" id="monitor-settings-tab" role="tab" data-monitor-tab="settings" aria-controls="monitor-settings-panel" aria-selected="false" tabindex="-1">任务与通知设置</button>
     <button type="button" id="monitor-diagnostics-tab" role="tab" data-monitor-tab="diagnostics" aria-controls="monitor-diagnostics-panel" aria-selected="false" tabindex="-1">运行诊断</button>
   </nav>
+  </div>
+  <div id="monitor-message" class="notice" role="alert" hidden></div>
   <section id="monitor-notifications-panel" role="tabpanel" aria-labelledby="monitor-notifications-tab" data-monitor-panel="notifications" aria-label="最近通知">
-    <div id="notification-workspace" data-view="notifications">
+    <div id="notification-workspace" data-view="notifications" data-mobile-view="list">
       <div class="notification-summary" aria-label="通知概览">
-        <article><small>最近发送</small><strong id="notification-sent-count">—</strong><span id="notification-last-sent">等待通知记录</span></article>
+        <article class="notification-metric-sent"><small>最近发送</small><strong id="notification-sent-count">—</strong><span id="notification-last-sent">等待通知记录</span></article>
         <article><small>待发送</small><strong id="notification-pending-count">—</strong><span>排队或等待重试</span></article>
         <article><small>发送失败</small><strong id="notification-failed-count">—</strong><span>查看失败原因</span></article>
         <article><small>持仓通知</small><strong id="notification-holdings-count">—</strong><span>来自我的持仓 · 通知条数</span></article>
@@ -79,10 +81,10 @@
           </div>
           <div id="notification-list-resizer" class="notification-list-resizer" role="separator" tabindex="0"
                aria-label="调整信号列表宽度" aria-orientation="vertical" aria-controls="notification-list-column notification-detail"
-               aria-valuemin="220" aria-valuemax="1200" aria-valuenow="320"
+               aria-valuemin="220" aria-valuemax="1200" aria-valuenow="360"
                title="拖动或使用左右方向键调整宽度，双击恢复默认"></div>
           <article id="notification-detail" class="notification-detail" aria-label="选中通知详情">
-            <div class="notification-detail-heading"><span id="notification-detail-eyebrow">通知详情</span><button id="notifications-back" type="button">返回列表 ↑</button></div>
+            <div class="notification-detail-heading"><span id="notification-detail-eyebrow">通知详情</span><button id="notifications-back" type="button">← 返回列表</button></div>
             <p id="notification-selection-note" class="muted" role="status" hidden></p>
             <div class="notification-detail-tabs" role="tablist" aria-label="通知展示">
               <button id="notification-info-tab" type="button" role="tab" aria-selected="true" aria-controls="notification-detail-content" tabindex="0">通知详情</button>
@@ -102,7 +104,7 @@
   </section>
   <section id="monitor-signals-panel" role="tabpanel" aria-labelledby="monitor-signals-tab" data-monitor-panel="signals" hidden aria-label="实时信号与持仓">
   <section class="summary"><article><small>跟踪标的总数</small><strong id="pool-count">0</strong></article><article><small>当前信号</small><strong id="signal-count">0</strong></article><article><small>变化记录</small><strong id="event-count">0</strong></article><article><small>本轮数据问题</small><strong id="error-count">0</strong></article></section>
-  <p id="minute-scope-summary" class="muted" role="status" aria-live="polite" hidden></p>
+  <p id="intraday-discovery-summary" class="muted" role="status" aria-live="polite" hidden></p>
   <section class="panel monitor-signals"><header><h2>当前买卖点与持仓盘整背驰</h2><span id="signal-cutoff" class="muted"></span></header>
     <p id="holding-focus-summary" class="monitor-holding-summary" role="status" aria-live="polite">正在核对我的持仓…</p>
     <div class="monitor-risk-shortcut"><span id="holding-risk-summary" class="muted" hidden></span><button id="holding-risk-open" type="button" aria-controls="holding-risk-panel" aria-expanded="false">设置持仓风险参考</button></div>
@@ -116,7 +118,13 @@
   <details class="panel monitor-history" id="monitor-history"><summary>信号事件记录</summary><p class="muted">记录信号发现、状态变化和退出候选。事件不等于已发送通知；算法重新分类的静默记录也保留在这里。</p>{{ list_controls('events', '代码、名称或信号类型') }}<div id="events"></div><p id="events-empty" class="muted"></p>{{ list_pager('events', '监听历史') }}</details>
   </section>
   <section id="monitor-settings-panel" role="tabpanel" aria-labelledby="monitor-settings-tab" data-monitor-panel="settings" hidden aria-label="任务与通知设置">
+  <section class="monitor-stages" aria-label="任务运行概览">
+    <article class="panel"><small>01 · 午间与盘后</small><h2>选股任务</h2><strong id="daily-status">正在读取…</strong><p id="daily-detail" class="muted"></p><progress id="daily-progress" hidden></progress><a href="/screening" target="_blank" rel="noopener">查看选股进度与结果 →</a></article>
+    <article class="panel"><small>02 · 跟踪候选</small><h2>实时监听</h2><strong id="live-status">正在读取…</strong><p id="live-detail" class="muted"></p><p id="live-queue-detail" class="muted" hidden></p><progress id="live-progress" hidden></progress><p id="pool-source" class="muted"></p></article>
+  </section>
+  <div class="monitor-settings-grid">
   <section class="panel monitor-controls">
+    <header class="monitor-section-heading"><div><h2>自动任务</h2><p class="muted">设置运行时间、计算资源与检查频率</p></div></header>
     <details class="monitor-settings" id="monitor-settings" open><summary>自动任务设置</summary>
     <form id="monitor-form">
       <div class="screen-controls">
@@ -131,18 +139,18 @@
     </form>
     </details>
     <details class="monitor-policy"><summary>调度与行情更新说明</summary>
-    <p class="muted">选股与监听共享最多 16 个计算进程；有实时监听待办时优先分配监听算力，空闲资源可交给选股，内存不足时自动减量。实时 1m、5m／30m 和后台巡检轮转处理，持仓与待发送通知的复核优先。我的持仓始终检查一、二、三类买卖点，普通标的沿用选股的类型筛选。</p>
-    <p class="muted">监听最近一轮选股候选及自选组中的标的。30m 判断背景及逆势风险，5m 的六类交易点均需对应区间内 1m 确认，1m 单独提供短差提醒。三个周期随各自已收盘 K 线更新；30m 不单独发布交易点。提醒在本页保留，关闭网页后后台任务仍继续。</p>
-    <p class="muted">1m 分层跟踪：持仓、自选和有当前有效买卖点的标的每分钟检查；其余自动候选在成功核验无有效 1m 信号后，每 5 分钟巡检一次，发现有效信号后恢复每分钟检查。后台巡检仍计算 1m 走势，可能较晚发现或错过短暂信号。5m、30m 的检查频率保持不变；数据异常和待核验结果不会当作无信号降频。</p>
+    <p class="muted">5m 和 30m 分别在本周期 K 线收盘后检查。持仓和待发送通知的复核优先，选股和监听共享计算进程。</p>
+    <p class="muted">任一所选周期出现符合条件的一买、二买或三买，就可进入自动名单。各周期复核均确认买点退出后移出，人工自选和持仓继续跟踪。</p>
     <p class="muted">“我的持仓”分组同时接收盘整背驰提前预警及确认通知。提前预警结合未完成线段的力度减弱、已收盘行情的动能收缩与局部转折，后续可能确认或失效。数据异常时等待复核，失效预警保留在变化记录中。启用前的历史信号不补发；移出持仓分组后停止该标的的盘整背驰提醒。</p>
     <p class="muted">A 股在午间 11:30 和下午 15:00 收盘后各选股一次，分别使用当时最新已收盘 K 线；其他市场按自身完整交易时段取数。实时监听随各市场新 K 线更新。缺少行情、价格基准或交易时段的标的会列入诊断，不当作无信号。</p>
     </details>
   </section>
 
-  <details class="panel" id="dingtalk-panel"><summary>通知设置 <span class="muted">钉钉推送</span></summary>
+  <details class="panel" id="dingtalk-panel" open><summary>通知设置 <span class="muted">钉钉推送</span></summary>
     <header><h2>钉钉通知</h2><label><input id="dingtalk-enabled" type="checkbox" disabled> 推送选股完成与监听新信号</label></header>
     <strong id="dingtalk-status">正在读取通知状态…</strong><p id="dingtalk-detail" class="muted"></p>
     <p class="muted">选股完成发送任务回执；实时监听按下方条件发送未确认预警、确认及失效更新，并保留持仓盘整背驰及风险提醒。上方开关控制全部钉钉推送，单次静默选股不影响后续实时提醒。同一信号的相同状态去重，发送失败会重试，过期的实时提醒不补发。</p>
+    <details class="notification-channel-settings"><summary>通知接收地址 <span class="muted">机器人地址与安全设置</span></summary>
     <form id="notification-channels-form" class="notification-channels-form" autocomplete="off" aria-labelledby="notification-channels-title">
       <h3 id="notification-channels-title">通知接收地址</h3>
       <p class="muted">“我的持仓”中的股票单独推送到持仓机器人，包括信号、风险提醒和附图；其他股票通知与选股任务回执发送到其他机器人。两组地址必须不同，某组未配置时不会转发到另一组。</p>
@@ -169,6 +177,7 @@
       <p id="notification-channels-message" class="muted" role="status" aria-live="polite">正在读取通知地址…</p>
       <button id="notification-channels-reload" type="button" hidden>重新读取通知地址</button>
     </form>
+    </details>
     <form id="notification-policy-form" class="notification-policy" aria-labelledby="notification-policy-title">
       <h3 id="notification-policy-title">买卖点通知条件</h3>
       <p id="notification-policy-help" class="muted">所选买卖点类型包含未确认预警、确认及失效更新；持仓盘整背驰及风险提醒沿用现有设置。</p>
@@ -176,7 +185,6 @@
         <fieldset class="notification-policy-periods">
           <legend>我的持仓通知周期</legend>
           <div class="notification-policy-choices">
-            <label for="notification-frequency-1m"><input id="notification-frequency-1m" type="checkbox" name="notification-frequency" value="1m">1m</label>
             <label for="notification-frequency-5m"><input id="notification-frequency-5m" type="checkbox" name="notification-frequency" value="5m">5m</label>
             <label for="notification-frequency-30m"><input id="notification-frequency-30m" type="checkbox" name="notification-frequency" value="30m">30m</label>
           </div>
@@ -197,13 +205,17 @@
             <legend>其他标的</legend>
             <div class="notification-policy-choices">
               <label for="notification-ordinary-frequency-5m"><input id="notification-ordinary-frequency-5m" type="checkbox" name="ordinary-frequency" value="5m">5m 通知</label>
+              <label for="notification-ordinary-frequency-30m"><input id="notification-ordinary-frequency-30m" type="checkbox" name="ordinary-frequency" value="30m">30m 通知</label>
             </div>
             <div class="notification-policy-choices">
               <label for="notification-ordinary-1buy"><input id="notification-ordinary-1buy" type="checkbox" name="ordinary-point" value="1buy">一买</label>
               <label for="notification-ordinary-2buy"><input id="notification-ordinary-2buy" type="checkbox" name="ordinary-point" value="2buy">二买</label>
               <label for="notification-ordinary-3buy"><input id="notification-ordinary-3buy" type="checkbox" name="ordinary-point" value="3buy">三买</label>
+              <label for="notification-ordinary-1sell"><input id="notification-ordinary-1sell" type="checkbox" name="ordinary-point" value="1sell">一卖</label>
+              <label for="notification-ordinary-2sell"><input id="notification-ordinary-2sell" type="checkbox" name="ordinary-point" value="2sell">二卖</label>
+              <label for="notification-ordinary-3sell"><input id="notification-ordinary-3sell" type="checkbox" name="ordinary-point" value="3sell">三卖</label>
             </div>
-            <p class="muted">非持仓仅推送 5m 买点及其预警确认、失效更新；卖点保留识别与页面展示。1m 用于区间确认，30m 用于背景判断。</p>
+            <p class="muted">在所勾选的通知周期内，符合条件的非持仓买卖点发往「其他通知」。</p>
           </fieldset>
         </div>
         <p id="notification-policy-empty-help" class="muted">两组通知周期独立保存；某组不选周期或类型时关闭该组买卖点通知。持仓风险提醒与辅助确认继续按原规则计算。</p>
@@ -213,10 +225,7 @@
     </form>
     <details><summary>最近发送记录</summary><div id="dingtalk-history"></div></details>
   </details>
-  <section class="monitor-stages">
-    <article class="panel"><small>01 · 午间与盘后</small><h2>选股任务</h2><strong id="daily-status">正在读取…</strong><p id="daily-detail" class="muted"></p><progress id="daily-progress" hidden></progress><a href="/screening" target="_blank" rel="noopener">查看选股进度与结果 →</a></article>
-    <article class="panel"><small>02 · 跟踪候选</small><h2>实时监听</h2><strong id="live-status">正在读取…</strong><p id="live-detail" class="muted"></p><p id="live-queue-detail" class="muted" hidden></p><progress id="live-progress" hidden></progress><p id="pool-source" class="muted"></p></article>
-  </section>
+  </div>
   </section>
   <section id="monitor-diagnostics-panel" role="tabpanel" aria-labelledby="monitor-diagnostics-tab" data-monitor-panel="diagnostics" hidden aria-label="运行诊断">
   <details class="panel" id="analytics-panel"><summary>运行诊断与信号统计</summary>

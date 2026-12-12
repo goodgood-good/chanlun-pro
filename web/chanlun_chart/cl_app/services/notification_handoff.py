@@ -1,4 +1,4 @@
-"""Retain unsent events independently of the monitor's bounded page history."""
+"""独立保留待发事件，监听页面的历史条数上限不影响待发队列。"""
 
 from copy import deepcopy
 import re
@@ -10,14 +10,12 @@ def pending_events(state, now, new=()):
     if not state.get("dingtalk_enabled"):
         return {}
     since = state.get("notification_since", float("inf"))
-    # Old state files migrate their remaining recent history once. New state
-    # uses its own journal, so a 500-row page cannot evict unqueued events.
+    # 旧状态文件在迁移时会迁移其剩余的近期历史记录一次。新状态使用自己的日志，因此一个 500-行页面不能驱逐未排队的事件。
     existing = state.get("pending_notifications")
     existing = state.get("events", []) if existing is None else existing.values()
     previous = eligible_signal_events(existing, since=since, stamp=now)
     incoming = eligible_signal_events(new, since=since, stamp=now)
-    # Freeze the first event for this notification identity; in particular,
-    # repeated observations cannot silently replace an illustrated warning.
+    # 冻结此通知身份的第一个事件；特别是，重复观察不能静默替换示警警告。
     return {**incoming, **previous}
 
 

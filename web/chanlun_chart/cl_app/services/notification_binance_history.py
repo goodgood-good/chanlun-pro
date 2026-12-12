@@ -1,8 +1,7 @@
-"""Resumable Binance Spot background history for notification images only.
+"""为通知图片分段补充币安现货背景行情，并支持断点续取。
 
-Official contract: /api/v3/klines returns UTC opening timestamps, a last
-millisecond closing timestamp, and at most1000 rows. This reader keeps the
-signal's normalized closing-time clock and never changes its frozen evidence.
+官方合约：/api/v3/klines返回UTC开盘时间戳，最后毫秒级收盘时间戳，及最多1000行数据。此读取器保持信号的标准化收盘时间时钟，
+从未更改其冻结证据。
 https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints
 https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only
 """
@@ -49,13 +48,13 @@ def _request_parameters(code, frequency, cursor):
     if frequency not in TARGET_DAYS or pd.Timestamp(cursor).tzinfo is None:
         raise HistoryContractError('invalid_spot_period_clock')
     step = int(frequency[:-1]) * 60000
-    # endTime selects OPEN times. Closing timestamps are used by our state.
+    # endTime 选择 OPEN 时段。关闭时间戳用于我们的状态。
     return {'symbol': code.replace('/', ''), 'interval': frequency,
             'endTime': int(pd.Timestamp(cursor).value // 1_000_000) - step, 'limit': 1000}
 
 
 class BinanceSpotPageSource:
-    """A dedicated public-only session; one GET per page, with no HTTP retries."""
+    """一个专用的公开会话；每页一个 GET，不进行 HTTP 重试。"""
     identity = _digest({'provider': 'binance', 'market': 'currency_spot', 'url': SOURCE_URL})
 
     def __init__(self, *, session=None, monotonic=time.monotonic, sleep=time.sleep):
@@ -151,7 +150,7 @@ def prepare_binance_notification_history(event, frequency, primary_attrs, *, anc
                                         aligned_cutoff, page_source=None, previous=None,
                                         max_pages=4, timeout_seconds=20., monotonic=time.monotonic,
                                         fetch=True):
-    """Return the shared HistoryResult contract; no signal recomputation or writes."""
+    """返回共享的 HistoryResult 合约；不进行信号重新计算或写入。"""
     from chanlun import config
     if frequency not in TARGET_DAYS:
         raise ValueError('unsupported notification frequency')

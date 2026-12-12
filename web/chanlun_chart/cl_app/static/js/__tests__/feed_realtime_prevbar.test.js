@@ -1,25 +1,8 @@
 'use strict';
-// R8-S1: SSE feedRealtimeBar 只喂末根 → 新根出现时刚收盘那根(倒数第二根)的最终 OHLC 被丢弃,
-// 已收盘蜡烛永久停在收盘前 ≤8s 旧值(DataPulseProvider 轮询的 previousBar 补发被 SSE 推进的
-// lastBarTime 废掉)。修复=feedRealtimeBar 在 t.length>=2 时先喂倒数第二根 finalize 再喂末根。
+// 新 K 线出现时，先推送上一根的最终高低收盘价，否则轮询补发时会被时间游标跳过。
 const { test } = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
-
-function loadDatafeeds() {
-  const sb = {
-    console, Math, JSON, Array, Object, String, Number, Boolean, Promise, Error, Map, Set,
-    fetch: () => Promise.reject(new Error('no network')),
-    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
-  };
-  sb.globalThis = sb; sb.self = sb; sb.window = sb;
-  vm.createContext(sb);
-  const bundlePath = path.join(__dirname, '..', '..', 'datafeeds', 'udf', 'dist', 'bundle.js');
-  vm.runInContext(fs.readFileSync(bundlePath, 'utf8'), sb, { filename: 'bundle.js' });
-  return sb.Datafeeds;
-}
+const { loadDatafeeds } = require('./udf_test_helpers');
 
 test('feedRealtimeBar 新根出现时先 finalize 前一根(不丢刚收盘最终 OHLC)', () => {
   const { UDFCompatibleDatafeed } = loadDatafeeds();
@@ -65,9 +48,8 @@ test('feedRealtimeBar replays every missing bar from an authoritative SSE snapsh
 
   assert.deepEqual(
     received.map((bar) => bar.time),
-    // replayFromSeconds is already a TradingView opening coordinate. A-share
-    // source bars are close-labelled, so raw 4000 belongs to chart time 3700
-    // and is correctly outside the replay window that starts at 4000.
+    // replayFromSeconds 已经是 TradingView 的开盘坐标。A股源数据的K线是收盘价标记的，
+    // 因此原始 4000 属于图表时间 3700，且正确地位于以 4000 开始的回放窗口之外。
     [4300, 4600, 4900].map((value) => (value - 300) * 1000),
   );
 });

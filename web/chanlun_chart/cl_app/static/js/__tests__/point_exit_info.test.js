@@ -31,12 +31,13 @@ test('future confirmed point prices disclose recognition time and possible losin
   assert.match(result.lines.join(' '), /不表示已建立空头仓位/);
 });
 
-test('pending first-point prices identify provisional envelope observations and source location', () => {
-  const result = info.describe({point_status:'approaching', side:'buy',
-    stop_loss:{price:0.901,trigger:'lt',sources:['L22']},
-    take_profit:{price:1.003,basis:'terminal_dd',sources:['L29']}},
-    {L29:{title:'第29课',path:'D:/缠论/example.md',lines:'190–268'}});
+test('未确认一类点的观察价标明预案，旧记录附带的资料不会进入说明', () => {
+  const extra = {sources: ['obsolete']};
+  const result = info.describe({point_status:'approaching',side:'buy',
+    stop_loss:{price:0.901,trigger:'lt',...extra},
+    take_profit:{price:1.003,basis:'terminal_dd',...extra}}, {obsolete:{title:'旧附件'}});
   assert.equal(result.profit,'1.003（DD观察）（预案）');
   assert.match(result.lines.join(' '), /尚未确认/);
-  assert.match(result.sources.join(' '), /D:\/缠论\/example.md.*190–268/);
+  assert.deepEqual(Object.keys(result).sort(), ['lines','profit','stop']);
+  assert.doesNotMatch(result.lines.join(' '), /旧附件|obsolete/);
 });

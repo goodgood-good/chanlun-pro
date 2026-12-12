@@ -1,8 +1,7 @@
-"""Explicit opt-in cache generations; never reinterpret legacy FLOAT rows.
+"""显式区分不同精度的缓存表，旧 FLOAT 记录保留原有含义。
 
-The native binary64 generation is written only from provider reads. Its table
-starts empty: no old price is copied, rounded, or certified by changing a type.
-Default readers continue to see the original table and original history.
+原始的binary64数据生成过程仅基于提供商的读取数据进行。其表格开始时是空的：没有旧价格被复制、四舍五入，也没有通过类型转换进行验证。
+默认读者仍能看到原始表和原始历史。
 """
 import hashlib
 

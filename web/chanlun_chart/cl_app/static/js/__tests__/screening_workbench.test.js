@@ -29,8 +29,10 @@ test('lower confirmation labels distinguish incomplete data, no match, unstarted
   assert.match(lowerConfirmationText({nested_confirmation:{state:'unavailable',data_errors:['LOWER_HISTORY_INCOMPLETE']}}),/历史未覆盖/);
   const text=lowerConfirmationText({nested_confirmation:{state:'confirmed',check_state:'confirmed',evidence_type:'internal_divergence'}});
   assert.match(text,/内部力度/);assert.doesNotMatch(text,/一买/);
+  const finer=lowerConfirmationText({nested_confirmation:{state:'confirmed',check_state:'confirmed',evidence_type:'internal_stroke_divergence'}});
+  assert.match(finer,/笔级内部力度/);assert.doesNotMatch(finer,/一买|买卖点证据/);
 });
-test('optional third-sell first-center filtering requires bound sequence proof instead of the old scalar',()=>{
+test('三买和三卖默认展示全部有效中枢，主动筛选首中枢时均须核验序列',()=>{
   const base={...rows[0],point:{point_type:'3sell',status:'confirmed',evidence_scope:'native_center_signal',
     center_ordinal:1,center_id:'c',available_at:200}};
   const proof={schema:'native-first-center-sequence-v2',state:'first',ordinal:1,direction:'down',
@@ -45,10 +47,12 @@ test('optional third-sell first-center filtering requires bound sequence proof i
     {...base,id:'wrong-direction',center_sequence:{...proof,direction:'up'}},
     {...base,id:'first',point:{...base.point,center_ordinal:99},center_sequence:proof},
     {...base,id:'second-buy',point:{point_type:'2buy'}},
-    {...rows[0],id:'third-buy'},
+    {...base,id:'buy-unknown',point:{...base.point,point_type:'3buy'}},
+    {...base,id:'buy-first',point:{...base.point,point_type:'3buy'},center_sequence:{...proof,direction:'up'}},
+    {...base,id:'buy-later',point:{...base.point,point_type:'3buy'},center_sequence:{...proof,direction:'up',state:'later',ordinal:2}},
   ];
-  assert.equal(filterRows(candidates,{...filters,center_order:'all'}).length,9);
-  assert.deepEqual(filterRows(candidates,{...filters,center_order:'first'}).map(r=>r.id),['first','second-buy','third-buy']);
+  assert.equal(filterRows(candidates,{...filters,center_order:'all'}).length,11);
+  assert.deepEqual(filterRows(candidates,{...filters,center_order:'verified_first'}).map(r=>r.id),['first','second-buy','buy-first']);
 });
 test('candidate pages are bounded and retain global filters beyond the first page',()=>{
   const all=Array.from({length:121},(_,i)=>({...rows[0],id:String(i),name:i===120?'target':'ordinary'}));
@@ -159,4 +163,13 @@ test('nested layouts put the 1m confirmation next to the 5m main chart',()=>{
   const evidence=new URL(evidenceUrl(row,'run','1m'),'http://local');
   assert.equal(evidence.searchParams.get('frequency'),'1m');
   assert.equal(evidence.searchParams.get('point'),'main-five-minute');
+});
+
+test('旧三卖显示偏好不自动隐藏新入选的三买',()=>{
+  const {normalizeViewState}=require('../screening_workbench.js');
+  const saved={version:5,filters:{signal_period:'30m',signal_points:['3buy','3sell'],center_order:'first'}};
+  const restored=normalizeViewState(saved).filters;
+  assert.equal(restored.center_order,'all');
+  assert.deepEqual(restored.signal_points,['3buy','3sell']);
+  assert.equal(normalizeViewState({version:5,filters:{...restored,center_order:'verified_first'}}).filters.center_order,'verified_first');
 });

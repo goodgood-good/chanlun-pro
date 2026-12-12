@@ -1,9 +1,9 @@
-------------------------------------------------------------
+-- ----------------------------------------------------------
 -- 指标函数--与通达信相关
 -- 由脚本引擎预先定义，如果有性能问题，可用C++改写
--- @author 
+-- @作者
 -- @since 2017-3-1
------------------------------------------------------------
+-- ---------------------------------------------------------
 function c_const() 
     local ret
     function const(X)
@@ -181,7 +181,7 @@ end
 
 function c_get_longhubang()
     local cache = LonghubangDataCache()
-    --value1:filed  value2:direction  value3: rank
+    -- value1:文件 value2:方向 value3:排名
     function getlonghubang(value1, value2, value3, timetag,formula) 
         return get_longhubang_c(value1, value2, value3, timetag, formula, cache)
     end
@@ -190,7 +190,7 @@ end
 
 function c_get_holderNumber()
     local cache = HolderNumberCache()
-    --value:filed 
+    -- value:文件字段
     function getholdernum(value,timetag,formula) 
         return get_holder_num_c(value,timetag, formula, cache)
     end
@@ -200,7 +200,7 @@ end
 
 function c_get_top10shareholder()
     local cache = Top10shareholderCache()
-    --value1: type ,value2 : filed  value3 rank
+    -- value1: 类型，value2 : 字段，value3 排序
     function gettop10shareholder(value1, value2, value3, timetag,formula)
         return get_top10shareholder_c(value1, value2, value3, timetag, formula, cache)
     end

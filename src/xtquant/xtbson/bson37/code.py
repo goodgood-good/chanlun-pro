@@ -1,50 +1,33 @@
-# Copyright 2009-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2009 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for representing JavaScript code in BSON.
-"""
+"""用于在 BSON 中表示 JavaScript 代码的工具。"""
 
 from collections.abc import Mapping as _Mapping
 from typing import Any, Mapping, Optional, Type, Union
 
 
 class Code(str):
-    """BSON's JavaScript code type.
+    """BSON'的JavaScript代码类型。
 
-    Raises :class:`TypeError` if `code` is not an instance of
-    :class:`basestring` (:class:`str` in python 3) or `scope`
-    is not ``None`` or an instance of :class:`dict`.
+    `code` 须为 :class:`basestring`（Python 3 中为 :class:`str`）；
+    `scope` 须为 ``None`` 或 :class:`dict`。类型不符时抛出 :class:`TypeError`。
 
-    Scope variables can be set by passing a dictionary as the `scope`
-    argument or by using keyword arguments. If a variable is set as a
-    keyword argument it will override any setting for that variable in
-    the `scope` dictionary.
+    作用域变量可以通过将字典作为`scope`参数传递或通过关键字参数设置。如果变量通过关键字参数设置，则会覆盖`scope`字典中该变量的设置。
 
     :Parameters:
-      - `code`: A string containing JavaScript code to be evaluated or another
-        instance of Code. In the latter case, the scope of `code` becomes this
-        Code's :attr:`scope`.
-      - `scope` (optional): dictionary representing the scope in which
-        `code` should be evaluated - a mapping from identifiers (as
-        strings) to values. Defaults to ``None``. This is applied after any
-        scope associated with a given `code` above.
-      - `**kwargs` (optional): scope variables can also be passed as
-        keyword arguments. These are applied after `scope` and `code`.
+      - `code`: 包含 JavaScript 代码的字符串，用于评估或另一个
+        代码实例。在后者情况下，`code`的范围变为该Code的:attr:`scope`。
+      - `scope` (optional): 字典表示作用域。
+        `code` 应该被评估 - 一个将标识符（作为字符串）映射到值的映射。默认值为 ``None``。
+        这会在上述任何与 `code` 关联的范围之后应用。
+      - `**kwargs` (可选): 可以将作用域变量作为参数传递。
+        关键字参数。这些参数在 `scope` 和 `code` 之后应用。
 
     .. versionchanged:: 3.4
-      The default value for :attr:`scope` is ``None`` instead of ``{}``.
-
+      :attr:`scope` 的默认值为 ``None`` 而不是 ``{}``。
     """
 
     _type_marker = 13
@@ -84,7 +67,7 @@ class Code(str):
 
     @property
     def scope(self) -> Optional[Mapping[str, Any]]:
-        """Scope dictionary for this instance or ``None``."""
+        """作用域字典用于此实例或``None``。"""
         return self.__scope
 
     def __repr__(self):

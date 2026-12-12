@@ -1,31 +1,145 @@
-"""Bounded post-selection maintenance; it never changes published scan results."""
+"""在批次完成后核对后续窗口能复用的前缀证据，并限量执行维护。"""
 
+from __future__ import annotations
+
+import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
+from pathlib import Path
 
-from chanlun.persistence.file_lock import (
-    interprocess_file_lock,
-    InterprocessLockTimeout,
+from chanlun.persistence.file_lock import InterprocessLockTimeout, interprocess_file_lock
+from chanlun.persistence.state_snapshot import read_state_json
+from chanlun.screening.cache import (
+    read_cache_payload,
+    REPLAY_CHECKS, _save_source_input, _write_calculation_payload, input_fingerprint,
 )
-from .state_io import read_state_json
+from chanlun.screening.markets import CN
+
+
+ROLLING_PROOF_SCHEMA = 'screening-rolling-proofs-v1'
+
+
+def proof_path(cache_path):
+    path = Path(cache_path)
+    return path.with_name(path.name.removesuffix('.json.gz') + '.rolling.json.gz')
+
+
+def window_targets(settings, contexts):
+    from chanlun.screening import runner
+    from chanlun.screening import enabled
+    from chanlun.exchange._lookback import get_lookback_timedelta
+    if not enabled(settings) or '5m' not in settings.get('frequencies', []):
+        return {}
+    cutoff = contexts.get('5m', {}).get('cutoff')
+    if type(cutoff) is not int:
+        return {}
+    closed = datetime.fromtimestamp(cutoff, CN)
+    if (closed.hour, closed.minute) != (15, 0):
+        return {}  # 保持午间分析不受后续窗口工作的干扰。
+    for days in range(1, 15):
+        future = runner._a_calendar_context(closed + timedelta(days=days), '5m',
+            settings.get('recent_sessions', 5), settings.get('max_anchor_sessions', 20))
+        stamp = future.get('cutoff')
+        if type(stamp) is not int or stamp <= cutoff:
+            continue
+        future_closed = datetime.fromtimestamp(stamp, CN)
+        start = min((future_closed - get_lookback_timedelta('5m', market='a')).date().isoformat(), future['history_from'])
+        return {'5m': start}
+    return {}  # 不可用的未来日历无法修改主扫描。
+
+
+def prepare(stock, settings, contexts, run_dir, revision, result, targets):
+    """可选的收盘后维护；所有失败情况不会影响交易结果。"""
+    output = {'state': 'skipped', 'proofs': 0}
+    try:
+        if stock.get('market', 'a') != 'a' or stock.get('_monitor_periods', settings['frequencies']) != ['5m']:
+            return output
+        row = next(iter(result.get('rows', [])), {})
+        if row.get('data_errors') or not row.get('input_fingerprint') or not targets.get('5m'):
+            return output
+        from chanlun.screening.markets import storage_symbol
+        root = Path(run_dir).parent / 'analysis_cache'
+        cached = read_cache_payload(root / f"{storage_symbol(stock['code'], 'a')}_5m.json.gz")
+        source = cached.get('source_input') or {}
+        if source.get('fingerprint') != row['input_fingerprint']:
+            return output
+        reviewed = {key:value for key,value in cached.get('reviewed', {}).items()
+                    if not key.startswith(('point-preview:', 'consolidation-preview:'))
+                    and all(value.get(name) is True for name in REPLAY_CHECKS)}
+        if not reviewed:
+            return output
+        path = (root / source['file']).resolve()
+        if path.parent != (root / 'inputs').resolve() or hashlib.sha256(path.read_bytes()).hexdigest() != source['sha256']:
+            raise ValueError('Rolling input changed before pre-verification')
+        import pandas as pd
+        frame = pd.read_parquet(path)
+        if input_fingerprint(frame, stock['code'], '5m') != source['fingerprint']:
+            raise ValueError('Rolling input differs from its verified source')
+        suspension = (row.get('data_quality') or {}).get('suspension_evidence')
+        if suspension:
+            frame.attrs['screening_suspensions'] = suspension
+        prefix = frame.loc[frame.date >= datetime.fromisoformat(targets['5m']).replace(tzinfo=CN)].reset_index(drop=True)
+        prefix.attrs = dict(frame.attrs)
+        if not 200 <= len(prefix) < len(frame):
+            return output
+        target = proof_path(root / f"{storage_symbol(stock['code'], 'a')}_5m.json.gz")
+        fingerprint = input_fingerprint(prefix, stock['code'], '5m')
+        try:
+            prior = read_cache_payload(target)
+            prior_source = prior.get('source_input') or {}
+            prior_path = (root / prior_source.get('file', '')).resolve()
+            if (prior.get('schema') == ROLLING_PROOF_SCHEMA and prior.get('calculation_contract_revision') == cached.get('calculation_contract_revision')
+                    and prior_source.get('fingerprint') == fingerprint and prior.get('reviewed')
+                    and prior_path.parent == (root / 'inputs').resolve()
+                    and hashlib.sha256(prior_path.read_bytes()).hexdigest() == prior_source.get('sha256')):
+                return {**output, 'state': 'reused', 'proofs': len(prior.get('reviewed', {}))}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        from chanlun.screening import runner
+        warm_inputs = {}
+        base = {key:value for key,value in settings.items() if key != 'timeframe_policy'}
+        warmed = runner.scan_symbol(stock, {**base, 'frequencies': ['5m']}, contexts, run_dir,
+            cache_root=None, revision=revision, force_rebuild=True, _inputs=warm_inputs,
+            _frozen_frames={'5m': prefix}, _publish_evidence=False)
+        warmed_row = next(iter(warmed.get('rows', [])), {})
+        if warmed_row.get('data_errors') or '5m' not in warm_inputs:
+            return {**output, 'reason': 'unverified_prefix'}
+        values = warm_inputs['5m']
+        reviewed = {key:value for key,value in values['reviewed'].items()
+                    if not key.startswith(('point-preview:', 'consolidation-preview:'))
+                    and all(value.get(name) is True for name in REPLAY_CHECKS)}
+        if not reviewed:
+            return output
+        payload = {'schema': ROLLING_PROOF_SCHEMA, 'reviewed': reviewed,
+                   'calculation_revision': values['calculation_revision'],
+                   'calculation_contract_revision': values['contract_revision'],
+                   'source_input': _save_source_input(target, prefix, stock['code'], '5m'),
+                   'window_start': int(prefix.date.iloc[0].timestamp()), 'created_at': time.time()}
+        _write_calculation_payload(target, payload)
+        return {**output, 'state': 'prepared', 'proofs': len(reviewed), 'bars': len(prefix),
+                'window_start': payload['window_start']}
+    except Exception as exc:
+        return {**output, 'state': 'unavailable', 'error_type': type(exc).__name__}
+
 
 REQUEST = "rolling_maintenance.request.json"
 STATUS = "rolling_maintenance.status.json"
 
 
 def eligible(row):
+    structure = row.get("structure_counts", row)
     return (
         row.get("frequency") == "5m"
         and not row.get("data_errors")
         and bool(row.get("input_fingerprint"))
         and (
-            row.get("confirmed_buys", 0) > 0
-            or row.get("confirmed_sells", 0) > 0
+            structure.get("confirmed_buys", 0) > 0
+            or structure.get("confirmed_sells", 0) > 0
             or bool(row.get("historical_confirmed"))
             or any(
                 (item.get("alert") or item).get("status") == "confirmed"
@@ -36,8 +150,9 @@ def eligible(row):
 
 
 def launch(run_dir, request, contexts, stocks, revision):
-    """Only a committed, current full scan may schedule optional future work."""
-    from .runner import source_revision, write_json
+    """仅提交当前完整扫描的提交方可安排未来可选工作。"""
+    from chanlun.screening.calculation_revision import source_revision
+    from chanlun.persistence.state_snapshot import write_json
 
     run_dir = Path(run_dir).resolve()
     try:
@@ -115,9 +230,8 @@ def launch(run_dir, request, contexts, stocks, revision):
 
 
 def _worker(connection):
-    from .compute_capacity import compute_slot, MaintenanceDeferred
-    from .rolling_proofs import prepare
-    from .worker_transport import JobInputReader, store_reply
+    from chanlun.screening.compute_capacity import compute_slot, MaintenanceDeferred
+    from chanlun.screening.worker_transport import JobInputReader, store_reply
 
     reader = JobInputReader()
     try:
@@ -155,9 +269,10 @@ def _worker(connection):
 
 
 def execute(run_dir):
-    from .runner import source_revision, write_json
-    from .worker_pool import ReusableWorkerPool
-    from .worker_lifetime import process_identity
+    from chanlun.screening.calculation_revision import source_revision
+    from chanlun.persistence.state_snapshot import write_json
+    from chanlun.screening.worker_pool import ReusableWorkerPool
+    from chanlun.screening.worker_lifetime import process_identity
 
     run_dir = Path(run_dir).resolve()
     state = {
@@ -171,7 +286,7 @@ def execute(run_dir):
     }
     pool = None
     try:
-        # Different completed scans cannot run competing warmup pools.
+        # 不同完成的扫描不能运行竞争的预热池。
         with interprocess_file_lock(
             run_dir.parent / "rolling_maintenance.lock", timeout_seconds=0.1
         ):

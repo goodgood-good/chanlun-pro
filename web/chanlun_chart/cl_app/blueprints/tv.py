@@ -20,7 +20,7 @@ from contextlib import nullcontext
 
 try:
     import brotli as _brotli
-except ImportError:  # Optional acceleration; gzip remains the portable fallback.
+except ImportError:  # 可选加速；gzip 仍为便携式回退方案。
     _brotli = None
 
 from flask import Blueprint, g, jsonify, request
@@ -36,10 +36,10 @@ from chanlun.persistence.db import db
 from chanlun.exchange import (
     get_exchange,
     resolve_bounded_stock_info,
-    supports_bounded_stock_info,
 )
 from chanlun.tools.log_util import LogUtil
 from chanlun.exchange.errors import LongbridgeConnectionLimitError, USmartAPIError, USmartHistoryPending
+from chanlun.exchange.us_dual_history import US_30M_HISTORY_UNAVAILABLE
 
 from ..services.constants import (
     frequency_maps,
@@ -74,13 +74,10 @@ _tv_history_gzip_cache: OrderedDict[bytes, bytes] = OrderedDict()
 _tv_history_gzip_cache_lock = threading.Lock()
 
 def _gzip_tv_history_response(response):
-    """Compress large UDF history payloads and reuse identical encodings.
+    """压缩大型 UDF 历史数据载荷并重用相同编码。
 
-    A first chart snapshot is normally several megabytes of repetitive numeric
-    JSON. Prefer Brotli level 4 when the browser advertises it: representative
-    chart payloads are 5-10% smaller than gzip level 5 and encode faster on the
-    current host. Gzip remains the compatibility fallback. The encoding-aware,
-    content-addressed LRU avoids recompressing the ranked working set.
+    首份图表快照通常包含数 MB 的重复数值。浏览器支持时优先采用 4 级 Brotli；在本机的代表性样本上，结果比 5 级 gzip 小 5%–10%，
+    编码也更快。其他客户端使用 gzip。按内容和编码方式缓存常用结果，避免重复压缩。
     """
 
     response.vary.add("Accept-Encoding")
@@ -167,11 +164,9 @@ def _compress_tv_history_http_response(response):
 
 
 def _request_chart_storage_identity():
-    """Resolve storage exclusively from the authenticated account.
+    """请仅从经过身份验证的账户进行存储操作。
 
-    TradingView still sends its standard ``user`` query parameter, but it is a
-    client hint rather than an authorization boundary and must never select a
-    database tenant.
+    TradingView 仍会发送其标准 ``user`` 查询参数，但该参数是客户端提示而非授权边界，且绝不能选择数据库租户。
     """
 
     try:
@@ -233,7 +228,7 @@ def _align_value_columns_to_t(cl_chart_data, symbol="", resolution=""):
 
 
 def _delta_encode_numeric_column(values, *, scale: int):
-    """Losslessly encode bounded numeric values as integer deltas for JSON."""
+    """无损编码有界数值，将其转换为整数差值，用于JSON。"""
 
     previous = 0
     encoded = []
@@ -278,14 +273,10 @@ def _history_floor_payload(
     countback: int,
     atomic_initial: bool = False,
 ):
-    """Publish the retained-history floor to charts requesting a full snapshot.
+    """发布保留的历史地板到请求完整快照的图表中。
 
-    TradingView probes immediately before the oldest bar after receiving a
-    complete 1m snapshot.  The server already answers that range from the
-    cache floor without consulting the exchange.  Exposing the same boundary
-    lets the datafeed settle that known-empty probe locally, which avoids an
-    extra WAN round trip on every symbol switch.  Countback projections must
-    never advertise a floor because older cached bars still exist there.
+    TradingView 在接收到完整的 1m 快照后，立即探测最旧的 K 线。服务器已从缓存底部回答该范围，无需咨询交易所。
+    暴露相同的边界让数据源在本地处理已知空的探测，避免每次符号切换时额外的 WAN 通信。回溯投影绝不能宣传底部，因为仍有更早的缓存 K 线存在。
     """
 
     source = times or []
@@ -308,10 +299,9 @@ def _history_indicator_payload(
     *,
     delta_encoded: bool = False,
 ):
-    """Send six MACD columns as deltas for structure patches.
+    """发送六个 MACD 列作为 deltas 用于结构补丁。
 
-    Full history keeps its existing indicator columns. Delta patches omit the
-    unused area column and fall back to plain values if lossless encoding fails.
+    全历史保留原有指标列。Delta补丁省略未使用的区域列，并在无损编码失败时回退至普通值。
     """
 
     payload = {
@@ -368,8 +358,7 @@ def _safe_int(value, default=0):
 
 _CN_UTC_OFFSET = datetime.timezone(datetime.timedelta(hours=8))
 _A_SHARE_REALTIME_POLL_WINDOWS = (
-    # Keep a publication grace after each close so the final completed bar can
-    # still arrive, while stale browser tabs cannot query through lunch/night.
+    # 保持每个收盘后的发布宽限期，以便最终完成的K线仍能到达，而过时的浏览器标签无法通过午餐/夜间查询。
     (9 * 60 + 30, 11 * 60 + 40),
     (13 * 60, 15 * 60 + 10),
 )
@@ -386,12 +375,10 @@ def _should_suppress_realtime_history_poll(
     force_refresh=False,
     regular_us_history=False,
 ):
-    """Identify only the bounded current-bar poll emitted by DataPulse.
+    """仅识别 DataPulse 发出的有上限的当前K线轮询。
 
-    Every uncertain shape fails open: historical pagination, first loads,
-    forced recovery, and providers with unknown sessions keep their existing
-    behavior. This server guard also protects deployments from browser tabs
-    that still execute an older datafeed bundle after an application restart.
+    所有不确定的形状都无法被打开：历史分页、首次加载、强制恢复操作，以及那些会话未知的提供者，都保持原有的行为方式。
+    这个服务器保护机制还能防止应用程序重启后，浏览器标签页仍然执行旧版数据馈送包的情况发生。
     """
 
     market = str(market or "").strip().lower()
@@ -479,19 +466,19 @@ def _current_drawing_state(client_id,user_id,chart_id,layout_id,symbol,resolutio
     name=_drawing_storage_name(chart_id,layout_id,symbol,resolution)
     record=db.tv_chart_get_by_name('drawing',name,client_id,user_id)
     if record:
-        try:return _normalize_user_drawing_state(json.loads(record.content)) or _empty_user_drawing_state()
-        except (TypeError,ValueError):return _empty_user_drawing_state()
+        try:
+            return _normalize_user_drawing_state(json.loads(record.content)) or _empty_user_drawing_state()
+        except (TypeError,ValueError):
+            return _empty_user_drawing_state()
     if resolution=='hierarchy':
         return _legacy_hierarchy_drawing_state(client_id,user_id,chart_id,layout_id,symbol)
     return _empty_user_drawing_state()
 
 
 def _empty_user_drawing_state():
-    """Return the only drawing-state shape accepted by the current UI.
+    """返回当前UI接受的唯一绘图状态形状。
 
-    Automatic Chanlun entities are reconstructed from chart data and must never
-    be restored from TradingView's line-tool persistence. Schema-less state is
-    rejected rather than inferred.
+    自动缠论实体从图表数据中重建，绝不可从TradingView的线工具持久化中恢复。无模式状态被拒绝而非推断。
     """
 
     return {
@@ -519,7 +506,7 @@ def _drawing_record_timestamp(record):
 
 
 def _drawing_manifest(records, chart_id: str, layout_id: str):
-    """Return a bounded account-scoped list of contexts with manual drawings."""
+    """返回一个有上限的账户级上下文列表，包含手动绘制的内容。"""
 
     newest = {}
     for record in records or []:
@@ -560,7 +547,7 @@ def _drawing_manifest(records, chart_id: str, layout_id: str):
 
 
 def _drawing_manifest_all_contexts(records):
-    """Return exact storage names for every non-empty account drawing context."""
+    """返回每个非空账户绘图上下文的精确存储名称。"""
 
     newest = {}
     for record in records or []:
@@ -589,7 +576,7 @@ def _drawing_manifest_all_contexts(records):
 
 
 def _normalize_user_drawing_state(value):
-    """Normalize an explicit current-schema manual-drawing state."""
+    """归一化显式当前模式的手动绘制状态。"""
 
     if not isinstance(value, dict):
         return None
@@ -624,7 +611,7 @@ def _manual_drawing_origin(source, storage_resolution):
 
 
 def _legacy_hierarchy_drawing_state(client_id, user_id, chart_id, layout_id, symbol):
-    """Read existing manual contexts without rewriting or deleting originals."""
+    """读取现有的手册内容，无需修改或删除原始文件。"""
     sources, versions = {}, {}
     for order, resolution in enumerate(("all", "1", "5", "30")):
         name = _drawing_storage_name(chart_id, layout_id, symbol, resolution)
@@ -685,8 +672,6 @@ def tv_symbols():
     # 一次临时阻塞永久记成 unknown_symbol，直到用户手动“重新加载数据”。缓存命中时不再
     # 调用 stock_info / xtdata native lock，保证 TradingView 首次 resolveSymbol 能立即完成。
     stocks = get_cached_processed_stock(market, code)
-    ex = None
-    bounded_identity_provider_used = False
     if stocks is None:
         try:
             ex = get_exchange(Market(market))
@@ -695,7 +680,6 @@ def tv_symbols():
             return {"s": "error", "errmsg": "invalid market"}
 
         try:
-            bounded_identity_provider_used = supports_bounded_stock_info(ex)
             stocks = resolve_bounded_stock_info(
                 ex,
                 code,
@@ -712,16 +696,6 @@ def tv_symbols():
         stocks["code"] = code
     if "name" not in stocks:
         stocks["name"] = code
-
-    sector = ""
-    industry = ""
-    if market == "a" and ex is not None and bounded_identity_provider_used:
-        try:
-            gnbk = ex.stock_owner_plate(code)
-            sector = " / ".join([_g["name"] for _g in gnbk["GN"]])
-            industry = " / ".join([_h["name"] for _h in gnbk["HY"]])
-        except Exception:
-            pass
 
     # precision 缺失或非法时使用 K 线精度的同一规则；A 股磁盘 LKG 为控制体积不保存
     # precision，因此 ETF/基金需按代码恢复到 1000，普通股票恢复到 100。
@@ -768,8 +742,8 @@ def tv_symbols():
         "has_seconds": True if market in ["futures", "ny_futures"] else False,
         "has_daily": True,
         "has_weekly_and_monthly": True,
-        "sector": sector,
-        "industry": industry,
+        "sector": "",
+        "industry": "",
     }
     return info
 
@@ -830,16 +804,13 @@ def tv_quotes():
         for code, sym in code_map.items():
             t = lookup.get(code)
             try:
-                # UDF treats omitted change fields as zero, so an incomplete
-                # quote must use its per-symbol unavailable response.
+                # UDF 将省略的变更字段视为零，因此不完整的报价必须使用其按符号不可用的响应。
                 if t is None or t.last is None or t.rate is None:
                     data.append({"s": "error", "n": sym, "v": {}})
                     continue
                 last = float(t.last)
                 rate = float(t.rate)
-                # A rounded percentage cannot reconstruct the exact provider
-                # basis. Preserve it when supplied; legacy rate-only sources
-                # retain their fallback except the non-invertible -100% case.
+                # A rounded percentage 无法重建精确的提供者基础。在提供时保留它；传统仅基于利率的来源保留其回退选项，除了不可逆的 -100% 情况。
                 reference = getattr(t, "reference_price", None)
                 if reference is not None:
                     prev_close = float(reference)
@@ -925,8 +896,7 @@ def tv_search():
         # 兜底也失败时仍降级为空列表而不是 500, 避免前端 datafeed 抛异常显示"加载错误"。
         processed_stocks = []
 
-    # A bounded startup catalog must not prevent opening an explicitly named
-    # stock. Resolve only this code; never enumerate the exchange for a search.
+    # A bounded startup catalog 必须不能阻止打开显式命名的股票。仅解决此代码；绝不枚举交易所进行搜索。
     explicit_code = query.upper()
     if exchange == "a" and re.fullmatch(r"[036]\d{5}", explicit_code):
         explicit_code = ("SH." if explicit_code.startswith("6") else "SZ.") + explicit_code
@@ -1017,7 +987,7 @@ def tv_search():
 @tv_bp.route("/tv/structure-status")
 @login_required
 def tv_structure_status():
-    """Read only: checking an open chart never initiates data or strategy builds."""
+    """读写权限：检查打开的图表不会触发数据或策略构建。"""
     market, code = _parse_tv_symbol(request.args.get("symbol", ""))
     resolution = _normalize_resolution(request.args.get("resolution"))
     if market is None or code is None or resolution not in resolution_maps:
@@ -1194,15 +1164,9 @@ def tv_history():
             LogUtil.debug(f"[tv_history] false 但非 range from={_from} to={_to} {code} {frequency}")
 
         if is_range_request and _to > 0:
-            # TradingView requests a small indicator warm-up window immediately
-            # before the oldest bar after a chart receives the complete
-            # cached history.  A stale revalidation or SSE recompute can hold the
-            # per-symbol calculation lock for tens of seconds; waiting for that
-            # lock just to rediscover that the requested window predates the
-            # cache makes the chart add bars long after its loading veil is gone.
-            # A RAM-only snapshot is sufficient for the same no-data boundary
-            # check already repeated inside the calculation lock below.  RAM
-            # misses and overlapping ranges keep the authoritative locked path.
+            # TradingView 在图表获取完整缓存历史后，立即请求一个小型指标预热窗口，该窗口位于最旧K线之后。
+            # 一次过时的重新验证或SSE重新计算可能使每个符号的计算锁持有数十秒；仅仅等待该锁以发现请求的窗口早于缓存，会使图表在加载遮罩消失后很久才添加K线。
+            # A RAM-only snapshot 是足够用于相同无数据边界检查，该检查已在下方的计算锁中重复进行。RAM 缺失和重叠范围保持权威锁定路径。
             _range_floor_entry = _get_chart_cache_entry_ram_only(cache_key)
             if (
                 _range_floor_entry is not None
@@ -1220,11 +1184,8 @@ def tv_history():
         )
         _needs_refresh = False
 
-        # Published cache entries are immutable snapshots. Evaluate one before
-        # touching the per-symbol calculation lock: background revalidation or
-        # SSE work can own that lock for seconds, while a complete snapshot hit
-        # must remain immediately readable. The old lock-first order turned
-        # stale-while-revalidate into wait-for-revalidate.
+        # 已发布缓存项为不可变快照。评估前需先检查缓存项：背景重新验证或SSE工作可能持有该锁数秒，而完整快照命中必须立即可读。
+        # 旧的锁优先顺序使 stale-while-revalidate 变为等待重新验证。
         cache_entry = _get_chart_cache_entry(cache_key)
         with cache_lock:
             is_cache_hit, cl_chart_data, miss_reason, _needs_refresh = (
@@ -1238,9 +1199,7 @@ def tv_history():
             if not is_cache_hit:
                 cache_miss_reason = miss_reason
 
-        # Only a genuine miss enters the calculation critical section. Re-read
-        # after acquiring it because another request may have populated the
-        # cache while this request was waiting (double-checked locking).
+        # 只有真正的错误才会进入计算关键部分。在获取结果后请重新阅读，因为可能在此请求等待期间，另一个请求已经填充了缓存（已进行双重锁定检查）。
         _calc_guard = (
             nullcontext()
             if is_cache_hit
@@ -1248,9 +1207,7 @@ def tv_history():
         )
         with _calc_guard:
             if not is_cache_hit:
-                # A RAM miss may synchronously restore a pickle. Keep that I/O
-                # outside the process-wide cache lock; the per-key lock still
-                # serializes all writes for this chart identity.
+                # A RAM miss 可能同步恢复一个 pickle。将该 I/O 操作放在进程级缓存锁之外；每个键的锁仍会序列化该图表标识的所有写入操作。
                 cache_entry = _get_chart_cache_entry(cache_key)
                 with cache_lock:
                     is_cache_hit, cl_chart_data, miss_reason, _needs_refresh = (
@@ -1264,8 +1221,7 @@ def tv_history():
                     if not is_cache_hit:
                         cache_miss_reason = miss_reason
 
-            # D4-F1/F2: 用与 cl_chart_data 同源的 is_full(cache-hit 取本次 entry), 避免 1050 行锁外
-            # 重取 entry 产生 TOCTOU(窄 local + 并发全量写 entry → gate 误判 → 前端整体替换丢窗外形态)。
+            # 在锁内读取本次图表缓存的完整性标志，避免与随后更新的缓存混用。
             _src_is_full = bool(cache_entry and cache_entry.get("is_full_snapshot", False))
 
             if not is_cache_hit:
@@ -1287,9 +1243,7 @@ def tv_history():
                     return {"s": "no_data"}
 
                 LogUtil.debug(f"[tv_history] Cache miss ({cache_miss_reason}) req={req_tag}")
-                # Automatic reconnect/watchdog repairs can share a snapshot
-                # just published by SSE or revalidation. If still stale after
-                # the lock's second check, retain the genuine forced fetch.
+                # 自动重连/看门狗修复可以共享由 SSE 或重新验证发布的快照。如果锁定后的第二次检查后仍为过期，保留真实的强制获取。
                 force_refresh = force_refresh or cache_miss_reason == "cache_force_refresh"
                 kline_args = {}
                 # cache_empty(冷缓存,缓存里完全没有该 cache_key)即便是窄范围轮询
@@ -1315,9 +1269,7 @@ def tv_history():
                     and not force_refresh
                     and not kline_args.get("args", {}).get("skip_download")
                 ):
-                    # Both initial history and range repairs first verify the
-                    # complete requested local source. QMT falls back to real
-                    # download when that proof fails; this is not skip_download.
+                    # 首次读取历史数据和补修区间时，都先核验所请求的完整本地数据。核验失败后 QMT 仍会实际下载，不能将此流程等同于 skip_download。
                     kline_args.setdefault("args", {})["prefer_local"] = True
 
                 _fetch_result = fetch_klines_and_compute_cl_data(
@@ -1335,7 +1287,6 @@ def tv_history():
                 cl_chart_data = _fetch_result["cl_chart_data"]
                 _src_is_full = _fetch_result["is_full_snapshot"]
                 _cache_already_written = _fetch_result["cache_already_written"]
-                # D4-F1/F2: MISS 全量性与 entry 写入 is_full_snapshot 同口径(非range/cache_empty/prepend cd None→全量)。
 
                 if not _cache_already_written:
                     # 全量重算结果直接替换 existing_entry，避免保留失效形态。
@@ -1366,11 +1317,8 @@ def tv_history():
             return {"s": "no_data"}
 
         bar_times = cl_chart_data.get("t", [])
-        # D4-F1: 纯轮询/SSE 降级下 /tv/history 轮询响应原按窄窗口 slice 形态且不带 full_snapshot,
-        # 前端窗口外"只增不删" -> 起点早于窄窗口的被撤销形态幽灵残留(SSE 正常 ~8s 自愈, 纯轮询/
-        # low2high 不自愈)。仅"最近窗口权威 + 源全量快照"时带全量形态 + full_snapshot=True, 前端
-        # 已有整体替换分支清幽灵、bars/MACD 仍走增量不缩图; 向左滚动/窄窗口不置(防丢窗外合法形态)。
-        # D4-F1/F2: _src_is_full 已在 _calc_lock 内与 cl_chart_data 同源捕获(消 TOCTOU), 此处不重取 entry。
+        # 最近窗口使用完整来源时，前端可以替换整组形态并移除已撤销的图形。
+        # 向左加载的历史窗口只更新可见范围，K 线与 MACD 均保持增量。
         _strict_source_data = cl_chart_data
         _emit_full_snapshot = _decide_full_snapshot(
             firstDataRequest,
@@ -1404,10 +1352,8 @@ def tv_history():
             except Exception as e:
                 LogUtil.error(f"[tv_history] Slice data failed: {e}")
         elif firstDataRequest == "true" and len(bar_times) > 0:
-            # The library supplies an indicator-aware countback (329 in the
-            # production chart).  Keep the cached/strict computation complete,
-            # but project the HTTP payload to the requested newest window.
-            # Older history is loaded through the normal range-request path.
+            # 该库提供了一个意识指标的回溯计数（生产图表中的329）。保持缓存/严格计算完整，但将HTTP载荷投影到请求的最新窗口。
+            # 旧历史通过正常范围请求路径加载。
             _initial_countback = _safe_int(args.get("countback"), default=0)
             if _initial_countback > 0:
                 try:
@@ -1430,7 +1376,7 @@ def tv_history():
             frequency=frequency,
         )
         if _full_shape_snapshot is not None:
-            # D4-F1: slice 已把形态切窄, 换回全量供前端整体替换清幽灵(bars 保持窗口化不缩图)。
+            # 形态使用完整快照，K 线继续按请求窗口返回。
             for _k, _v in _full_shape_snapshot.items():
                 if _v is not None:
                     cl_chart_data[_k] = _v
@@ -1525,6 +1471,8 @@ def tv_history():
     except USmartAPIError as exc:
         LogUtil.warning(f"[tv_history] uSMART history unavailable code={exc.code} http={exc.status_code}")
         retry_after = exc.retry_after or 15
+        if exc.code == US_30M_HISTORY_UNAVAILABLE:
+            return {"s": "error", "error_code": exc.code, "errmsg": str(exc)}, 503
         return {
             "s": "error",
             "error_code": exc.code if isinstance(exc,USmartHistoryPending) else "usmart_history_unavailable",
@@ -1623,9 +1571,7 @@ def tv_charts(api_revision):
             )
             if updated:
                 return {"status": "ok", "id": existing_id}
-            # TradingView can submit a layout id retained from another market,
-            # account, or a deleted record. A zero-row update must create an
-            # owned layout and return its new id, rather than claim success.
+            # TradingView 可提交来自其他市场、账户或已删除记录的布局 ID。零行更新必须创建一个拥有布局并返回其新 ID，而非声明成功。
             new_id = db.tv_chart_save(
                 "chart", client_id, user_id, name, content, symbol, resolution
             )
@@ -1713,11 +1659,8 @@ def tv_drawings(api_revision):
                 "message": "state must be a JSON object.",
             }, 400
         if content.get("schema") != _USER_DRAWING_STATE_SCHEMA:
-            # A browser tab can keep running the previous JavaScript bundle
-            # across a server deployment.  A successful quarantine response
-            # stops its failure/retry loop without allowing an old or
-            # schema-less payload (which may contain automatic Chanlun shapes)
-            # to overwrite the current manual-only record.
+            # 一个浏览器标签页可以在服务器部署过程中持续运行之前的JavaScript包。成功的隔离响应会停止其失败/重试循环，
+            # 防止旧的或无模式的载荷（可能包含自动缠论形态）覆盖当前的手动记录。
             return {
                 "status": "ok",
                 "ignored": True,

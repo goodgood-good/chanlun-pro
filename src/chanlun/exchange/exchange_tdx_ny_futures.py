@@ -11,20 +11,18 @@ from tenacity import retry, retry_if_result, stop_after_attempt, wait_random
 from chanlun import fun
 from chanlun.market import Market
 from chanlun.persistence.db import db
-from chanlun.exchange.exchange import Exchange, Tick
-from chanlun.exchange.quote_change import quote_change_rate, quote_price
+from chanlun.exchange.exchange import Tick
 from chanlun.exchange.kline_precision import normalize_kline_precision
 from chanlun.persistence.file_db import FileCacheDB
-from chanlun.tools import tdx_best_ip as best_ip
+from chanlun.exchange.tdx_extended import TDXExtendedMarket
 
 
 @fun.singleton
-class ExchangeTDXNYFutures(Exchange):
+class ExchangeTDXNYFutures(TDXExtendedMarket):
     """通达信纽约期货行情适配器（market=16/17，category=3）。"""
 
     g_all_stocks = []
-    # Display data exists, but this adapter has no verified intraday label
-    # contract for structural screening. Do not download it only to reject it.
+    # 显示数据存在，但此适配器未通过验证的日内标签合约用于结构筛选。不要仅因未下载而拒绝它。
     screening_time_contract_verified = False
 
     # 连接超时与 ExchangeTDXFutures 保持一致；auto_retry=False 避免 pytdx 内部叠加重试导致 60s+ 卡顿
@@ -74,14 +72,6 @@ class ExchangeTDXNYFutures(Exchange):
             self.init_failed = True
             print(traceback.format_exc())
             print("通达信 期货行情接口初始化失败，期货行情不可用")
-
-    def reset_tdx_ip(self):
-        """重新选择 TDX 最优服务器并写入缓存。"""
-        connect_info = best_ip.select_best_ip("future")
-        connect_info = {"ip": connect_info["ip"], "port": int(connect_info["port"])}
-        db.cache_set("tdxex_connect_ip", connect_info)
-        self.connect_info = connect_info
-        return connect_info
 
     def default_code(self):
         return "CO.GC00W"
@@ -138,12 +128,6 @@ class ExchangeTDXNYFutures(Exchange):
 
         self.g_all_stocks = __all_stocks
         return self.g_all_stocks
-
-    def to_tdx_code(self, code):
-        """将 "CO.GC00W" 格式代码拆分为 (market_int, tdx_code)。"""
-        code_infos = code.split(".")
-        market_info = self.market_maps[code_infos[0]]
-        return market_info["market"], code_infos[1]
 
     @retry(
         stop=stop_after_attempt(3),
@@ -284,97 +268,21 @@ class ExchangeTDXNYFutures(Exchange):
             dt = dt + datetime.timedelta(days=1)
         return dt
 
-    def stock_info(self, code: str) -> Union[Dict, None]:
-        """获取纽约期货标的名称。"""
-        all_stock = self.all_stocks()
-        stock = [_s for _s in all_stock if _s["code"] == code]
-        if not stock:
-            return None
-        return {"code": stock[0]["code"], "name": stock[0]["name"]}
-
     def ticks(self, codes: List[str]) -> Dict[str, Tick]:
-        """获取纽约期货实时报价（通达信盘口接口）。"""
-        ticks = {}
         client = TdxExHq_API(raise_exception=True, auto_retry=True)
         with client.connect(self.connect_info["ip"], self.connect_info["port"]):
-            for _code in codes:
-                _market, _tdx_code = self.to_tdx_code(_code)
-                if _market is None:
-                    continue
-                _quote = client.get_instrument_quote(_market, _tdx_code)
-                if len(_quote) > 0:
-                    _quote = _quote[0]
-                    ticks[_code] = Tick(
-                        code=_code,
-                        last=_quote["price"],
-                        buy1=_quote["bid1"],
-                        sell1=_quote["ask1"],
-                        low=_quote["low"],
-                        high=_quote["high"],
-                        volume=_quote["zongliang"],
-                        open=_quote["open"],
-                        reference_price=quote_price(_quote.get("pre_close")),
-                        rate=(
-                            # 涨跌幅=(现价-昨收)/昨收;原分母用现价是错的(涨10%显示~9.09%),
-                            # 与 tdx_fx/tdx_us 的审查 L2 修复口径一致。
-                            quote_change_rate(_quote["price"], _quote.get("pre_close"))
-                        ),
-                    )
-        return ticks
+            return self._instrument_ticks(client, codes)
 
     def all_ticks(self) -> Dict[str, Tick]:
-        ticks = {}
         client = TdxExHq_API(raise_exception=True, auto_retry=True)
         with client.connect(self.connect_info["ip"], self.connect_info["port"]):
-            for _name, _mc in self.market_maps.items():
-                _quotes = []
-                _req_start = 0
-                while True:
-                    # count 固定 80(接口单次上限)。pytdx 解析期货报价时会 print 游标
-                    # 位置(库漏删的调试输出)，由 app 启动时安装的 stdout 噪音过滤吞掉。
-                    _qs = client.get_instrument_quote_list(
-                        _mc["market"],
-                        _mc["category"],
-                        start=_req_start,
-                        count=80,
-                    )
-                    _quotes.extend(_qs)
-                    _req_start += 80
-                    if len(_qs) < 80:
-                        break
-                for _quote in _quotes:
-                    if _quote["MaiChu"] == 0.0 or _quote["ZongLiang"] == 0.0:
-                        continue
-
-                    ticks[f"{_name}.{_quote['code']}"] = Tick(
-                        code=f"{_name}.{_quote['code']}",
-                        last=_quote["MaiChu"],
-                        buy1=_quote["MaiRuJia"],
-                        sell1=_quote["MaiChuJia"],
-                        low=_quote["ZuiDi"],
-                        high=_quote["ZuiGao"],
-                        volume=_quote["ZongLiang"],
-                        open=_quote["JinKai"],
-                        reference_price=quote_price(_quote.get("ZuoJie")),
-                        rate=(
-                            # 涨跌幅=(现价-昨结)/昨结;原分母用现价 MaiChu 是错的,
-                            # 与 tdx_fx/tdx_us 的审查 L2 修复口径一致。
-                            quote_change_rate(_quote["MaiChu"], _quote.get("ZuoJie"))
-                        ),
-                    )
-        return ticks
+            return self._futures_ticks(client, require_volume=True)
 
     def now_trading(self, market: str):
-        """Product sessions and provider minute labels are not yet attested."""
+        """产品会话和提供商分钟数标签尚未得到确认。"""
         return None
 
     @staticmethod
     def __convert_date(dt: datetime.datetime):
         # 通达信日线后对齐，统一设为 00:00
         return dt.replace(hour=0, minute=0)
-
-    def stock_owner_plate(self, code: str):
-        raise Exception("交易所不支持")
-
-    def plate_stocks(self, code: str):
-        raise Exception("交易所不支持")

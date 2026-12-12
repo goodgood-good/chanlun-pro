@@ -49,7 +49,7 @@ _quote_instances_lock = threading.Lock()
 
 
 def release_worker_quote_context() -> None:
-    """Release only existing worker quote contexts; never initialize a provider."""
+    """释放仅存在的工作家行情上下文；从不初始化提供者。"""
     from chanlun.exchange.quote_capacity import is_worker_quote_process, release_worker_quote_slot
     if not is_worker_quote_process():
         return
@@ -61,7 +61,7 @@ def release_worker_quote_context() -> None:
             if context is not None:
                 context.close()
                 instance._quote_context = None
-            # Keep slot release atomic with disposal for the next lazy caller.
+            # 保持槽位释放与处置操作的原子性，以便下一个懒加载调用者使用。
             release_worker_quote_slot()
     if not instances:
         release_worker_quote_slot()
@@ -163,8 +163,8 @@ def _normalize_longbridge_ohlc_geometry(
 def _build_longbridge_config() -> Config:
     """按当前长桥 SDK 与 LONGBRIDGE_* 环境变量构建配置。"""
     if _get_env_bool("CHANLUN_LONGBRIDGE_DIRECT_QUOTES", False):
-        # Scope the proxy bypass to the broker's official quote endpoints.
-        # Preserve all other process routing, including other market providers.
+        # “范围”指的是对经纪商官方报价端点的一种代理访问方式。
+        # 保留所有其他进程路由，包括其他市场提供者。
         hosts = (
             "openapi.longbridge.com", "openapi-quote.longbridge.com",
             "openapi.longbridge.cn", "openapi-quote.longbridge.cn",
@@ -276,7 +276,7 @@ def is_retryable_exception(exception):
         return False
     if isinstance(exception, OpenApiException):
         # 301600: out of minute kline begin date - 数据超限，不重试
-        # 301607: history kline symbol count out of limit - 配额耗尽，retry 也是浪费 6s
+        # 301607: 历史K线符号数量超出限制 - 配额耗尽，重试也是浪费 6s
         code = getattr(exception, 'code', None)
         if code in (301600, 301607):
             return False
@@ -284,7 +284,7 @@ def is_retryable_exception(exception):
 
 
 def _is_connection_limit(exception) -> bool:
-    """Connection admission errors have no numeric code in the current SDK."""
+    """连接准入错误在当前SDK中没有数值代码。"""
     if isinstance(exception, LongbridgeConnectionLimitError):
         return True
     message = str(getattr(exception, "message", None) or exception).lower()
@@ -310,7 +310,7 @@ def time_logger(func):
 
 
 def _candlestick_frame(candles):
-    """Normalize full SDK pages before applying any requested window."""
+    """归一化 SDK 页面内容后再应用任何请求的窗口。"""
     by_time = {}
     for candle in candles:
         previous = by_time.get(candle.timestamp)
@@ -336,7 +336,7 @@ def is_history_retention_boundary(exc):
 
 
 def normalize_history_frame(frame, code, frequency, market):
-    """The same price/precision contract for full windows and bounded pages."""
+    """同一价格/精度协议适用于完整窗口和有界页面。"""
     frame = frame.copy()
     frame['code'], frame['frequency'] = code, frequency
     frame = frame.sort_values('date').reset_index(drop=True)
@@ -354,11 +354,10 @@ def normalize_history_frame(frame, code, frequency, market):
 
 
 def history_api_cursor(symbol, period, cursor):
-    """The SDK offset endpoint consumes a naive exchange-local minute clock.
+    """SDK偏移端点消耗一个本地交易所的朴素分钟时钟。
 
-    Aware UTC/Shanghai objects are accepted by the binding but their zone is
-    discarded, which can make a frozen query return later candles. Keep daily
-    date queries unchanged and normalize minute references explicitly.
+    请注意，UTC/Shanghai类型的对象被绑定系统接受，但其区域信息会被丢弃。这可能会导致冻结查询在之后返回结果。建议保持日常日期查询不变，
+    并明确规范分钟级的引用方式。
     """
     minute_periods = [getattr(Period, f'Min_{n}', None)
                       for n in (1,2,3,5,10,15,20,30,45,60,120,180,240)]
@@ -378,8 +377,7 @@ class ExchangeChangQiao(Exchange):
     长桥交易所实现 - 高性能并发优化版
     """
 
-    # Keep the SDK's opening-boundary timestamps.  Consumers that require a
-    # completed boundary must normalize once, including delegated US history.
+    # 保持 SDK 的开盘边界时间戳。需要完整边界的消费者必须一次规范化，包括委托的 US 历史。
     kline_time_label = "start"
     supports_canonical_minute_history = True
 
@@ -397,8 +395,7 @@ class ExchangeChangQiao(Exchange):
         # 改为按 market 维度分桶缓存，并支持显式传入 market 区分。
         self.stock_list_cache: Dict[str, List[Dict]] = {}
 
-        # Bound queued historical pages as well as requests. Four quote workers
-        # and the web context must fit inside the account's shared wait budget.
+        # 绑定排队的历史页面请求以及请求。四个行情工作者和网页上下文必须在账户的共享等待预算内。
         self.executor = ThreadPoolExecutor(max_workers=HISTORY_PAGE_WORKERS)
         # _quote_call 专用线程池，与上面批量 K 线分段用的 self.executor 物理隔离。
         # 关键：klines() 把 N 个分段任务 submit 到 self.executor，每个分段内部又经
@@ -475,7 +472,7 @@ class ExchangeChangQiao(Exchange):
             raise LongbridgeConnectionLimitError(math.ceil(remaining))
 
     def _remember_connection_limit(self, error):
-        # Repeated callers during cooldown must not keep moving its deadline.
+        # 在冷却期期间，反复出现的呼叫者绝不能继续延长其截止日期。
         now = time.monotonic()
         until = getattr(self, "_connection_limit_until", 0.0)
         if until <= now:
@@ -505,8 +502,8 @@ class ExchangeChangQiao(Exchange):
         old_executor = None
         from chanlun.exchange.quote_capacity import release_worker_quote_slot
         with self._quote_context_lock:
-            # A completed worker scope may already have disposed this context.
-            # A late watchdog timeout must not recreate it outside that scope.
+            # 工作进程结束相应任务时，可能已经释放了这个行情上下文。
+            # 在“该范围内”，不得再次执行这样的延迟监控操作。
             if self._quote_context is None:
                 return
             now = time.monotonic()
@@ -517,8 +514,7 @@ class ExchangeChangQiao(Exchange):
                 return
             old = self._quote_context
             old_executor = self._quote_call_executor
-            # Keep the same worker slot, but never overlap two live sockets
-            # while replacing its transport generation.
+            # 保持相同的worker slot，但更换传输生成版本时，绝不允许两个活跃的socket重叠。
             old.close()
             self._quote_context = None
             try:
@@ -571,11 +567,8 @@ class ExchangeChangQiao(Exchange):
             # 关键：future.result(timeout=) 抛的是 concurrent.futures.TimeoutError，
             # Python<3.11 它不是 builtin TimeoutError(OSError 子类)。两个都列上，
             # 否则超时捕获不到 → _rebuild_quote_ctx() 永不执行、连接半死无法自愈。
-            # The async SDK releases Python while its first handshake is in
-            # progress, so the existing 2s/5s caller deadlines now work. Keep
-            # that single handshake alive through a bounded startup grace;
-            # immediately rebuilding it on every short status timeout would
-            # prevent a cold connection from ever completing.
+            # 异步 SDK 在其首次握手进行时释放 Python，因此现有的 2s/5s 调用者截止时间现在生效。保持该单次握手通过有上限的启动宽限期，
+            # 立即在每次短状态超时后重建它，将防止冷连接 ever 完成。
             context = self._quote_context
             if context is not None and context.connecting:
                 raise
@@ -586,8 +579,8 @@ class ExchangeChangQiao(Exchange):
             raise
         except Exception as exc:
             if _is_connection_limit(exc):
-                # This is an account connection cap, not a hung transport.
-                # Rebuilding/retiring unrelated contexts cannot resolve it.
+                # 这是账户连接限制，不是阻塞传输。
+                # 重构/停用无关上下文无法解决它。
                 raise self._remember_connection_limit(exc) from exc
             raise
 
@@ -607,7 +600,7 @@ class ExchangeChangQiao(Exchange):
                 if inst is None:
                     return  # 实例已被 GC，退出守护线程
                 if is_worker_quote_process():
-                    continue  # Worker scopes own short-lived contexts and their slots.
+                    continue  # Worker scopes 自己拥有短暂生命周期的上下文及其槽位。
                 with inst._quote_context_lock:
                     context = inst._quote_context
                 if context is None:
@@ -651,7 +644,7 @@ class ExchangeChangQiao(Exchange):
     # 因此港股 / A 股的全量列表只能从外部数据源拿。这里采用 lazy fallback：
     #   - hk → 复用 ExchangeTDXHK.all_stocks()（通达信港股）
     #   - a  → 复用 ExchangeTDX.all_stocks()（通达信 A 股）
-    # K 线 / Tick / 下单等其它接口仍然完全走长桥，不受影响。
+    # K 线和实时报价仍取自长桥。
     _LB_MARKET_MAP = {
         "us": Market.US,
     }
@@ -986,10 +979,9 @@ class ExchangeChangQiao(Exchange):
             api_cursor = history_api_cursor(symbol, period, time_cursor)
             wait_history_request(priority=priority,
                 timeout=30. if deadline is None else max(0,deadline-time.monotonic()))
-            # A first history response needs the initial authenticated socket.
-            # Allow the remainder of its single 20s handshake budget instead
-            # of issuing duplicate pages every 5s while that socket connects.
-            # Connected requests retain their original 5s/8s deadlines.
+            # 第一个历史响应需要初始认证的套接字。
+            # 允许在单次 20s 握手预算剩余部分而非每 5s 发送重复页面，直到该套接字连接完成。
+            # 连接请求保留其原始 5s/8s 截止时间。
             timeout = call_timeout
             if isinstance(context, QuoteContextBridge):
                 timeout = max(timeout, context.connection_wait_seconds)
@@ -1118,7 +1110,6 @@ class ExchangeChangQiao(Exchange):
                 LogUtil.error(f"Time parse error in segment fetch: {e}")
                 status = "failed"
                 break
-            # -------------------------------------------
 
             segment_candles.extend(candlesticks)
 
@@ -1151,8 +1142,7 @@ class ExchangeChangQiao(Exchange):
                 observed=pd.Timestamp(datetime.now(tz)),force=bool(query_args.get('_bypass_history_cache')),
                 loader=lambda overlap:self._fetch_klines(code,frequency,
                     start_date if overlap is None else overlap.isoformat(),end_date,query_args))
-        # Reuse only this adapter's regular-session US history. Other markets,
-        # explicit ranges and nonstandard query options retain the original path.
+        # 仅重用本适配器的常规会话 US 历史数据。其他市场、明确范围及非标准查询选项保持原路径。
         if (self._market_of_code(code) == "us" and frequency in {"1m", "5m", "30m"}
                 and start_date is None
                 and not (set(query_args) - {"_canonical_closed_minute_as_of", "_bypass_history_cache", "timeout"})):
@@ -1199,9 +1189,8 @@ class ExchangeChangQiao(Exchange):
         is_history_query = end_date is not None
 
         now_dt = datetime.now(tz)
-        # The canonical caller froze observation before entering the provider.
-        # Use that same clock for the query window as well as tail filtering;
-        # a delayed call must not move the lower history boundary forward.
+        # 规范的调用者在进入提供者之前就停止了观察。
+        # 使用相同的时钟用于查询窗口和尾部过滤；延迟调用不得将历史数据的下边界向前移动。
         canonical_as_of = args.get('_canonical_closed_minute_as_of')
         if not is_history_query and frequency == '1m' and start_date is None and canonical_as_of is not None:
             now_dt = min(now_dt, _parse_kline_boundary(canonical_as_of,tz=tz,end_of_day=False))
@@ -1377,10 +1366,8 @@ class ExchangeChangQiao(Exchange):
                     return pd.DataFrame()
                 canonical_cutoff = closed["date"].max() + pd.Timedelta(minutes=1)
                 canonical_start = canonical_cutoff - get_lookback_timedelta("1m", market="us")
-                # The final full SDK page often already includes the missing
-                # head beyond the wall-clock window. Reuse that exact page.
-                # If it does not cover the closed-end lookback, fetch ONLY the
-                # uncovered head; never assume a holiday/weekend contains no bars.
+                # 最终完整SDK页面通常已包含墙钟窗口外缺失的头部。重用该 exact 页面。
+                # 若未覆盖封闭式回溯，获取ONLY未覆盖的头部；绝不假设节假日/周末包含无K线。
                 covered_start = min(pd.Timestamp(start_dt), df["date"].min())
                 if canonical_start < covered_start:
                     try:
@@ -1495,11 +1482,6 @@ class ExchangeChangQiao(Exchange):
             LogUtil.error(f"Error in stock_info: {e}")
             return None
 
-    def stock_owner_plate(self, code: str):
-        raise Exception("交易所不支持")
-
-    def plate_stocks(self, code: str):
-        raise Exception("交易所不支持")
 
 class ExchangeChangQiaoMarketView:
     """把共享长桥连接绑定到不可变市场，避免 HK/US 互相覆盖默认市场。"""

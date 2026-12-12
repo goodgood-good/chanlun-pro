@@ -1,4 +1,4 @@
-/* Chart containers keep their widget instances while split ratios change. */
+/* 图表容器在分割比例变化时保持其小部件实例。 */
 #tv_charts_area.cp-pane-layout {
   display: flex;
   width: 100%;
@@ -113,7 +113,7 @@
   box-shadow: 0 0 0 1px var(--cp-accent, #2563eb);
 }
 
-/* These classes belong only to pane dragging, independent of sidebar resizing. */
+/* 这些类仅用于面板拖动，与侧边栏调整大小无关。 */
 body.chart-pane-dragging {
   user-select: none !important;
   -webkit-user-select: none !important;

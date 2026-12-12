@@ -1,19 +1,19 @@
-"""Bounded fair admission across hot minute, key-period and cold-minute work."""
+"""按持仓优先级、等待时间和各自的收盘时刻分配 5m 与 30m 监听任务。"""
 from collections import defaultdict, deque
 import math
 
 
-SERVICE_PATTERN = ('hot', 'hot', 'critical', 'hot', 'hot', 'cold',
-                   'hot', 'critical', 'hot', 'hot', 'critical', 'hot')
-LANES = ('hot', 'critical', 'cold')
+from chanlun.screening import SCREENING_PERIODS
+
+
 SERVICE_SECONDS = 60
 
 
 def live_batch_waves(plan, maximum=4):
-    """Keep workers fed while bounding queued computation to a live slice.
+    """持续向工作进程派发任务，同时把排队的计算量限制在当前实时执行窗口内。
 
-    An overdue queue needs throughput, not a fresh run for every worker wave.
-    Holding preemption and the existing live slice still bound urgent handoffs.
+    那些已经逾期处理的任务队列，需要的是处理能力，而不是每次都有新的工作线程来运行。
+    “持仓”优先权以及现有的实时切片仍然影响着紧急任务的执行。
     """
     costs = plan.get('period_costs', {})
     live = [(key, frequency) for key, frequencies in plan['periods'].items()
@@ -24,14 +24,10 @@ def live_batch_waves(plan, maximum=4):
     return min(maximum, max(1, int(30 / max(measured)))) if measured else maximum
 
 
-def task_lane(frequency, minute_decision):
-    if frequency != '1m':
-        return 'critical'
-    return 'cold' if minute_decision.get('cold') else 'hot'
 
 
-def task_deadline(state, key, frequency, target, decision, now):
-    """Keep overdue work old even when newer market bars replace its target."""
+def task_deadline(state, key, frequency, target, now):
+    """保持逾期工作不变，即使新的市场K线替代了其目标。"""
     interval = int(frequency[:-1]) * 60
     period_key = f'{key}:{frequency}'
     saved = state.get('monitor_pending_deadlines', {}).get(period_key, {})
@@ -39,20 +35,15 @@ def task_deadline(state, key, frequency, target, decision, now):
         return saved['deadline']
     check = state.get('selection_checks', {}).get(period_key, {})
     due = target if type(target) is int else now
-    if frequency == '1m' and decision.get('cold'):
-        if type(decision.get('next_due_at')) is int:
-            due = decision['next_due_at']
-        return due + SERVICE_SECONDS
     previous = check.get('cutoff')
     if type(previous) is int and previous < due:
         due = min(due, previous + interval)
-    # A long candle is not permission to delay its newly available signal by
-    # the candle's entire duration. All lanes target service within one minute.
+    # 一根长蜡烛并不能成为延迟其新信号持续时间的理由。所有车道都应在一分钟之内完成服务。
     return due + SERVICE_SECONDS
 
 
-def remember_pending(state, periods, targets, decisions, revision, now):
-    """Persist first admission age, independently of market/proof contents."""
+def remember_pending(state, periods, targets, revision, now):
+    """首先，要维持最初的录取年龄，而不考虑market/proof内容的影响。"""
     seed = state.get('seed') or {}
     saved = state.setdefault('monitor_pending_deadlines', {})
     changed = False
@@ -76,7 +67,7 @@ def remember_pending(state, periods, targets, decisions, revision, now):
             period_key = f'{key}:{frequency}'
             if period_key not in saved:
                 target = targets.get(period_key)
-                deadline = task_deadline(state, key, frequency, target, decisions.get(key, {}), now)
+                deadline = task_deadline(state, key, frequency, target, now)
                 saved[period_key] = {'seed': seed.get('run_id'), 'revision': revision,
                                      'target': target, 'first_pending_at': now, 'deadline': deadline}
                 changed = True
@@ -84,7 +75,7 @@ def remember_pending(state, periods, targets, decisions, revision, now):
 
 
 def record_costs(state, periods):
-    """Successful committed worker timings only; never infer time from candles."""
+    """仅使用成功提交的工作进程实测耗时，不能按 K 线数量推算。"""
     from chanlun.screening.worker_transport import TIMING_SCOPE
     costs = state.setdefault('monitor_period_costs', {})
     for period in periods:
@@ -109,7 +100,7 @@ def record_costs(state, periods):
                 continue
             sample = finish - start
         frequency = period.get('frequency')
-        if frequency not in ('1m', '5m', '30m'):
+        if frequency not in SCREENING_PERIODS:
             continue
         previous = costs.get(frequency, {})
         if previous.get('measurement_scope') == TIMING_SCOPE and not complete:
@@ -122,27 +113,26 @@ def record_costs(state, periods):
                            **({'measurement_scope': TIMING_SCOPE} if complete else {})}
 
 
-def service_pressure(state, periods, targets, decisions, recent, now, capacity, *, recurring_keys=None):
-    """Estimate recurring demand separately from unexpired closing work."""
+def service_pressure(state, periods, targets, recent, now, capacity, *, recurring_keys=None):
+    """估算重复需求与未到期的收盘工作分开处理。"""
     costs = state.get('monitor_period_costs', {})
     recurring_keys = recent if recurring_keys is None else recurring_keys
     recurring, due_work, oldest = 0., 0., 0.
     from .monitor_scope import independent_monitor_periods
     for key in recent:
-        decision = decisions.get(key, {})
         for frequency in independent_monitor_periods(state, key) if key in recurring_keys else ():
             seconds = costs.get(frequency, {}).get('seconds', .25)
-            cadence = 300 if frequency == '1m' and decision.get('cold') else int(frequency[:-1])*60
+            cadence = int(frequency[:-1]) * 60
             recurring += seconds / cadence
         for frequency in periods.get(key, []):
-            deadline = task_deadline(state, key, frequency, targets.get(f'{key}:{frequency}'), decision, now)
+            deadline = task_deadline(state, key, frequency, targets.get(f'{key}:{frequency}'), now)
             remaining = max(15., deadline-now)
             due_work += costs.get(frequency, {}).get('seconds', .25) / remaining
             queued_at = state.get('monitor_pending_deadlines', {}).get(f'{key}:{frequency}', {}).get('first_pending_at', now)
             oldest = max(oldest, now-queued_at)
     required = math.ceil(max(recurring*1.1, due_work))
     normal = min((3*capacity+3)//4, max(0, capacity-1))
-    # Measurements or demonstrated waiting must precede an expanded lease.
+    # 测量或展示的等待必须在扩展租约之前。
     measured = any(value.get('samples', 0) for value in costs.values())
     ready = bool(recent and (measured or oldest >= SERVICE_SECONDS/2))
     boost = ready and required > normal
@@ -152,140 +142,65 @@ def service_pressure(state, periods, targets, decisions, recent, now, capacity, 
 
 
 def _critical_period(queues, cursor):
-    available = [frequency for frequency in ('5m', '30m') if queues.get(frequency)]
+    available = [frequency for frequency in SCREENING_PERIODS if queues.get(frequency)]
     return min(available, key=lambda frequency: (
         queues[frequency][0]['priority'][:4],
-        frequency != ('5m', '30m')[cursor % 2],
+        frequency != SCREENING_PERIODS[cursor % len(SCREENING_PERIODS)],
         queues[frequency][0]['priority'][4:])) if available else None
 
 
-def _holding_task(tasks, state, now, critical_cursor):
-    """Give the first minute a turn, then serve its overdue older siblings."""
-    minute = next((task for task in tasks if task['frequency'] == '1m'), None)
-    siblings = [task for task in tasks if task['frequency'] != '1m']
-
-    def attempted_at(task):
-        period_key = f"{task['key']}:{task['frequency']}"
-        pending = state.get('monitor_pending_deadlines', {}).get(period_key, {})
-        attempt = state.get('attempted_monitor_periods', {}).get(period_key, {})
-        return attempt.get('scheduled_at', 0) if attempt.get('revision') == pending.get('revision') else 0
-
-    if minute:
-        # A minute from an older source revision cannot consume this revision's
-        # initial fast check. A retried minute cannot consume every later turn.
-        minute_attempt = state.get('attempted_monitor_periods', {}).get(f"{minute['key']}:1m", {})
-        older = []
-        for task in siblings:
-            pending = state.get('monitor_pending_deadlines', {}).get(f"{task['key']}:{task['frequency']}", {})
-            minute_at = (minute_attempt.get('scheduled_at', 0)
-                         if minute_attempt.get('revision') == pending.get('revision') else 0)
-            if (task['deadline'] <= now and minute_at > attempted_at(task)
-                    and minute_at >= pending.get('first_pending_at', now)):
-                older.append(task)
-        if not older:
-            return minute
-        siblings = older
-    return min(siblings, key=lambda task: (
-        task['priority'][:4], attempted_at(task),
-        task['frequency'] != ('5m', '30m')[critical_cursor % 2], task['priority'][4:]))
+def _holding_task(tasks, state, cursor):
+    def order(task):
+        key = f"{task['key']}:{task['frequency']}"
+        pending = state.get('monitor_pending_deadlines', {}).get(key, {})
+        attempt = state.get('attempted_monitor_periods', {}).get(key, {})
+        attempted = attempt.get('scheduled_at', 0) if attempt.get('revision') == pending.get('revision') else 0
+        return (task['priority'][:4], attempted, task['frequency'] != SCREENING_PERIODS[cursor % 2], task['priority'][4:])
+    return min(tasks, key=order)
 
 
-def _reserve_older_siblings(queues, cursor, critical_cursor, limit, now, excluded, state):
-    """Protect the critical share from earlier claims by the same symbol.
-
-    Reserve only symbols that fit the batch's existing critical slots. Global
-    earliest-deadline filtering would otherwise suppress every hot minute in
-    a large pool while a slow key-period backlog drains.
-    """
-    slots = sum(SERVICE_PATTERN[(cursor+i) % len(SERVICE_PATTERN)] == 'critical' for i in range(limit))
-    preview = {frequency: deque(queues.get(frequency, ())) for frequency in ('5m', '30m')}
-    minutes = {task['key']: task for lane in ('hot', 'cold') for task in queues.get(lane, ())}
-    used, reserved = set(excluded), set()
-    for _ in range(slots):
-        for queue in preview.values():
-            while queue and queue[0]['key'] in used:
-                queue.popleft()
-        frequency = _critical_period(preview, critical_cursor)
-        if frequency is None:
-            break
-        task = preview[frequency].popleft()
-        minute = minutes.get(task['key'])
-        period_key = f"{task['key']}:{frequency}"
-        age = state.get('monitor_pending_deadlines', {}).get(period_key, {})
-        attempts = state.get('attempted_monitor_periods', {})
-        minute_attempt = attempts.get(f"{task['key']}:1m", {})
-        sibling_attempt = attempts.get(period_key, {})
-        minute_at = minute_attempt.get('scheduled_at', 0) if minute_attempt.get('revision') == age.get('revision') else 0
-        sibling_at = sibling_attempt.get('scheduled_at', 0) if sibling_attempt.get('revision') == age.get('revision') else 0
-        waiting_turn = minute_at > sibling_at and minute_at >= age.get('first_pending_at', now)
-        # The first minute admission remains immediate. Once it has had a
-        # turn during this sibling's wait, an overdue critical task keeps its
-        # share even if failed minute attempts retained an equally old age.
-        if minute and task['deadline'] <= now and waiting_turn:
-            reserved.add(task['key'])
-        used.add(task['key'])
-        critical_cursor += 1
-    for lane in ('hot', 'cold'):
-        if queues.get(lane):
-            queues[lane] = deque(task for task in queues[lane] if task['key'] not in reserved)
-    return reserved
-
-
-def plan_batch(symbols, periods, *, state, targets, minute_decisions, urgent,
+def plan_batch(symbols, periods, *, state, targets, urgent, urgent_periods=None,
                limit, cursor, now, excluded=(), critical_cursor=None):
-    """One symbol/period per batch; unused shares are borrowed immediately.
-
-    Due holdings precede all ordinary lanes and do not spend their fair-share
-    cursor. The ordinary cursor survives batch boundaries, so even tiny spare
-    batches reach every nonempty lane. Notification repairs lead their lane.
-    """
+    """每个标的每轮派一个周期，按截止时刻与轮转顺序照顾两个周期。"""
     queues = defaultdict(list)
     holding_tasks = defaultdict(list)
     held = set(state.get('holding_symbols', []))
     notification_periods = set(state.get('notification_priority_periods', ()))
     for symbol in symbols:
         key = f"{symbol.get('market', 'a')}:{symbol['code']}"
-        decision = minute_decisions.get(key, {})
+        requested = (urgent_periods or {}).get(key)
         for frequency in periods.get(key, []):
-            lane = task_lane(frequency, decision)
-            deadline = task_deadline(state, key, frequency, targets.get(f'{key}:{frequency}'), decision, now)
-            priority = (key not in held, key not in urgent, symbol.get('origin') != 'watchlist',
+            deadline = task_deadline(state, key, frequency, targets.get(f'{key}:{frequency}'), now)
+            urgent_task = key in urgent and (not requested or frequency in requested)
+            priority = (key not in held, not urgent_task, symbol.get('origin') != 'watchlist',
                         deadline, f'{key}:{frequency}' not in notification_periods,
                         state.get('attempted_cutoffs', {}).get(key, 0), key, frequency)
             task = {'symbol': symbol, 'key': key, 'frequency': frequency,
-                    'lane': lane, 'deadline': deadline, 'priority': priority}
+                    'lane': 'critical', 'deadline': deadline, 'priority': priority}
             if key in held:
                 holding_tasks[key].append(task)
             else:
-                queues[frequency if lane == 'critical' else lane].append(task)
+                queues[frequency].append(task)
     queues = {lane: deque(sorted(rows, key=lambda row: row['priority'])) for lane, rows in queues.items()}
     selected, used = [], set(excluded)
     critical_cursor = state.get('monitor_critical_cursor', 0) if critical_cursor is None else critical_cursor
-    holdings = [_holding_task(tasks, state, now, critical_cursor)
+    holdings = [_holding_task(tasks, state, critical_cursor)
                 for key, tasks in holding_tasks.items() if key not in used]
     for task in sorted(holdings, key=lambda task: task['priority'])[:max(0, limit)]:
         selected.append(task)
         used.add(task['key'])
         critical_cursor += task['lane'] == 'critical'
     remaining = max(0, limit-len(selected))
-    _reserve_older_siblings(queues, cursor, critical_cursor, remaining, now, used, state)
     for _ in range(remaining):
         for queue in queues.values():
             while queue and queue[0]['key'] in used:
                 queue.popleft()
-        critical_period = _critical_period(queues, critical_cursor)
-        heads = {lane: queues[critical_period if lane == 'critical' else lane][0]
-                 for lane in LANES if (critical_period if lane == 'critical' else queues.get(lane))}
-        available = list(heads)
-        if not available:
+        frequency = _critical_period(queues, critical_cursor)
+        if frequency is None:
             break
-        preferred = SERVICE_PATTERN[cursor % len(SERVICE_PATTERN)]
-        lane = preferred if preferred in available else min(
-            available, key=lambda item: (heads[item]['priority'], LANES.index(item)))
-        task = queues[critical_period if lane == 'critical' else lane].popleft()
-        if lane == 'critical':
-            critical_cursor += 1
+        task = queues[frequency].popleft()
         selected.append(task)
         used.add(task['key'])
-        cursor = (cursor + 1) % len(SERVICE_PATTERN)
+        critical_cursor += 1
+        cursor = (cursor + 1) % len(SCREENING_PERIODS)
     return selected, cursor

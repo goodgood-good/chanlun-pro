@@ -1,4 +1,4 @@
-/* Read-only controls for a notification's isolated frozen chart. */
+/* 只读控制用于通知的隔离冻结图表。 */
 (function () {
   'use strict';
   const data=window.__notificationChart;

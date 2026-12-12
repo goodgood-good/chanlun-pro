@@ -135,9 +135,8 @@ def _get_market_filtered_stocks(market: str) -> Tuple[List[dict], str]:
     2. 跑 ``_apply_market_filter`` (a 股 type 过滤 + us 黑名单正则)
     3. 计算 fingerprint, 写回缓存
     """
-    # A cold directory is a loading/error state, never a successful empty list.
-    # This read may schedule the existing bounded loader, but does not wait for
-    # provider I/O or retain an empty filtered cache while it is still loading.
+    # “冷目录”是一种loading/error状态，永远不可能成为一个成功的空列表。
+    # 此读取可能安排现有的有上限加载器，但不会等待提供者I/O，并且在仍处于加载状态时不会保留一个空的过滤缓存。
     try:
         raw = get_cached_processed_stocks(market, allow_sync_fallback=False)
     except Exception:
@@ -329,7 +328,7 @@ def symbols_list():
     )
     resp.headers["ETag"] = etag
     # private: 含用户特定数据 (虽然 symbols 公开, 走 login_required 不应被 CDN 缓存)
-    # Revalidate browser responses so a formerly cold directory is visible on retry.
+    # 重新验证浏览器响应，以便在重试时使 previously 冷目录变为可见。
     resp.headers["Cache-Control"] = "private, no-cache"
     return resp
 
@@ -559,14 +558,14 @@ class PrewarmManager:
         共享一把锁，避免连接池/account session 撞车；不同实现可并行预热。
 
         Examples（按用户实际 config）:
-        - EXCHANGE_A='qmt'           → group 'qmt'
+        - EXCHANGE_A='qmt'           → 属于组 'qmt'
         - EXCHANGE_HK='cq'           → group 'cq'  (与 us 同 group 互斥)
-        - EXCHANGE_US='cq'           → group 'cq'
-        - EXCHANGE_FUTURES='tdx_futures' → group 'tdx_futures'
-        - EXCHANGE_NY_FUTURES='tdx_ny_futures' → group 'tdx_ny_futures'
-        - EXCHANGE_FX='tdx_fx'       → group 'tdx_fx'
-        - EXCHANGE_CURRENCY='binance' → group 'binance'
-        - EXCHANGE_CURRENCY_SPOT='binance_spot' → group 'binance_spot'
+        - EXCHANGE_US='cq'           → 属于组 'cq'
+        - EXCHANGE_FUTURES = 'tdx_futures' → 属于组 'tdx_futures'
+        - EXCHANGE_NY_FUTURES = 'tdx_ny_futures' → 属于组 'tdx_ny_futures'
+        - EXCHANGE_FX='tdx_fx'       → 属于组 'tdx_fx'
+        - EXCHANGE_CURRENCY = 'binance' → 属于组 'binance'
+        - EXCHANGE_CURRENCY_SPOT = 'binance_spot' → 属于组 'binance_spot'
         """
         from chanlun import config
         attr = f"EXCHANGE_{market.upper()}"

@@ -125,7 +125,7 @@ test('keyboard focus remains visibly styled for sidebar controls and lists', () 
   const template = readTemplate();
 
   assert.doesNotMatch(template, /outline\s*:\s*none/i);
-  for (const id of ['chart_menu_toggle', 'chart_menu_inline_collapse', 'toggle-menu', 'symbols_list_wrap', 'bkgn_stock_wrap']) {
+  for (const id of ['chart_menu_toggle', 'chart_menu_inline_collapse', 'toggle-menu', 'symbols_list_wrap']) {
     assert.match(template, new RegExp(`#${id}:focus-visible\\b`));
   }
 });

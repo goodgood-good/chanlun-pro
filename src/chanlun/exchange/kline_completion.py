@@ -81,13 +81,10 @@ def normalize_completed_bar_labels(
     *,
     time_label: str,
 ) -> pd.DataFrame:
-    """Return minute bars on one canonical completed-bar timestamp axis.
+    """返回基于一个标准完成K线时间戳轴的分钟K线。
 
-    Some providers label a bar by its opening boundary while QMT labels it by
-    its completed boundary.  Structure timestamps cross frequencies, so the
-    trading system must never mix the two conventions.  Callers first remove
-    any unclosed tail using the provider convention, then normalize retained
-    start labels to their completion time with this function.
+    某些提供者按开盘边界标记K线，而QMT按完成边界标记。结构时间戳跨越不同频率，因此交易系统绝不可混用两种约定。
+    调用者首先使用提供者约定移除任何未闭合的尾部，然后通过本函数将保留的起始标签标准化为其完成时间。
     """
 
     if time_label not in {"start", "end"}:

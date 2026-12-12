@@ -1,22 +1,12 @@
-# Copyright 2009-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2009 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for creating and manipulating SON, the Serialized Ocument Notation.
+"""用于创建和操作 SON，即序列化文档记法的工具。
 
-Regular dictionaries can be used instead of SON objects, but not when the order
-of keys is important. A SON object can be used just like a normal Python
-dictionary."""
+常规字典可以替代 SON 对象，但当键的顺序重要时不可使用。SON 对象可以像普通 Python 字典一样使用。
+"""
 
 import copy
 import re
@@ -36,8 +26,8 @@ from typing import (
     Union,
 )
 
-# This sort of sucks, but seems to be as good as it gets...
-# This is essentially the same as re._pattern_type
+# 这种感觉确实不太理想，但似乎已经很难再改进了...
+# 这基本上与 re._pattern_type 相同。
 RE_TYPE: Type[Pattern[Any]] = type(re.compile(""))
 
 _Key = TypeVar("_Key")
@@ -46,11 +36,10 @@ _T = TypeVar("_T")
 
 
 class SON(Dict[_Key, _Value]):
-    """SON data.
+    """SON 数据。
 
-    A subclass of dict that maintains ordering of keys and provides a
-    few extra niceties for dealing with SON. SON provides an API
-    similar to collections.OrderedDict.
+    一个继承自 dict 的子类，保持键的顺序并提供一些额外的功能来处理 SON。SON 提供一个 API，
+    类似于 collections.OrderedDict。
     """
 
     __keys: List[Any]
@@ -90,9 +79,8 @@ class SON(Dict[_Key, _Value]):
         other.update(self)
         return other
 
-    # TODO this is all from UserDict.DictMixin. it could probably be made more
-    # efficient.
-    # second level definitions support higher levels
+    # TODO 这些内容均来自 UserDict.DictMixin。可能可以进一步优化。
+    # 二级定义则支持更详细的层次结构
     def __iter__(self) -> Iterator[_Key]:
         for k in self.__keys:
             yield k
@@ -103,7 +91,7 @@ class SON(Dict[_Key, _Value]):
     def iterkeys(self) -> Iterator[_Key]:
         return self.__iter__()
 
-    # fourth level uses definitions from lower levels
+    # 第四级使用来自下级的定义。
     def itervalues(self) -> Iterator[_Value]:
         for _, v in self.items():
             yield v
@@ -143,7 +131,7 @@ class SON(Dict[_Key, _Value]):
         return (k, v)
 
     def update(self, other: Optional[Any] = None, **kwargs: _Value) -> None:  # type: ignore[override]
-        # Make progressively weaker assumptions about "other"
+        # 逐步对 "other" 做更弱的假设。
         if other is None:
             pass
         elif hasattr(other, "items"):
@@ -165,9 +153,7 @@ class SON(Dict[_Key, _Value]):
             return default
 
     def __eq__(self, other: Any) -> bool:
-        """Comparison to another SON is order-sensitive while comparison to a
-        regular dictionary is order-insensitive.
-        """
+        """另一个 SON 的比较是顺序敏感的，而与普通字典的比较是顺序不敏感的。"""
         if isinstance(other, SON):
             return len(self) == len(other) and list(self.items()) == list(other.items())
         return self.to_dict() == other
@@ -179,10 +165,9 @@ class SON(Dict[_Key, _Value]):
         return len(self.__keys)
 
     def to_dict(self) -> Dict[_Key, _Value]:
-        """Convert a SON document to a normal Python dictionary instance.
+        """将 SON 文档转换为正常的 Python 字典实例。
 
-        This is trickier than just *dict(...)* because it needs to be
-        recursive.
+        这是比简单地 *dict(...)* 更复杂的情况，因为它需要递归处理。
         """
 
         def transform_value(value: Any) -> Any:

@@ -1,4 +1,4 @@
-"""Observe coordinator exits and resume verified work without replacing its run."""
+"""检查协调器的退出状态，沿用原批次恢复已核验的进度。"""
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -7,8 +7,8 @@ import os
 import threading
 import time
 
-from chanlun.screening.runner import write_json
-from chanlun.screening.state_io import read_state_json
+from chanlun.persistence.state_snapshot import write_json
+from chanlun.persistence.state_snapshot import read_state_json
 from chanlun.screening.worker_lifetime import process_identity
 from chanlun.persistence.file_lock import interprocess_file_lock
 from .screening_lifecycle import reconcile_interrupted
@@ -18,7 +18,7 @@ LOG = logging.getLogger(__name__)
 
 
 class ExitObserver:
-    """Keep a query handle so an exited Windows process still has an exit code."""
+    """保持一个查询句柄，以便退出的Windows进程仍能保留退出代码。"""
     def __init__(self, pid, birth):
         self.handle = None
         if os.name != 'nt' or not birth or process_identity(pid) != {'alive': True, 'birth': birth}:
@@ -129,8 +129,7 @@ class ScreeningRecovery:
 
     def _record_error(self, path, expected, message):
         self.retry_after = self.now()+30
-        # A manual restart or a recovery that already advanced state wins.
+        # 手动重启或恢复到已稳定的状态会获胜。
         with interprocess_file_lock(self.manager.root/'worker_dispatch.lock', timeout_seconds=1):
             if read_state_json(path) == expected and expected.get('recovery_error') != message:
                 write_json(path, {**expected, 'recovery_error': message}, durable=True)
-

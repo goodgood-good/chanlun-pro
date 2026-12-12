@@ -1,4 +1,4 @@
-"""Nonblocking progress checks for otherwise-live background threads."""
+"""无阻塞地检查仍在运行的后台线程是否有实际进展。"""
 
 from contextlib import contextmanager
 import time
@@ -20,7 +20,7 @@ class WorkerProgress:
     def phase(self, name):
         active = self._active
         if active is not None:
-            # Changing phase must not reset the total execution deadline.
+            # 更改阶段不得重置总执行截止时间。
             self._active = (active[0], name)
 
     def snapshot(self):

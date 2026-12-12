@@ -29,8 +29,7 @@ def get_exchange(market: Market) -> Exchange:
     global g_exchange_obj
     if market.value in g_exchange_obj.keys():
         return g_exchange_obj[market.value]
-    # Allocate the market lock briefly under the registry lock. Provider I/O
-    # must not hold that global lock and block unrelated markets.
+    # 将市场锁暂时置于注册锁之下。提供者I/O不得持有全局锁，也不得阻止与自身无关的市场进行交易。
     with _get_exchange_lock:
         market_lock = _get_exchange_market_locks.setdefault(market.value, threading.Lock())
     with market_lock:

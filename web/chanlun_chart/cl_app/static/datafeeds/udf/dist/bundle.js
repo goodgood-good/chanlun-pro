@@ -5,7 +5,7 @@
 })(this, (function (exports) { 'use strict';
 
     /**
-     * If you want to enable logs from datafeed set it to `true`
+     * 将此开关设为 true 可启用数据源调试日志。
      */
     function logMessage(message) {
     }
@@ -64,7 +64,7 @@
             const effectiveTimeoutMs = Number.isFinite(timeoutMs) && Number(timeoutMs) > 0
                 ? Number(timeoutMs)
                 : this._timeoutMs;
-            // Send user cookies if the URL is on the same origin as the calling script.
+            // 发送用户cookies，如果URL与调用脚本的源在同一域。
             const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
             if (controller !== undefined && requestKey) {
                 const previous = this._controllersByKey.get(requestKey);
@@ -104,7 +104,7 @@
                                     error.retryAfter = Math.min(3600, Math.ceil(retryAfter));
                             }
                         }
-                        catch (_) { /* Keep generic HTTP errors when the body is not a typed UDF error. */ }
+                        catch (_) { /* 保持通用 HTTP 错误，当 body 不是 typed UDF 错误时。 */ }
                         throw error;
                     }
                     return response.text();
@@ -167,18 +167,17 @@
         const market = marketFromSymbol(symbol);
         const duration = calendarResolution(resolution) === null
             ? intradayResolutionSeconds(resolution) : null;
-        // US minute feeds can be either CQ opening labels or USmart closing labels.
-        // Missing provenance must not silently choose either coordinate convention.
+        // US 分钟级行情可以是 CQ 开盘标签或 USmart 收盘标签。
+        // 缺失的溯源不得默示性地选择任一坐标约定。
         if (market === "us" && duration !== null && [60, 300, 1800].includes(duration)) {
             throw new Error("history_bar_time_label_missing");
         }
         return market === "a" ? "end" : "start";
     }
     /**
-     * Convert a raw market-close timestamp to the coordinate TradingView expects.
+     * 将原始收盘时间转换为 TradingView 所需的坐标。
      *
-     * The raw timestamp remains available separately for strict-snapshot identity
-     * and MACD alignment.  Only the Bar passed to the chart uses this coordinate.
+     * 原始时间戳仍可单独获取，用于严格快照身份识别和MACD对齐。只有传递给图表的Bar使用此坐标。
      */
     function chartBarTimeSeconds(sourceTime, resolution, symbol = "", barTimeLabel) {
         if (!Number.isInteger(sourceTime)) {
@@ -186,11 +185,9 @@
         }
         const calendar = calendarResolution(resolution);
         if (calendar === null) {
-            // QMT A-share bars are identified by their close timestamp while
-            // TradingView requires an intraday bar's opening coordinate. Keep the
-            // raw close timestamp in bars_result.times for strict evidence identity,
-            // and normalize only the Bar sent to the chart. Other providers (for
-            // example Binance) already return opening timestamps and must not shift.
+            // QMT 使用收盘时刻，TradingView 的日内图使用开盘时刻。
+            // 结构计算保留原始收盘时刻，仅转换图表的横轴坐标。
+            // 其他提供商（例如Binance）已返回开盘时间戳，不得进行调整。
             const duration = intradayResolutionSeconds(resolution);
             return resolveBarTimeLabel(barTimeLabel, resolution, symbol) === "end" && duration !== null
                 ? sourceTime - duration
@@ -322,10 +319,8 @@
             const key = this._resultKey(requestParams.symbol, requestParams.resolution);
             if (generation === undefined || this._latestFullRequestByKey.get(key) !== generation)
                 return;
-            // TradingView retains a failed/aborted first request in its own symbol
-            // cache. It may never call getBars when that symbol is selected again.
-            // Keep this separate from bars_result: an SSE frame cannot repair that
-            // failed TradingView cache, even when our aggregate has valid candles.
+            // TradingView 会自行缓存失败或中止的首次请求，再次选择相同标的时可能不再调用 getBars。
+            // 保持 bars_result 独立：一个 SSE 数据帧无法修复失败的 TradingView 缓存，即使我们的聚合数据包含有效K线。
             this._failedInitialHistory.delete(key);
             this._failedInitialHistory.add(key);
             while (this._failedInitialHistory.size > this._barsResultMaxSize) {
@@ -355,10 +350,8 @@
                 const currentLastRaw = current?.times?.[current.times.length - 1];
                 const resultLast = result.bars[result.bars.length - 1]?.time;
                 const currentLast = current?.bars[current.bars.length - 1]?.time;
-                // A current-generation request can still finish with an older durable
-                // snapshot than the SSE/polling aggregate already held in memory.  The
-                // cache write is rejected below; return that same non-regressive cache to
-                // TradingView as well so the visible chart cannot jump backwards.
+                // 即使请求属于当前代，返回的持久化快照仍可能早于内存中通过 SSE 或轮询收到的行情。此时拒绝旧快照覆盖缓存，
+                // 并将较新的缓存返回给 TradingView，防止图表回退。
                 const currentIsAhead = resultLastRaw !== undefined && currentLastRaw !== undefined
                     ? currentLastRaw > resultLastRaw
                     : resultLast !== undefined && currentLast !== undefined
@@ -371,9 +364,7 @@
             if (current === undefined) {
                 return result;
             }
-            // A later first request already won.  Return its Bar snapshot to the
-            // stale callback too, otherwise TradingView itself can regress even though
-            // bars_result was protected from the old response.
+            // 后续的第一个请求已获得响应。将该Bar快照也返回给过时的回调，否则TradingView本身可能退化，即使bars_result已从旧响应中保护起来。
             return {
                 ...current,
                 bars: current.bars.map((bar) => ({ ...bar })),
@@ -391,8 +382,7 @@
             const resKey = this._resultKey(symbol, resolution);
             this.bars_result.delete(resKey);
             this._completeHistoryFloorByKey.delete(resKey);
-            // Deleting the generation invalidates every response that was already in
-            // flight.  A later request receives a globally unique serial.
+            // 删除生成会使所有已处于传输中的响应失效。后续请求将获得全局唯一的序列号。
             const invalidatedGeneration = this._latestFullRequestByKey.get(resKey);
             this._latestFullRequestByKey.delete(resKey);
             if (invalidatedGeneration === this._fullRequestSerial) {
@@ -424,7 +414,7 @@
                         message,
                     } }));
             }
-            catch (_) { /* Non-browser consumers still receive the normal result. */ }
+            catch (_) { /* 非浏览器消费者仍接收正常结果。 */ }
         }
         async _requestHistoryWithStartupRetry(requestParams, requestTimeoutMs, requestGeneration) {
             try {
@@ -440,7 +430,7 @@
                 if (!retryableStartupTimeout) {
                     throw error;
                 }
-                // tslint:disable-next-line:no-console
+                // ntslint:禁用下一行，不输出控制台信息
                 console.warn(`HistoryProvider: initial history timed out; retrying once after ${INITIAL_HISTORY_RETRY_DELAY_MS}ms`);
                 await new Promise((resolve) => {
                     setTimeout(resolve, INITIAL_HISTORY_RETRY_DELAY_MS);
@@ -552,7 +542,7 @@
                         !this._fullRequestIsCurrent(requestParams, requestGeneration) &&
                         /abort/i.test(reasonString);
                     if (!supersededAbort) {
-                        // tslint:disable-next-line:no-console
+                        // ntslint:禁用下一行，不输出控制台信息
                         console.warn(`HistoryProvider: getBars() failed, error=${reasonString}`);
                     }
                     const typedError = e;
@@ -577,7 +567,7 @@
                     requestParams.from < requestParams.to) {
                     if (isRequestCurrent && !isRequestCurrent())
                         return;
-                    // adjust request parameters for follow-up request
+                    // 调整后续请求的请求参数
                     if (requestParams.countback) {
                         requestParams.countback =
                             requestParams.countback - lastResultLength;
@@ -595,12 +585,11 @@
                         return;
                     const followupResult = this._processHistoryResponse(followupResponse, requestParams, requestGeneration);
                     lastResultLength = followupResult.bars.length;
-                    // merge result with results collected so far
+                    // 合并结果与迄今为止收集的结果
                     if (this._limitedServerResponse.expectedOrder === "earliestFirst") {
                         if (followupResult.bars[0].time ===
                             result.bars[result.bars.length - 1].time) {
-                            // Datafeed shouldn't include a value exactly matching the `to` timestamp but in case it does
-                            // we will remove the duplicate.
+                            // 数据源不应包含与`to`时间戳完全匹配的值，但在这种情况下我们将移除重复项。
                             followupResult.bars.shift();
                         }
                         result.bars.push(...followupResult.bars);
@@ -608,8 +597,7 @@
                     else {
                         if (followupResult.bars[followupResult.bars.length - 1].time ===
                             result.bars[0].time) {
-                            // Datafeed shouldn't include a value exactly matching the `to` timestamp but in case it does
-                            // we will remove the duplicate.
+                            // 数据源不应包含与`to`时间戳完全匹配的值，但在这种情况下我们将移除重复项。
                             followupResult.bars.pop();
                         }
                         result.bars.unshift(...followupResult.bars);
@@ -620,12 +608,11 @@
                 if (isRequestCurrent && !isRequestCurrent())
                     return;
                 /**
-                 * Error occurred during followup request. We won't reject the original promise
-                 * because the initial response was valid so we will return what we've got so far.
+                 * 在发起后续请求时出现了错误。由于我们最初的响应是有效的，因此不会拒绝原有的承诺。我们会返回目前我们所获得的信息。
                  */
                 if (e instanceof Error || typeof e === "string") {
                     const reasonString = getErrorMessage(e);
-                    // tslint:disable-next-line:no-console
+                    // ntslint:禁用下一行，不输出控制台信息
                     console.warn(`HistoryProvider: getBars() warning during followup request, error=${reasonString}`);
                 }
             }
@@ -638,15 +625,14 @@
         applyChanlunUpdate(response, requestParams) {
             return this._processHistoryResponse(response, requestParams);
         }
-        /** Install a completed build only into its original, unchanged candle frame. */
+        /** 安装完成的构建仅应安装到其原始、未更改的蜡烛数据帧中。 */
         applyStructurePatch(patch, requestParams) {
             const resKey = this._resultKey(requestParams.symbol, requestParams.resolution);
             const current = this.bars_result.get(resKey);
             const times = current?.times || [];
             let barTimeLabel;
             try {
-                // Apply the same source-time contract as /history: QMT A-share frames
-                // omit this field and use closing labels; US intraday provenance remains required.
+                // 与 /history 使用相同的行情时间约定。QMT A 股省略此字段，采用收盘标签；美股日内行情仍须提供来源时间依据。
                 barTimeLabel = resolveBarTimeLabel(patch.bar_time_label, String(requestParams.resolution), String(requestParams.symbol));
             }
             catch (_) {
@@ -668,7 +654,7 @@
             else if (patch.strict_structure_mode !== 'unavailable' || !patch.strict_structure_error?.code) {
                 return false;
             }
-            // Decode and validate every column before publishing any part of the patch.
+            // 解码并验证每一列后再发布任何部分的补丁。
             const indicators = {};
             const columns = ['macd_dif', 'macd_dea', 'macd_hist',
                 'higher_macd_dif', 'higher_macd_dea', 'higher_macd_hist'];
@@ -680,7 +666,7 @@
                     return false;
                 indicators[name] = values.length ? values.map(value => value ?? NaN) : times.map(() => NaN);
             }
-            for (const name of ['higher_macd_raw_dif','higher_macd_raw_dea','higher_macd_raw_hist']) {
+            for (const name of ['higher_macd_raw_dif', 'higher_macd_raw_dea', 'higher_macd_raw_hist']) {
                 const values = patch[name] || [];
                 if (!Array.isArray(values) || values.length && values.length !== times.length)
                     return false;
@@ -788,9 +774,7 @@
                 const higher_macd_dif = decodeNumericDeltaColumn(fullResponse.higher_macd_dif || [], macdScale, "higher_macd_dif");
                 const higher_macd_dea = decodeNumericDeltaColumn(fullResponse.higher_macd_dea || [], macdScale, "higher_macd_dea");
                 const higher_macd_hist = decodeNumericDeltaColumn(fullResponse.higher_macd_hist || [], macdScale, "higher_macd_hist");
-                // All indicator columns share the same source timestamps. Resolve overlap,
-                // duplicate timestamps and ordering once; new values (including missing
-                // values) still replace old values at the same timestamp.
+                // 所有指标列的源时间戳都是相同的。需要解决时间戳的重叠问题，并统一处理重复的时间戳以及排序问题；新的数值（包括缺失的数值）仍然会替换相同时间戳上的旧数值。
                 const indicatorColumns = (existing) => {
                     const positions = new Map();
                     (existing?.times || []).forEach((t, i) => positions.set(t, -i - 1));
@@ -845,9 +829,8 @@
                     this.bars_result.set(res_key, {
                         initial_structure_build_id: fullResponse.initial_structure_build_id,
                         bar_time_label: barTimeLabel,
-                        // TradingView mutates calendar Bar objects after getBars returns.
-                        // Keep an independent cache graph so chart-only normalization cannot
-                        // corrupt merge keys or strict loaded-range coordinates.
+                        // TradingView 在 getBars 返回后修改日历Bar对象。
+                        // 保持独立的缓存图，以便仅图表的归一化不会破坏合并键或严格加载范围的坐标。
                         bars: bars.map((bar) => ({ ...bar })),
                         meta: meta,
                         ...indicatorColumns(undefined),
@@ -1066,14 +1049,10 @@
                             && Number.isInteger(cachedSourceClosedAt)
                             && mergedLastRawMs !== undefined
                             && cachedSourceClosedAt * 1000 === mergedLastRawMs);
-                        // ``unchanged`` is a transport delta, while bars_result represents
-                        // effective aggregate state. A backward pagination response can
-                        // arrive before charts.js consumes the initial ``replace`` snapshot.
-                        // Downgrading the aggregate to ``unchanged`` in that window loses the
-                        // only consumable snapshot and produces strict_snapshot_missing.
-                        // Keep ``replace`` while its source close still equals the merged bar
-                        // tail. If realtime advanced the tail, expose ``unchanged`` so the
-                        // chart may retain only an already-validated prior snapshot.
+                        // ``unchanged`` 是传输delta，而 bars_result 表示有效聚合状态。
+                        // 回页响应可能在 charts.js 消费初始 ``replace`` 快照之前到达。
+                        // 将聚合降级为``unchanged``在该窗口中会失去唯一的可消费快照并产生strict_snapshot_missing。
+                        // 保持``replace``直到其源数据仍等于合并K线的尾部。如果实时数据推进了尾部，暴露``unchanged``以便图表仅保留已验证的先前快照。
                         obj_res.strict_structure_mode = cachedSnapshotStillAtomic
                             ? "replace"
                             : "unchanged";
@@ -1111,8 +1090,7 @@
     const REALTIME_QUERY_FUTURE_TOLERANCE_SECONDS = 60;
     const A_SHARE_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
     const A_SHARE_REALTIME_WINDOWS = [
-        // Poll through a short publication grace after each close so the final bar
-        // can arrive without keeping every open chart busy throughout lunch/night.
+        // // 每次收盘后短暂延迟发布，确保最后一根K线能及时到达，避免午餐/夜间时段所有开放图表都保持忙碌。
         [9 * 60 + 30, 11 * 60 + 40],
         [13 * 60, 15 * 60 + 10],
     ];
@@ -1126,9 +1104,8 @@
         return separator > 0 ? ticker.slice(0, separator).trim().toLowerCase() : '';
     }
     function _realtimePollingDue(symbolInfo, nowMs) {
-        // Only suppress the market whose exact civil-time contract is proven here.
-        // Unknown/cross-market symbols fail open so an optimization can never make
-        // their live charts stale.
+        // 仅抑制在此处已证明确切民事时间合约的市场。
+        // Unknown/cross-market 未知/跨市场符号失败开放，因此优化无法使其实时图表过时。
         if (_symbolMarket(symbolInfo) !== 'a') {
             return true;
         }
@@ -1198,19 +1175,19 @@
                 if (sub.lastBarTime !== null && bar.time < sub.lastBarTime) {
                     continue;
                 }
-                // A newly accepted push owns the candle over older in-flight polls.
+                // 新获得的推送在航班中的投票中比旧的推送更有优势。
                 sub.updateVersion += 1;
                 sub.lastBarTime = bar.time;
                 try {
                     sub.listener(bar);
                 }
                 catch (e) {
-                    /* ignore listener errors */
+                    /* // 忽略监听器错误 */
                 }
             }
         }
         _updateData() {
-            // A stalled symbol must not block refreshes for every other subscriber.
+            // 那些被阻塞的“目标”绝不能妨碍其他用户的更新操作。
             // eslint-disable-next-line guard-for-in
             for (const listenerGuid in this._subscribers) {
                 if (this._requestsPending.has(listenerGuid)) {
@@ -1233,7 +1210,7 @@
                     if (this._requestsPending.get(listenerGuid) === subscription) {
                         this._requestsPending.delete(listenerGuid);
                     }
-                    // A timeout settles this wrapper before the network request.
+                    // 一个超时会在网络请求前结算这个包装器。
                     invalidate();
                 });
             }
@@ -1265,8 +1242,8 @@
                 return Promise.resolve();
             const rangeEndTime = parseInt((Date.now() / 1000).toString())
                 + REALTIME_QUERY_FUTURE_TOLERANCE_SECONDS;
-            // BEWARE: please note we really need 2 bars, not the only last one
-            // see the explanation below. `10` is the `large enough` value to work around holidays
+            // BEWARE: 请注意我们真的需要 2 根 K线，而不仅仅是最近的一根，请参见下方解释。`10` 是 `large enough` 的值，
+            // 用于处理节假日情况。
             const rangeStartTime = rangeEndTime - periodLengthSeconds(subscriptionRecord.resolution, 10);
             return this._historyProvider.getBars(subscriptionRecord.symbolInfo, subscriptionRecord.resolution, {
                 from: rangeStartTime,
@@ -1291,8 +1268,8 @@
                 return;
             }
             const isNewBar = subscriptionRecord.lastBarTime !== null && lastBar.time > subscriptionRecord.lastBarTime;
-            // Pulse updating may miss some trades data (ie, if pulse period = 10 secods and new bar is started 5 seconds later after the last update, the
-            // old bar's last 5 seconds trades will be lost). Thus, at fist we should broadcast old bar updates when it's ready.
+            // 脉冲更新可能会丢失部分交易数据（例如，若脉冲周期=10秒，而新K线在上次更新后5秒开始，旧K线最后5秒的交易将被丢失）。因此，
+            // 首先应在旧K线准备就绪时广播旧K线更新。
             if (isNewBar && bars.length >= 2) {
                 // 仅当确有前一根时补发它；bars<2(数据源延迟/窗口仅 1 根)时跳过补发、
                 // 不再抛错，避免“数据延迟后新 bar 到达”令 K 线更新整条中断。
@@ -1389,8 +1366,7 @@
                 return;
             const pending = this._pendingSubscriptions.get(listenerGuid);
             if (pending && pending.subscription === subscriptionRecord) {
-                // Fast and general timers can fire together. Preserve the other
-                // update once, while coalescing repeats of the in-flight kind.
+                // 快速且通用的计时器可以同时触发多个事件。在合并正在进行的重复事件时，可以保留一次更新结果。
                 if (pending.updateType !== updateType)
                     pending.nextType = updateType;
                 return;
@@ -1439,7 +1415,7 @@
             }
         }
         catch (_error) {
-            // Cross-origin parents are deliberately isolated from this optimization.
+            // 跨域父节点故意被隔离于此优化。
         }
         return current;
     }
@@ -1481,8 +1457,8 @@
         return promise;
     }
     /**
-     * This class implements interaction with UDF-compatible datafeed.
-     * See [UDF protocol reference](@docs/connecting_data/UDF.md)
+     * 此类实现与UDF兼容的行情源交互。
+     * 见 [UDF 协议参考](@docs/connecting_data/UDF.md)
      */
     class UDFCompatibleDatafeedBase {
         constructor(datafeedURL, quotesProvider, requester, updateFrequency = 10 * 1000, limitedServerResponse, options = {}) {
@@ -1684,10 +1660,8 @@
                 return bar;
             };
             const i = t.length - 1;
-            // An authoritative SSE snapshot can safely repair a small gap without
-            // resetData()+a second full /tv/history request. Replay the already
-            // available bars in chronological order, including the current canvas
-            // tail once so its final OHLC is corrected before newer bars arrive.
+            // 权威的 SSE 快照可安全修复小缺口。
+            // resetData() 重新初始化数据；/tv/history/tv/history 发送历史请求；OHLC=OHLC。重新播放已有的K线，按时间顺序排列，包括当前画布尾部一次，以便在新K线到达前修正其OHLC值。
             if (Number.isFinite(replayFromSeconds)) {
                 let start = -1;
                 for (let idx = 0; idx <= i; idx++) {

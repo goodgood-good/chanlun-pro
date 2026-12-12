@@ -1,5 +1,5 @@
-// Build as winexe: neither this launcher nor its console child gets a console.
-// File handles (never capture pipes) preserve independent service lifetimes.
+// 编译为 winexe，使启动器及其控制台子进程均不弹出窗口。
+// 使用文件句柄承接输出，使服务生命周期独立于调用方的输出捕获管道。
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -147,7 +147,7 @@ namespace Chanlun.Operations
             var security = new SecurityAttributes {
                 Length = Marshal.SizeOf(typeof(SecurityAttributes)), Inherit = true
             };
-            // FILE_APPEND_DATA prevents concurrent launches from overwriting logs.
+            // 以 FILE_APPEND_DATA 追加日志，避免多个启动实例覆盖已有内容。
             var file = CreateFile(path, input ? 0x80000000U : 4U, 7, ref security,
                 input ? 3U : 4U, 0x80, IntPtr.Zero);
             if (file.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
@@ -184,20 +184,21 @@ namespace Chanlun.Operations
                     Marshal.WriteIntPtr(values, 0, input.DangerousGetHandle());
                     Marshal.WriteIntPtr(values, IntPtr.Size, output.DangerousGetHandle());
                     Marshal.WriteIntPtr(values, IntPtr.Size * 2, error.DangerousGetHandle());
-                    // Inherit only these three files, never the caller's capture pipes.
+                    // 子进程只继承这三个文件句柄，调用方的输出捕获管道不传给子进程。
                     if (!UpdateProcThreadAttribute(list, 0, new IntPtr(0x20002), values,
                         new IntPtr(IntPtr.Size * 3), IntPtr.Zero, IntPtr.Zero))
                         throw new Win32Exception(Marshal.GetLastWin32Error());
                     var startup = new StartupInfoEx();
                     startup.Info.Size = Marshal.SizeOf(typeof(StartupInfoEx));
-                    startup.Info.Flags = 0x100; // STARTF_USESTDHANDLES
+                    startup.Info.Flags = 0x100; // 从启动参数继承标准输入、输出和错误句柄（STARTF_USESTDHANDLES）。
                     startup.Info.Input = input.DangerousGetHandle();
                     startup.Info.Output = output.DangerousGetHandle();
                     startup.Info.Error = error.DangerousGetHandle();
                     startup.Attributes = list;
                     ProcessInformation process;
                     var command = new StringBuilder("\"" + executable + "\" " + arguments);
-                    // CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED.
+                    // 组合 CREATE_NO_WINDOW、EXTENDED_STARTUPINFO_PRESENT 和 CREATE_SUSPENDED，
+                    // 隐藏窗口并挂起创建进程。
                     if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, true,
                         0x08080004, IntPtr.Zero, workingDirectory, ref startup, out process))
                         throw new Win32Exception(Marshal.GetLastWin32Error(), executable);
@@ -209,8 +210,7 @@ namespace Chanlun.Operations
                             job = CreateJobObject(IntPtr.Zero, null);
                             if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
                             var limit = new ExtendedJobLimit();
-                            // KILL_ON_JOB_CLOSE owns the direct worker; SILENT_BREAKAWAY_OK
-                            // lets independently managed services survive worker completion.
+                            // KILL_ON_JOB_CLOSE 管理直接工作进程，SILENT_BREAKAWAY_OK 允许独立管理的服务在工作进程退出后继续运行。
                             limit.Basic.Flags = 0x2000U | (keepDescendants ? 0x1000U : 0U);
                             if (!SetInformationJobObject(job, 9, ref limit, Marshal.SizeOf(typeof(ExtendedJobLimit))) ||
                                 !AssignProcessToJobObject(job, process.Process))
@@ -240,8 +240,7 @@ namespace Chanlun.Operations
 
         private static string RawArgumentsAfterPaths(string command, int count)
         {
-            // The three prefix tokens are filesystem paths, which cannot contain
-            // quotes. Leave the child's argument string completely unchanged.
+            // 前三个参数是不能包含双引号的文件系统路径。子进程后续的原始参数串须原样传递。
             int index = 0;
             for (int token = 0; token < count; token++)
             {
@@ -260,7 +259,7 @@ namespace Chanlun.Operations
         [STAThread]
         public static int Main(string[] args)
         {
-            // no-console.exe [--tree] "log prefix" "absolute executable" original arguments
+            // 调用格式：no-console.exe [--tree] "日志路径前缀" "可执行文件绝对路径" 子进程原始参数。
             bool ownTree = args.Length > 0 && args[0] == "--tree";
             int offset = ownTree ? 1 : 0;
             if (args.Length < offset + 2) return 64;

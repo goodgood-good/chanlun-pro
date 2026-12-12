@@ -1,4 +1,4 @@
-"""Bind a fresh, complete closed-minute query to its exact returned frame."""
+"""将完整、已收盘的分钟行情查询绑定到该次实际返回的数据帧。"""
 
 import hashlib
 import time

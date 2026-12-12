@@ -1,4 +1,4 @@
-"""Small read-only capacity snapshot; never deletes evidence or stops a run."""
+"""生成只读容量快照，数据清理与任务终止另行处理。"""
 from pathlib import Path
 import shutil
 import threading
@@ -9,7 +9,9 @@ _snapshots={}
 
 
 def snapshot(root):
-    root=Path(root).resolve();key=str(root);now=time.monotonic()
+    root=Path(root).resolve()
+    key=str(root)
+    now=time.monotonic()
     with _lock:
         cached=_snapshots.get(key)
         if cached and 0<=now-cached[0]<30:
@@ -26,6 +28,7 @@ def snapshot(root):
     except OSError:
         result={'state':'unavailable','free_bytes':None,'total_bytes':None,'checked_at':time.time()}
     with _lock:
-        if len(_snapshots)>=16:_snapshots.clear()
+        if len(_snapshots)>=16:
+            _snapshots.clear()
         _snapshots[key]=(now,result)
     return dict(result)

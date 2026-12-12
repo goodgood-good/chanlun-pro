@@ -49,14 +49,14 @@
       return i > 0 && (unit.direction === roles[i - 1].direction
         || unit.start_time !== roles[i - 1].end_time || unit.start_tick !== roles[i - 1].end_tick);
     })) return false;
-    // Five-role admission and the displayed middle-three core are different intervals.
+    // 五笔承认与显示的中三核是不同的区间。
     const legacyClosedContact = core.zd_tick === core.zg_tick
       && center.runtime_overlap_policy === 'physical_closed_interval_contact'
       && center.overlap_component_count === 0 && roles.every(unit => unit.locked === true
         && unit.low_tick <= core.zd_tick && unit.high_tick >= core.zd_tick);
     return (center.overlap_component_count >= 5 || legacyClosedContact)
-      && core.zd_tick === Math.max(...roles.slice(1, 4).map(unit => unit.low_tick))
-      && core.zg_tick === Math.min(...roles.slice(1, 4).map(unit => unit.high_tick))
+      && core.zd_tick === Math.max(...roles.slice(1, 4).map(unit => Math.min(unit.start_tick, unit.end_tick)))
+      && core.zg_tick === Math.min(...roles.slice(1, 4).map(unit => Math.max(unit.start_tick, unit.end_tick)))
       && Math.max(...roles.map(unit => unit.low_tick)) <= Math.min(...roles.map(unit => unit.high_tick))
       && (roles[4].direction === 'up' ? roles[4].end_tick > core.zg_tick : roles[4].end_tick < core.zd_tick);
   }
@@ -65,8 +65,15 @@
     const valid = data?.strict_structure_mode === 'replace'
       && ['native_centers', 'centers_and_signals'].includes(snapshot?.analysis_scope)
       && snapshot.levels?.length >= 1;
-    const admitted = (center, preview) => snapshot.analysis_scope !== 'native_centers'
-      && center?.source_kind !== 'segment' || nativeFiveRoleEvidence(center, preview);
+    const admitted = (center, preview) => {
+      center = root.ChartStructureReconcile?.normalizeFrozenItem?.(center) ?? center;
+      if (snapshot.source_engine === 'shared-pen-segments-v1' && center?.render_kind === 'segment_center') {
+        return center.native?.formation_rule === 'five_role'
+          && nativeFiveRoleEvidence(center.signal_certificate, false);
+      }
+      return snapshot.analysis_scope !== 'native_centers'
+        && center?.source_kind !== 'segment' || nativeFiveRoleEvidence(center, preview);
+    };
     const centers = valid ? (snapshot.levels[0].centers || []).filter(center => admitted(center, false)) : [];
     const previews = valid ? (snapshot.levels[0].center_previews || []).filter(center => admitted(center, true)) : [];
     return {bars: data?.bars?.length || 0, strokes: data?.bis?.length || 0,
@@ -93,8 +100,7 @@
   }
   function currentManager() {
     const managers = availableManagers();
-    // A data-ready event identifies its producer, not the user's sidebar
-    // target. Keep that target until it is explicitly changed or disposed.
+    // A数据准备就绪事件标识其生产者，而非用户侧边栏目标。保持该目标直至被显式更改或销毁。
     const manager = managers.find(item => managerKey(item) === managerId) || managers[0] || null;
     managerId = manager ? managerKey(manager) : null;
     const registry = root.getTVRegistry?.();
@@ -160,7 +166,7 @@
     try {
       identity = manager?.getCurrentChartIdentity?.() || manager?.widget?.symbolInterval?.();
       data = manager?.getChartData?.()?.barsResult || null;
-    } catch (_) { /* The chart may still be resolving a symbol. */ }
+    } catch (_) { /* 图表可能仍在解析符号。 */ }
     const summary = summarizeChartData(data);
     refreshPointExits(data, manager);
     const forming = summary.previews.filter(item => !item.owner_center_id);
@@ -245,7 +251,7 @@
     container.replaceChildren();
     points.sort((a,b) => b.anchor_at - a.anchor_at || a.structural_level - b.structural_level);
     for (const point of points) {
-      const info = root.PointExitInfo.describe(snapshot.point_exit_plans?.[point.point_id], snapshot.point_exit_sources);
+      const info = root.PointExitInfo.describe(snapshot.point_exit_plans?.[point.point_id]);
       const article = root.document.createElement('article');
       article.className = 'ca-point-exit';
       const label = root.document.createElement('strong');
@@ -256,20 +262,12 @@
       }
       const detail = root.document.createElement('details'), heading = root.document.createElement('summary');
       heading.textContent = '触发条件与依据'; detail.appendChild(heading);
-      for (const value of [...info.lines, ...info.sources]) {
+      for (const value of info.lines) {
         const p = root.document.createElement('p'); p.textContent = value; detail.appendChild(p);
       }
       article.appendChild(detail); container.appendChild(article);
     }
-    const sources = root.document.getElementById('ca-point-exit-sources');
-    if (sources) {
-      sources.replaceChildren();
-      for (const source of Object.values(snapshot?.point_exit_sources || {})) {
-        const p = root.document.createElement('p');
-        p.textContent = `${source.title}：${source.path}，第 ${source.lines} 行。`;
-        sources.appendChild(p);
-      }
-    }
+
   }
   if (root.document) {
     if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', init, {once: true});

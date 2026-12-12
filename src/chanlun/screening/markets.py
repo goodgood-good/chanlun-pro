@@ -1,18 +1,240 @@
-"""Market identities, provider time labels and non-A-share session boundaries."""
+"""识别标的和交易时段，校验各市场行情的覆盖范围及收盘质量。"""
 
 from __future__ import annotations
 
-from datetime import datetime
-from functools import lru_cache
 import hashlib
+import json
 import re
+from bisect import bisect_left
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from datetime import datetime, time, timedelta
+from functools import lru_cache, wraps
+from zoneinfo import ZoneInfo
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 
+from chanlun.exchange.trading_session import official_trading_session_evidence
 from chanlun.market import Market
-from chanlun.screening.rules import CN, FREQUENCIES, trading_context
-from chanlun.screening.errors import MarketDataContractError
+from chanlun.screening import MarketDataContractError
+from chanlun.screening.sessions import exempt_closes
+
+
+_validation_scope = ContextVar("screening_validation_cache", default=None)
+_MAX_VALIDATIONS = 16
+
+
+@contextmanager
+def validation_scope():
+    token = _validation_scope.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _validation_scope.reset(token)
+
+
+def reuse_validation(check):
+    @wraps(check)
+    def validated(frame, context):
+        cache = _validation_scope.get()
+        if cache is None or frame is None or frame.empty:
+            return check(frame, context)
+        try:
+            metadata = json.dumps({"context": context, "attrs": frame.attrs,
+                                   "columns": list(frame.columns),
+                                   "dtypes": [str(dtype) for dtype in frame.dtypes]},
+                                  sort_keys=True, allow_nan=False).encode()
+            digest = hashlib.sha256(metadata)
+            digest.update(pd.util.hash_pandas_object(frame, index=False).values.tobytes())
+            key = check, digest.digest()
+        except (TypeError, ValueError, OverflowError):
+            return check(frame, context)
+        if key in cache:
+            cache.move_to_end(key)
+            return deepcopy(cache[key])
+        result = check(frame, context)
+        cache[key] = deepcopy(result)
+        while len(cache) > _MAX_VALIDATIONS:
+            cache.popitem(last=False)
+        return result
+    return validated
+
+
+CN = ZoneInfo("Asia/Shanghai")
+
+
+FREQUENCIES = ("1m", "5m", "30m")
+
+
+def bar_session_date(stamp, zone):
+    """按收盘时刻的前一秒确定交易日，全天交易的午夜收盘归入前一日。"""
+    return datetime.fromtimestamp(stamp - 1, zone).date()
+
+
+def trading_context(observed_at: datetime, frequency: str, recent_sessions=5,
+                    max_anchor_sessions=20) -> dict:
+    """使用已验证的交易所日历；绝不要将周末时间视为交易时间。"""
+    if frequency not in FREQUENCIES:
+        raise ValueError("unsupported screening frequency")
+    if observed_at.tzinfo is None:
+        raise ValueError("screening observation time must be timezone-aware")
+    now = observed_at.astimezone(CN)
+    evidence = official_trading_session_evidence(session=now.date(), observed_at=now)
+    if evidence is None:
+        raise ValueError("当前日期超出已验证交易日历范围")
+    days = list(evidence["calendar_document"]["trading_days"])
+    coverage_start = evidence["calendar_document"]["coverage_start"]
+    sources = [evidence["source_document"]["source_url"]]
+    year = now.year - 1
+    while year >= 2000:
+        previous = official_trading_session_evidence(session=datetime(year, 12, 31).date(), observed_at=now)
+        if previous is None:
+            break
+        days = previous["calendar_document"]["trading_days"] + days
+        coverage_start = previous["calendar_document"]["coverage_start"]
+        sources.insert(0, previous["source_document"]["source_url"])
+        year -= 1
+    usable = [d for d in days if d <= now.date().isoformat()]
+    step = int(frequency[:-1])
+    closes = []
+    for day in usable[-max(25, max_anchor_sessions + 2):]:
+        for h, m in ((9, 30), (13, 0)):
+            start = datetime.combine(datetime.fromisoformat(day).date(), time(h, m), CN)
+            closes.extend(int(t.timestamp()) for offset in range(step, 121, step)
+                          if (t := start + timedelta(minutes=offset)) <= now)
+    if not closes:
+        raise ValueError("交易日历内没有已收盘 K 线")
+    cutoff = closes[-1]
+    last_day = datetime.fromtimestamp(cutoff, CN).date().isoformat()
+    usable = [d for d in usable if d <= last_day]
+    if len(usable) < max(recent_sessions, max_anchor_sessions):
+        raise ValueError("已验证日历不足以覆盖所选回看窗口")
+    return {
+        "frequency": frequency, "cutoff": cutoff,
+        "recent_from": usable[-recent_sessions],
+        "anchor_from": usable[-max_anchor_sessions],
+        "history_from": usable[-min(len(usable), max(25, max_anchor_sessions + 2))],
+        "trading_days": usable, "expected_closes": closes,
+        "calendar_source": evidence["source_document"]["source_url"],
+        "calendar_sources": sources, "calendar_coverage_start": coverage_start,
+    }
+
+
+@lru_cache(maxsize=16)
+def _calendar_closes(days: tuple[str, ...], step: int, cutoff: int) -> tuple[int, ...]:
+    offsets = tuple((base + offset) * 60 for base in (570, 780) for offset in range(step, 121, step))
+    return tuple(stamp for day in days
+                 for midnight in (int(datetime.fromisoformat(day).replace(tzinfo=CN).timestamp()),)
+                 for offset in offsets if (stamp := midnight + offset) <= cutoff)
+
+
+def expected_closes_between(context: dict, start: int) -> set[int]:
+    """生成实际依赖的验证收盘价，即使在UI窗口之前。"""
+    if "session_periods" in context:
+        if start < context["session_periods"][0][0]:
+            raise ValueError("calendar does not cover dependency start")
+        step = int(context["frequency"][:-1]) * 60
+        return {stamp for opening, closing in context["session_periods"]
+                for stamp in range(opening + step, closing + 1, step) if stamp >= start}
+    first_day = datetime.fromtimestamp(start, CN).date().isoformat()
+    if first_day < context.get("calendar_coverage_start", context["trading_days"][0]):
+        raise ValueError("calendar does not cover dependency start")
+    closes = _calendar_closes(tuple(context["trading_days"]), int(context["frequency"][:-1]), context["cutoff"])
+    return set(closes[bisect_left(closes, start):])
+
+
+def frame_gaps(frame: pd.DataFrame, context: dict, start: int, *, raw=False) -> list[int]:
+    present = set() if frame is None or frame.empty else set(
+        frame.date.dt.as_unit("s").astype("int64"))
+    expected = expected_closes_between(context, start)
+    exempt = set() if raw or frame is None or frame.empty or "session_periods" in context else exempt_closes(frame, context, expected)
+    return sorted(expected - present - exempt)
+
+
+@reuse_validation
+def frame_quality(frame: pd.DataFrame, context: dict) -> dict:
+    """质量与算法是否找到一个点无关。"""
+    errors = validate_frame(frame, context)
+    result = {"errors": errors, "status": "unusable" if errors else "complete", "missing_bars": 0}
+    if errors:
+        return result
+    start = int(frame.date.iloc[0].timestamp())
+    result["checked_from"] = start
+    result["checked_through"] = context["cutoff"]
+    try:
+        missing = frame_gaps(frame, context, start)
+    except ValueError as exc:
+        reason = "CALENDAR_COVERAGE_UNKNOWN" if "calendar" in str(exc) else "INVALID_SESSION_EVIDENCE"
+        result.update(status="unknown", errors=[reason], detail=str(exc))
+        return result
+    if missing:
+        result.update(status="unknown", errors=["DATA_GAPS"], missing_bars=len(missing), first_missing_at=missing[0])
+    if frame.attrs.get("screening_suspensions"):
+        result["suspension_evidence"] = frame.attrs["screening_suspensions"]
+    if frame.attrs.get("_screening_session_error"):
+        result["suspension_check_error"] = frame.attrs["_screening_session_error"]
+    return result
+
+
+@reuse_validation
+def validate_frame(frame: pd.DataFrame, context: dict) -> list[str]:
+    if frame is None or frame.empty:
+        return ["STALE_DATA"]
+    if frame.attrs.get("qmt_listing_history_conflict") is True:
+        return ["LISTING_METADATA_CONFLICT"]
+    if frame.attrs.get('_screening_closing_refresh_error') is True:
+        return ['CLOSING_BAR_UNVERIFIED']
+    required = {"date", "open", "high", "low", "close", "volume"}
+    if not required.issubset(frame.columns):
+        return ["INVALID_BARS"]
+    if "symbol" in context and "code" in frame and set(frame.code) != {context["symbol"]}:
+        return ["INVALID_BARS"]
+    dates = frame.date
+    if (not isinstance(dates.dtype, pd.DatetimeTZDtype) or dates.isna().any()
+            or dates.duplicated().any() or not dates.is_monotonic_increasing):
+        return ["INVALID_BARS"]
+    values = frame[["open", "high", "low", "close", "volume"]].to_numpy(dtype=float)
+    if (not np.isfinite(values).all() or (values[:, :4] <= 0).any()
+            or (values[:, 4] < 0).any()
+            or (frame.high < frame[["open", "close", "low"]].max(axis=1)).any()
+            or (frame.low > frame[["open", "close", "high"]].min(axis=1)).any()):
+        return ["INVALID_BARS"]
+    reasons = []
+    # 仅一次解析本地时钟；在时区意识系列中组件访问否则每次字段都会重复执行UTC到本地的转换。
+    zone = ZoneInfo(context.get("session_timezone", "Asia/Shanghai"))
+    local = dates.dt.tz_convert(zone).dt.tz_localize(None)
+    minute = local.dt.hour * 60 + local.dt.minute
+    step = int(context["frequency"][:-1])
+    if "session_periods" in context:
+
+        stamps = dates.dt.as_unit("s").astype("int64")
+        aligned = _session_mask(stamps, context["session_periods"], step * 60)
+    else:
+        aligned = (((minute > 570) & (minute <= 690) & ((minute - 570) % step == 0))
+                   | ((minute > 780) & (minute <= 900) & ((minute - 780) % step == 0)))
+    # 匹配 QMT 适配器：这些是真实的拍卖行数据，而非连续分钟收盘价。保留其价格，无需要求或虚构。
+    if context["frequency"] == "1m" and frame.attrs.get("price_basis_provider") == "qmt":
+        aligned |= minute.isin((565, 570))
+    # 按交易日核对日历，避免对同日的每根分钟线重复查询。
+    known_days = (local.dt.normalize().drop_duplicates().dt.strftime("%Y-%m-%d")
+                  if "session_periods" not in context else None)
+    if (not aligned.all() or (local.dt.second != 0).any()
+            or (local.dt.microsecond != 0).any() or (local.dt.nanosecond != 0).any()
+            or ("session_periods" not in context and ((known_days >= context.get("calendar_coverage_start", context["trading_days"][0]))
+                & ~known_days.isin(context["trading_days"])).any())):
+        reasons.append("INVALID_SESSION")
+    if int(dates.iloc[-1].timestamp()) != context["cutoff"]:
+        reasons.append("STALE_DATA")
+    if len(frame) < 200:
+        reasons.append("INSUFFICIENT_HISTORY")
+    cutoff = datetime.fromtimestamp(context["cutoff"], zone)
+    session_start = datetime.combine(bar_session_date(context["cutoff"], zone), time.min, zone)
+    if not (frame.loc[(dates > session_start) & (dates <= cutoff), "volume"] > 0).any():
+        reasons.append("NO_VOLUME")
+    return reasons
 
 
 def validate_symbol(market, code):
@@ -49,11 +271,10 @@ def watchlist_symbols(groups=None):
 
 
 def holding_symbols():
-    """Explicit manual holdings, kept separate from the all-group watchlist."""
+    """显式手动持仓，与全体组关注列表分开保存。"""
     from chanlun.zixuan import MANUAL_HOLDING_ZX_GROUP
     from chanlun.persistence.db import db
-    # Reading holdings must not create missing default groups. Notification
-    # dependency reads can finish after their caller has yielded its budget.
+    # 读取持仓时不得创建缺失的默认组。通知依赖读取可以在调用者释放预算后完成。
     stocks = db.zx_get_global_group_stocks(MANUAL_HOLDING_ZX_GROUP)
     rows, seen = [], set()
     for stock in stocks:
@@ -75,9 +296,8 @@ def _calendar(name, year):
 
 def _calendar_name(market, code):
     name = {"us": "XNYS", "hk": "XHKG", "currency": "24/7", "currency_spot": "24/7"}.get(market)
-    # A market prefix does not verify a product session. The generic CMES
-    # calendar includes hours when GC/CL pause; no NY/FX contract is attested
-    # here yet. Keep these symbols diagnostic instead of inventing a cutoff.
+    # 一个市场前缀不会验证产品的交易时段。通用的CMES日历包含GC/CL暂停的时间段；目前尚无NY/FX合约在此被认证。请将这些符号保持为诊断用途，
+    # 而非设定截止时间。
     if name is None:
         raise MarketDataContractError("SESSION_CALENDAR_UNAVAILABLE", f"{market}:{code} 尚无已配置的标的交易时段，保留在诊断中")
     return name
@@ -92,11 +312,9 @@ def _observation_minute(observed_at, frequency):
 
 
 def market_context(market, code, observed_at, frequency, recent_sessions=5, max_anchor_sessions=20, *, completed_session=False):
-    """Reuse a calendar calculation, returning independent symbol metadata.
+    """重用日历计算，返回独立的符号元数据。
 
-    XNYS/XHKG calendars include DST, breaks, holidays and short sessions. The
-    supported bars and session boundaries align to whole minutes, so seconds
-    within one observation minute cannot change a completed-bar cutoff.
+    XNYS/XHKG日历包含DST、突破、节假日和短会期。支持的K线及会期边界对齐整分钟，因此每分钟观测内的秒数无法改变已完成K线的截止时刻。
     """
     minute = _observation_minute(observed_at, frequency)
     if (type(recent_sessions) is not int or recent_sessions < 1
@@ -104,7 +322,7 @@ def market_context(market, code, observed_at, frequency, recent_sessions=5, max_
         raise ValueError("session windows must be positive integers")
     template = _market_context(_calendar_name(market, code), minute, frequency,
                                recent_sessions, max_anchor_sessions, completed_session)
-    # Never expose cached lists to a symbol worker or evidence reader.
+    # 切勿将缓存过的列表暴露给目标 worker 或证据读取器。
     return {**template, "market": market, "symbol": code,
             "trading_days": list(template["trading_days"]),
             "session_periods": list(template["session_periods"])}
@@ -155,7 +373,7 @@ def _a_cutoff(minute, frequency):
 
 
 def closed_bar_cutoff(market, code, observed_at, frequency):
-    """Return only the verified clock, without copying a history context."""
+    """返回仅经验证的时钟，不复制历史上下文。"""
     minute = _observation_minute(observed_at, frequency)
     if market == "a":
         return _a_cutoff(minute, frequency)
@@ -163,25 +381,48 @@ def closed_bar_cutoff(market, code, observed_at, frequency):
 
 
 def _session_mask(stamps, periods, step):
-    """Find each bar's open-left, closed-right session without rescanning it."""
+    """标出落在交易时段内、并且对齐当前周期收盘时间的 K 线。"""
     ranges = np.asarray(periods)
     if (ranges.ndim == 2 and len(ranges) and ranges.shape[1] == 2 and ranges.dtype.kind == 'i'
             and np.all(ranges[:, 1] >= ranges[:, 0])
             and np.all(ranges[1:, 0] > ranges[:-1, 0])
             and np.all(ranges[1:, 0] >= ranges[:-1, 1])):
         values = stamps.to_numpy()
-        # side='left' assigns a shared close/open boundary to the prior
-        # session, preserving its final completed candle (including 24/7).
+        # 相邻交易时段共用边界时，这根已收盘的 K 线归入前一时段。
         indices = np.searchsorted(ranges[:, 0], values, side='left') - 1
         chosen = ranges[np.maximum(indices, 0)]
         return pd.Series((indices >= 0) & (values <= chosen[:, 1])
                          & ((values - chosen[:, 0]) % step == 0), index=stamps.index)
-    # Preserve the existing union semantics for overlapping, unordered or
-    # nonintegral ranges; optimization never silently changes the clock.
+    # 时段有重叠、乱序或采用非整数边界时，合并各时段的匹配结果。
     mask = pd.Series(False, index=stamps.index)
     for start, finish in periods:
         mask |= (stamps > start) & (stamps <= finish) & ((stamps-start) % step == 0)
     return mask
+
+
+def expired_foreign_symbols(stocks, settings, contexts, request, now):
+    """在本批次的“截止时间”到来时，所有已关闭的外国会话将无法产生任何实时警报。"""
+    from chanlun.screening import NOTIFICATION_LIFETIME, enabled
+
+    cutoff = (contexts.get('5m') or {}).get('cutoff')
+    if (settings.get('scope') != 'all_a_watchlist' or not enabled(settings)
+            or request.get('worker_runtime') is not None or type(cutoff) is not int
+            or not cutoff <= now < cutoff + NOTIFICATION_LIFETIME):
+        return set(), 0
+    if not isinstance(request.get('observed_at'), str):
+        return set(), 0
+    observed = datetime.fromisoformat(request['observed_at'])
+    foreign = {(s['market'], s['code'], tuple(s.get('_monitor_periods', settings['frequencies'])))
+               for s in stocks if s.get('market', 'a') != 'a'}
+    expired = set()
+    for market, code, periods in foreign:
+        try:
+            last = max(closed_bar_cutoff(market, code, observed, period) for period in periods)
+        except (OSError, ValueError):
+            continue  # 未验证的会话保持普通诊断路径。
+        if last + NOTIFICATION_LIFETIME <= now:
+            expired.add((market, code, periods))
+    return expired, cutoff + NOTIFICATION_LIFETIME
 
 
 def external_frame(code, frequency, context):
@@ -199,8 +440,7 @@ def external_frame(code, frequency, context):
                 'retry_after':getattr(exc,'retry_after',3)},code=getattr(exc,'code','quote_request_cancelled')) from exc
         raise
     finally:
-        # The frame is local now. Return the remote connection slot before
-        # structure calculation so reusable CPU workers do not retain sockets.
+        # 行情数据帧当前为本地。在结构计算前返回远程连接槽，以便可重用 CPU 工作进程不保留套接字。
         release_worker_quote_resources()
 
 
@@ -221,10 +461,7 @@ def _external_frame(code, frequency, context):
         required = pd.Timestamp(context['history_from'], tz=context.get('session_timezone', CN))
         default_start = end - get_lookback_timedelta(frequency, market=context['market'])
         if required < default_start:
-            # A parent's terminal interval can start before the normal source
-            # window. Pass the actual bound and opt out of the adapter's default
-            # horizon clamp; the returned frame still passes calendar/quality
-            # checks and never invents missing earlier history.
+            # 父级走势的末段区间可能早于默认行情窗口。传入实际起点并取消适配器的默认回看截断，返回的数据仍须通过交易日历和质量核验，缺失的更早行情保留为缺失。
             query.update(start_date=required.isoformat())
             query['args']['allow_long_history'] = True
     frame = exchange.klines(code, frequency, **query)
@@ -237,9 +474,8 @@ def _external_frame(code, frequency, context):
     frame = normalize_completed_bar_labels(frame, frequency, time_label=declared).copy()
     frame.attrs.update(screening_market=context["market"], bar_time_label="end")
     if isinstance(frame.date.dtype, pd.DatetimeTZDtype):
-        # Scan regular sessions only. Extended-hours bars cannot silently enter
-        # a regular-session calendar, and missing regular bars remain errors.
-        stamps = frame.date.astype("int64") // 1_000_000_000
+        # 仅扫描常规的K线数据。非常规的K线数据无法被自动导入到常规的“交易日历”中，而缺失的常规K线数据则会被视为错误。
+        stamps = frame.date.dt.as_unit("s").astype("int64")
         step = int(frequency[:-1]) * 60
         mask = _session_mask(stamps, context['session_periods'], step)
         frame = frame.loc[mask].copy()

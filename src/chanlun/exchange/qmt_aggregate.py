@@ -1,4 +1,4 @@
-"""Rebuild a demonstrably inconsistent QMT 30m aggregate from its six real 5m rows."""
+"""发现 QMT 的 30 分钟聚合结果确有矛盾时，用组成它的六根真实 5 分钟 K 线重建。"""
 import hashlib
 import json
 
@@ -9,7 +9,7 @@ import pandas as pd
 _VALUES = ['open', 'high', 'low', 'close', 'volume']
 _BASIS = ('structure_price_quantum', 'price_basis_revision',
           'price_basis_provider', 'price_basis_adjustment')
-_MAX_RECONSTRUCTIONS = 8  # Bound optional local reads; larger failures remain rejected.
+_MAX_RECONSTRUCTIONS = 8  # 绑定可选的本地读取；较大失败仍被拒绝。
 
 
 def _valid_source(frame, code, *, geometry=True, frequency=None):
@@ -41,13 +41,10 @@ def _record(row):
 
 
 def reconstruct_thirty_minute(frame, code, read_five):
-    """Accept only the observed zero-volume extrema omission, never arbitrary repairs.
+    """仅接受观察到的零成交量极值遗漏，绝不进行任意修复。
 
-    The original open, close and volume must equal the full six-row aggregate;
-    original high/low must equal the positive-volume subset. A changed basis,
-    incomplete grid, invalid source or any unrelated discrepancy keeps the
-    original rejected frame. Every replacement retains its original and source
-    rows in deterministic metadata for frozen evidence and input fingerprints.
+    原始的开、关以及音量值必须总计等于六行的总和；原始数据中的high/low值必须等于正数值子集。如果基础数据发生更改、网格不完整、来源数据无效，
+    或者存在其他相关差异，那么原始数据将被拒绝处理。每次替换时，都会保留原有的数据及其来源行，这些数据会在冻结证据和输入指纹的确定性元数据中得到体现。
     """
     if not _valid_source(frame, code, geometry=False, frequency='30m'):
         return frame
@@ -66,8 +63,7 @@ def reconstruct_thirty_minute(frame, code, read_five):
         try:
             source = read_five(opening, closing)
         except Exception:
-            # Optional reconstruction failure cannot authorize changing the
-            # original rows or hide their existing INVALID_BARS rejection.
+            # 可选的重建失败不能授权修改原始行或隐藏其现有的INVALID_BARS拒绝。
             return frame
         if not _valid_source(source, code, frequency='5m'):
             return frame

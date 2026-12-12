@@ -1,4 +1,4 @@
-"""Bound explicit symbol imports and manual chart-cache requests."""
+"""对明确指定的标的导入和手动图表缓存请求设置数量上限。"""
 from collections.abc import Iterable
 import re
 
@@ -16,11 +16,10 @@ def _unique_codes(values: Iterable[str]) -> tuple[str, ...]:
     )
 
 def parse_explicit_scope_codes(values: object) -> tuple[str, ...]:
-    """Parse a user-supplied code list without ever expanding a market/group.
+    """解析用户提供的代码列表，且从不展开市场/组。
 
-    Strings may use whitespace or Chinese/ASCII comma/semicolon separators.
-    The ``all``/``*`` sentinels are rejected deliberately: callers of this
-    helper are validation-only legacy entry points, not full-market runners.
+    字符串可能使用空格或中英文逗号、分号作为分隔符。
+    ``all``/``*`` 是故意被拒绝的：调用此辅助函数的调用者是仅用于验证的遗留入口点，而非完整的市场运行者。
     """
 
     if values is None:
@@ -49,7 +48,7 @@ def parse_explicit_scope_codes(values: object) -> tuple[str, ...]:
     return codes
 
 def parse_explicit_scope_limit(value: object) -> int:
-    """Resolve a legacy validation-entry limit (default 12, hard cap 20)."""
+    """解决遗留的验证-进入限制（默认 12，硬上限 20）。"""
 
     if value is None or (isinstance(value, str) and not value.strip()):
         return DEFAULT_VALIDATION_COHORT_SIZE

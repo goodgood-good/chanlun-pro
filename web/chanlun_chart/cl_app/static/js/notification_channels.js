@@ -1,4 +1,4 @@
-/* Private notification destinations; never put credentials in browser storage. */
+/* 私有通知目的地；绝不将凭证存入浏览器存储。 */
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);

@@ -5,6 +5,26 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   if (root) root.ChartStructureReconcile = api;
 })(typeof globalThis === "object" ? globalThis : this, function createApi() {
+  // 历史图表的格式标记仅在显示边界转换，保留原快照、价格、确认时间与持久标识。
+  function normalizeFrozenItem(item) {
+    if (item?.render_kind !== 'chanxi_pivot') return item;
+    const schema = item.schema === 'chanxi-source-pivot' ? 'chanlun-segment-center' : item.schema;
+    return {...item, render_kind: 'segment_center', schema};
+  }
+
+  function normalizeFrozenSnapshot(snapshot) {
+    if (!Array.isArray(snapshot?.levels)) return snapshot;
+    const archived = snapshot.source_engine === 'chanxi-source-0.50.0';
+    if (!archived && !snapshot.levels.some(level => level?.origin === 'chanxi_source')) return snapshot;
+    const levels = snapshot.levels.map(level => {
+      if (level?.origin !== 'chanxi_source') return level;
+      const normalized = {...level, origin: 'segment_decomposition'};
+      if (Array.isArray(level.centers)) normalized.centers = level.centers.map(normalizeFrozenItem);
+      return normalized;
+    });
+    return {...snapshot, source_engine: archived ? 'archived-segment-structure' : snapshot.source_engine, levels};
+  }
+
   function requireString(value, field) {
     if (typeof value !== "string" || value.length === 0) {
       throw new Error(`${field} is required`);
@@ -29,12 +49,12 @@
 
 
   function logicalKey(item) {
+    item = normalizeFrozenItem(item);
     if (item?.render_kind === 'segment_unresolved_range') {
       return item.render_kind + ':' + requireString(item.region_id, 'region_id');
     }
-    if (['formal_center', 'center_observation', 'center_preview', 'conditional_center',
-      'user_physical_center_observation', 'user_parent_center',
-      'user_parent_center_observation', 'user_fixed30m_center_window',
+    if (['lesson_center', 'lesson_center_preview', 'segment_center', 'formal_center', 'center_observation', 'center_preview', 'conditional_center',
+      'user_physical_center_observation',
       'user_five_segment_center', 'user_alternative_five_center',
       'user_center_structure_extent', 'user_forming_five_center_preview'].includes(item?.render_kind)) {
       return item.render_kind + ':' + requireString(item.center_id, 'center_id');
@@ -44,12 +64,6 @@
     }
     if (item?.render_kind === 'strict_divergence') {
       return item.render_kind + ':' + requireString(item.divergence_id, 'divergence_id');
-    }
-    if (item?.render_kind === 'user_center_type_region') {
-      return item.render_kind + ':' + requireString(item.region_id, 'region_id');
-    }
-    if (item?.render_kind === 'strict_trend' || item?.render_kind === 'user_same_level_type') {
-      return item.render_kind + ':' + requireString(item.trend_id, 'trend_id');
     }
     throw new Error('unsupported chart analysis shape');
   }
@@ -164,29 +178,10 @@
     return bounds.to >= range.from && bounds.from <= range.to;
   }
 
-  function requiresExactTimeAnchors(item) {
-    return item && (
-      item.render_kind === "strict_trend" || item.render_kind === "user_same_level_type" ||
-      item.render_kind === "user_center_type_region" ||
-      item.render_kind === "trend_observation" ||
-      item.render_kind === "pending_movement"
-    );
-  }
-
   function clipToLoadedRange(item, loadedRange) {
     const loaded = requireRange(loadedRange, "loadedRange");
     const bounds = sourceBounds(item);
     if (bounds.to < loaded.from || bounds.from > loaded.to) return null;
-    // A movement line is evidence between two exact market extrema.  Moving an
-    // unloaded endpoint to the first/last visible bar while retaining its price
-    // changes the slope and breaks the connected up/down movement chain.  Keep
-    // the line hidden until TradingView has loaded both real anchor bars.
-    if (
-      requiresExactTimeAnchors(item) &&
-      (bounds.from < loaded.from || bounds.to > loaded.to)
-    ) {
-      return null;
-    }
     const points = item.points.map((point) => ({ ...point }));
     if (points.length === 1) {
       if (points[0].time < loaded.from || points[0].time > loaded.to) {
@@ -261,6 +256,13 @@
         render_kind: item.render_kind,
         points: item.points,
         state: item.state,
+        cls: item.cls,
+        clsName: item.clsName,
+        display_label: item.display_label,
+        category: item.category,
+        status_label: item.status_label,
+        native_id: item.native_id,
+        open: item.open,
         reason: item.reason,
         pen_count: item.pen_count,
         confirmed_pen_count: item.confirmed_pen_count,
@@ -346,11 +348,9 @@
       if (planned.has(key)) throw new Error(`duplicate incoming key: ${key}`);
       if (!intersects(sourceItem, visible)) continue;
       if (drawable === null) continue;
-      // Rectangles may be cropped to the drawable viewport without changing
-      // their price bounds.  Movement lines are different: their two extrema
-      // must retain exact time/price anchors.  If either anchor is outside the
-      // current real-bar viewport, wait for a later pan/zoom reconcile instead
-      // of creating a line that TradingView silently snaps to another bar.
+      // 矩形可以被裁剪到可显示的视口范围内，而无需改变其边界。不过，移动线则有所不同：它们的两个端点必须保持精确的time/price位置。
+      // 如果任何一个端点超出了当前真实视口的范围，那么应该等待后续的pan/zoom时间点来进行重新定位，
+      // 而不是尝试创建一个TradingView瞬间移动到另一个位置的直线。
       const renderItem = clipToLoadedRange(sourceItem, drawable);
       if (renderItem === null) continue;
       planned.set(key, {
@@ -430,6 +430,8 @@
 
   return {
     ReconcileEpoch,
+    normalizeFrozenItem,
+    normalizeFrozenSnapshot,
     barTimeMsToEpochSeconds,
     chartTimeCoordinate,
     clipToLoadedRange,

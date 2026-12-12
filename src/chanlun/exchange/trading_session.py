@@ -1,8 +1,8 @@
-"""Verified local A-share trading calendar used for QMT history coverage."""
+"""提供行情源的本地时段判断，并用官方 A 股日历核验 QMT 历史覆盖。"""
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import json
 from pathlib import Path
 from typing import Mapping
@@ -63,6 +63,25 @@ _PINNED_OFFICIAL_SOURCE_FINGERPRINTS = {
 }
 
 
+def a_share_quote_session_open(now: datetime) -> bool:
+    """按本机时间判断通达信和 BaoStock 的工作日日盘时段。"""
+    clock = now.time()
+    return now.weekday() < 5 and (
+        time(9, 30) <= clock < time(11, 30) or time(13) <= clock < time(15)
+    )
+
+
+def futures_quote_session_open(now: datetime) -> bool:
+    """沿用通达信和天勤的通用日夜盘时段，凌晨两点半整分钟计入夜盘。"""
+    clock = now.time()
+    return (
+        time(9) <= clock < time(11, 30)
+        or time(13, 30) <= clock < time(15)
+        or clock >= time(21)
+        or clock < time(2, 31)
+    )
+
+
 def _strict_date(value: object, field_name: str) -> date:
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be an ISO date")
@@ -96,7 +115,7 @@ def _validated_official_documents(
     date,
     tuple[date, ...],
 ]:
-    """Rebuild the pinned SSE annual calendar from its closure intervals."""
+    """重建已锁定的SSE年度日历，基于其闭合区间。"""
 
     if set(source_document) != _OFFICIAL_SOURCE_FIELDS:
         raise ValueError("official calendar source schema is invalid")
@@ -258,12 +277,9 @@ def official_trading_session_evidence(
     observed_at: datetime,
     calendar_path: str | Path | None = None,
 ) -> dict[str, object] | None:
-    """Return pinned SSE evidence when the target is causally covered.
+    """返回当目标被因果覆盖时的 SSE 证据。
 
-    ``None`` means the annual artifact was either not published at the
-    observation time or does not cover the target year; callers may then use a
-    provider history download.  A missing or corrupt configured artifact
-    raises instead of silently downgrading to an unrelated source.
+    ``None`` 表示年度数据在观察时刻未发布或未覆盖目标年份；调用方可能随后使用提供者的历史下载。缺失或损坏的配置数据会引发错误而非静默降级到无关源。
     """
 
     if isinstance(session, datetime) or not isinstance(session, date):

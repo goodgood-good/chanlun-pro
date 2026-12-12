@@ -1,11 +1,9 @@
-"""Bounded raw uSMART history shared by chart and screening processes.
+"""图表与选股进程在限定窗口内共享盈立的原始历史行情。
 
-Stable history is reused for at most 15 minutes. Every new tail must overlap
-unchanged completed candles; revisions, session transitions and explicit force
-requests rebuild the entire bounded provider window. This is a source cache,
-not an assertion that older forward-adjusted prices can never be revised.
-Storage preserves provider prices, including diagnosed invalid OHLCV rows.
-Each consumer must validate its own clock/session window before using structure.
+稳定的历史最多在15分钟内被重复使用。每个新的尾部必须与未更改的完成K线重叠；修订、会话转换和显式强制请求会重建整个有上限的提供者窗口。这是一个源缓存，
+不是断言旧的向前调整价格永远不能被修订。
+存储保留提供者价格，包括已诊断无效的OHLCV行。
+每个消费者必须在使用结构前自行验证其自身时钟/会话窗口。
 """
 from functools import lru_cache
 from contextlib import contextmanager
@@ -91,7 +89,7 @@ def _metadata_digest(meta):
 
 
 def _cacheable(frame):
-    """Storage eligibility is completeness and identity, not trading validity."""
+    """存储资格是完整性与唯一性，而非交易有效性。"""
     if frame is None or len(frame) < 3 or not set(["date", *VALUES]) <= set(frame):
         return False
     try:
@@ -109,7 +107,7 @@ def _cacheable(frame):
 
 
 def _raw_quality(frame):
-    """Describe raw anomalies without correcting them or qualifying structure."""
+    """描述原始异常，不进行修正或界定结构。"""
     result = {"consumer_validation": "required", "bars": len(frame),
               "invalid_bar_count": 0, "invalid_clock": []}
     if frame.empty or not set(["date", *VALUES]) <= set(frame):
@@ -180,7 +178,7 @@ class USmartHistoryCache:
             temp.unlink(missing_ok=True)
 
     def read(self, *, code, frequency, end, host, channel, right, count, pages, loader, force=False):
-        """loader(start) reads one bounded window ending at the captured end."""
+        """loader(start) 读取一个有上限的窗口，结束于捕获的结束点。"""
         observed = pd.Timestamp(self.clock(),unit="s",tz="UTC")
         end = pd.Timestamp(end)
         interval = pd.Timedelta(minutes=int(frequency[:-1]))
@@ -194,8 +192,7 @@ class USmartHistoryCache:
         identity = {"host":host,"channel":channel,"code":code,"frequency":frequency,
                     "right":right,"count":count,"pages":pages,"revision":_revision()}
         path = self._path(identity)
-        # Spread periodic audits across symbols. Warming many charts together
-        # must not cause another quota-sized burst exactly fifteen minutes later.
+        # 在“目标”区域定期执行审计操作。同时处理多个图表时，切勿导致在恰好十五分钟后再次出现与当前配额相当的数据峰值。
         validation_budget = self.full_validation_seconds * (.75 + .25 * int(path.stem[:8],16)/0xffffffff)
         with _registry_lock:
             lock = _locks.get(path)
@@ -203,8 +200,7 @@ class USmartHistoryCache:
                 lock = threading.RLock()
                 _locks[path] = lock
         started = time.monotonic()
-        # One transaction owns fetch + publication so another process cannot
-        # publish an earlier tail over newer history or start the same download.
+        # 一个交易同时拥有获取和发布操作，因此另一个进程不能在更新的历史数据上发布更早的尾部，或启动相同的下载。
         try:
             with _flight(lock,path,8 if quote_request_priority()=="interactive" else 60):
                 now = float(self.clock())
@@ -212,12 +208,11 @@ class USmartHistoryCache:
                 meta = {} if cached is None else cached.attrs[META]
                 floor = end.tz_convert("UTC").floor(f"{int(frequency[:-1])}min").timestamp()
                 if cached is not None and floor < meta.get("end_floor",0):
-                    # Even an older force query owns only its own window.
-                    # Preserve the newer shared source on success and failure.
+                    # 即使是一个较旧的强制查询也只拥有自己的窗口。
+                    # 保留成功或失败时的较新共享源。
                     return public_history_frame(loader(None))
                 if force:
-                    # A failed forced validation must not resurrect the old
-                    # source in another reader. Leave an explicit invalid frame.
+                    # 失败的强制验证操作不应在另一个阅读器中使旧版本的内容重新出现。请明确标记那些无效的帧。
                     self._save(path,pd.DataFrame(),{"invalidated":True})
                     cached,meta = None,{}
                 try:
@@ -251,7 +246,7 @@ class USmartHistoryCache:
                             limit = (meta["base_limit"]-int(tail.attrs.get(FETCH,{}).get("future_rows",0))
                                      if meta.get("window_capped") else meta["row_limit"])
                             if meta.get("window_capped") and len(result)<limit:
-                                result = None  # A newly usable head candle requires a cold read.
+                                result = None  # 新使用的头蜡烛需要进行冷却处理。
                             else:
                                 result = result.tail(limit).reset_index(drop=True)
                                 mode = "tail"
@@ -264,8 +259,7 @@ class USmartHistoryCache:
                             "row_limit":max(0 if result is None else len(result),base_limit-int(stats.get("future_rows",0)))}
                 if _cacheable(result):
                     publish = {**meta,"epoch":_epoch(observed),"end_floor":floor,"fetched_at":float(self.clock())}
-                    # An earlier historical request may not roll back a newer
-                    # shared source; its independent result remains usable.
+                    # 早期的历史请求可能无法回滚较新的共享源；但其独立结果仍然可以使用。
                     old_end = cached.attrs[META].get("end_floor",0) if cached is not None else 0
                     if floor >= old_end:
                         try:

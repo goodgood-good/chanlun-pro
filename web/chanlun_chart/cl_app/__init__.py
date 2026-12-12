@@ -41,13 +41,13 @@ __all__ = ["create_app"]
 _SHARED_RUNTIME_OWNER_LOCK = threading.RLock()
 _SHARED_RUNTIME_OWNER: object | None = None
 def _configured_login_accounts():
-    """Resolve the configured named Web accounts."""
+    """解析配置的命名Web账号。"""
 
     return get_login_accounts()
 
 
 def _login_destination(value):
-    """Preserve local chart deep links without accepting an external redirect."""
+    """保留本地图表的深层次链接，而不需要接受外部重定向。"""
     try:
         parsed = urlsplit(value or "")
         path = unquote(parsed.path)
@@ -62,8 +62,7 @@ def _login_destination(value):
 def create_app(test_config=None):
     # 应用工厂默认不得产生副作用；单进程桌面入口会显式启用，测试和通用 WSGI 导入不会启用。
     app = Flask(__name__, instance_relative_config=True)
-    # Freeze chart cache identities before a long-running process can import
-    # calculation modules from an edited source tree at different times.
+    # 冻结图表缓存标识，在长时间运行过程中从不同时间编辑的源树导入计算模块之前。
     from chanlun.tools.cache_identity import source_fingerprint
     from .services.chart_producer_identity import chart_producer_revision
     source_fingerprint()
@@ -135,8 +134,7 @@ def create_app(test_config=None):
     from .services import readiness as readiness_service
     from .services import chart_initial_build as chart_initial_build_service
 
-    # Install the independent identity-catalog admission before a preload
-    # thread, synchronous search fallback, or disk hydration can run.
+    # 安装独立身份目录准入机制在预加载线程、同步搜索回退或磁盘脱水运行之前。
     stock_list_service.configure_symbol_catalog(
         validation_codes=app.config.get("SYMBOL_CATALOG_VALIDATION_CODES"),
         full_catalog_authorized=app.config.get(
@@ -199,6 +197,15 @@ def create_app(test_config=None):
             return {"status": "security_misconfigured"}, 503
         return None
 
+    @app.template_global()
+    def chart_kdj_source():
+        # KDJ 使用项目自带的固定源码，随首屏及其 CSP 随机值交付。
+        try:
+            return (pathlib.Path(app.static_folder) / "js/tv_indicators/chart_idx_kdj.js").read_text(encoding="utf-8-sig")
+        except OSError:
+            app.logger.warning("读取首屏 KDJ 源码失败，将由图表按需加载")
+            return ""
+
     @app.context_processor
     def inject_static_asset_token():
         import hashlib
@@ -220,7 +227,8 @@ def create_app(test_config=None):
         ]
         for sub in ("js", "css"):
             sub_dir = os.path.join(app.static_folder, sub)
-            for root, _dirs, fnames in os.walk(sub_dir):
+            for root, dirs, fnames in os.walk(sub_dir):
+                dirs[:] = [name for name in dirs if name != "__tests__"]
                 for fn in fnames:
                     if fn.endswith((".js", ".css")):
                         targets.append(os.path.join(root, fn))
@@ -288,7 +296,6 @@ def create_app(test_config=None):
             "/symbols/",
             "/get_zixuan_",
             "/get_stock_zixuan/",
-            "/a/bkgn_",
             "/get_cl_config/",
         )
         return request.path.startswith(api_prefixes)
@@ -366,7 +373,7 @@ def create_app(test_config=None):
 
     @app.get("/favicon.ico")
     def favicon():
-        """Serve the conventional browser favicon path without an avoidable 404."""
+        """Serve传统浏览器图标路径，无需避免404=404。"""
         return app.send_static_file("favicon.ico")
 
     from .services.login_rate_limit import LoginRateLimiter
@@ -680,12 +687,11 @@ def create_app(test_config=None):
             market_frequencys=selected_frequencies,
             initial_market=initial_market,
             enable_sse=config.ENABLE_SSE_PUSH,
-        )
+        ), {"Cache-Control": "private, no-cache"}
 
     from .blueprints.tv import tv_bp
     from .blueprints.zixuan import zixuan_bp
     from .blueprints.setting import setting_bp
-    from .blueprints.bkgn import bkgn_bp
     from .blueprints.other import other_bp
     from .blueprints.options import options_bp
     from .blueprints.symbols import symbols_bp
@@ -696,7 +702,6 @@ def create_app(test_config=None):
         tv_bp,
         zixuan_bp,
         setting_bp,
-        bkgn_bp,
         other_bp,
         options_bp,
         symbols_bp,

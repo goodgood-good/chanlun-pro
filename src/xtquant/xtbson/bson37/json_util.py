@@ -1,40 +1,30 @@
-# Copyright 2009-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2009 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for using Python's :mod:`json` module with BSON documents.
+"""用于将 Python 的 :mod:`json` 模块与 BSON 文档结合使用的工具。
 
-This module provides two helper methods `dumps` and `loads` that wrap the
-native :mod:`json` methods and provide explicit BSON conversion to and from
-JSON. :class:`~bson.json_util.JSONOptions` provides a way to control how JSON
-is emitted and parsed, with the default being the Relaxed Extended JSON format.
-:mod:`~bson.json_util` can also generate Canonical or legacy `Extended JSON`_
-when :const:`CANONICAL_JSON_OPTIONS` or :const:`LEGACY_JSON_OPTIONS` is
-provided, respectively.
+此模块提供两个辅助方法 `dumps` 和 `loads`，封装了
+使用本地:mod:`json`方法，并提供明确的BSON类型转换功能，以便在不同类型之间进行转换。
+JSON. :class:`~bson.json_util.JSONOptions` 提供一种方式来控制 JSON 的发出和解析方式，
+默认使用 Relaxed Extended JSON 格式。
+:mod:`~bson.json_util`还可以生成规范格式或传统的`Extended JSON`格式的数据。
+当 :const:`CANONICAL_JSON_OPTIONS` 或 :const:`LEGACY_JSON_OPTIONS` 被提供时，分别使用。
 
 .. _Extended JSON: https://github.com/mongodb/specifications/blob/master/source/extended-json.rst
 
-Example usage (deserialization):
+示例用法（反序列化）：
 
-.. doctest::
+.. 测试工具::
 
    >>> from .json_util import loads
    >>> loads('[{"foo": [1, 2]}, {"bar": {"hello": "world"}}, {"code": {"$scope": {}, "$code": "function x() { return 1; }"}}, {"bin": {"$type": "80", "$binary": "AQIDBA=="}}]')
    [{'foo': [1, 2]}, {'bar': {'hello': 'world'}}, {'code': Code('function x() { return 1; }', {})}, {'bin': Binary(b'...', 128)}]
 
-Example usage with :const:`RELAXED_JSON_OPTIONS` (the default):
+示例用法与:const:`RELAXED_JSON_OPTIONS`（默认值）一起使用：
 
-.. doctest::
+.. 测试工具::
 
    >>> from . import Binary, Code
    >>> from .json_util import dumps
@@ -44,9 +34,9 @@ Example usage with :const:`RELAXED_JSON_OPTIONS` (the default):
    ...        {'bin': Binary(b"\x01\x02\x03\x04")}])
    '[{"foo": [1, 2]}, {"bar": {"hello": "world"}}, {"code": {"$code": "function x() { return 1; }"}}, {"bin": {"$binary": {"base64": "AQIDBA==", "subType": "00"}}}]'
 
-Example usage (with :const:`CANONICAL_JSON_OPTIONS`):
+示例用法（与 :const:`CANONICAL_JSON_OPTIONS` 一起使用）：
 
-.. doctest::
+.. 测试工具::
 
    >>> from . import Binary, Code
    >>> from .json_util import dumps, CANONICAL_JSON_OPTIONS
@@ -57,9 +47,9 @@ Example usage (with :const:`CANONICAL_JSON_OPTIONS`):
    ...       json_options=CANONICAL_JSON_OPTIONS)
    '[{"foo": [{"$numberInt": "1"}, {"$numberInt": "2"}]}, {"bar": {"hello": "world"}}, {"code": {"$code": "function x() { return 1; }"}}, {"bin": {"$binary": {"base64": "AQIDBA==", "subType": "00"}}}]'
 
-Example usage (with :const:`LEGACY_JSON_OPTIONS`):
+示例用法（与 :const:`LEGACY_JSON_OPTIONS` 一起使用）：
 
-.. doctest::
+.. 测试工具::
 
    >>> from . import Binary, Code
    >>> from .json_util import dumps, LEGACY_JSON_OPTIONS
@@ -70,20 +60,12 @@ Example usage (with :const:`LEGACY_JSON_OPTIONS`):
    ...       json_options=LEGACY_JSON_OPTIONS)
    '[{"foo": [1, 2]}, {"bar": {"hello": "world"}}, {"code": {"$code": "function x() { return 1; }", "$scope": {}}}, {"bin": {"$binary": "AQIDBA==", "$type": "00"}}]'
 
-Alternatively, you can manually pass the `default` to :func:`json.dumps`.
-It won't handle :class:`~bson.binary.Binary` and :class:`~bson.code.Code`
-instances (as they are extended strings you can't provide custom defaults),
-but it will be faster as there is less recursion.
+或者，您可以手动将`default`传递给:func:`json.dumps`。
+它不会处理 :class:`~bson.binary.Binary` 和 :class:`~bson.code.Code`
+instances (作为扩展字符串实例，您无法提供自定义默认值)，但这样会更快，因为递归更少。
 
 .. note::
-   If your application does not need the flexibility offered by
-   :class:`JSONOptions` and spends a large amount of time in the `json_util`
-   module, look to
-   `python-bsonjs <https://pypi.python.org/pypi/python-bsonjs>`_ for a nice
-   performance improvement. `python-bsonjs` is a fast BSON to MongoDB
-   Extended JSON converter for Python built on top of
-   `libbson <https://github.com/mongodb/libbson>`_. `python-bsonjs` works best
-   with PyMongo when using :class:`~bson.raw_bson.RawBSONDocument`.
+   如果您的应用程序不需要:class:`JSONOptions`所提供的灵活性，并且大部分时间都用于处理`json_util`模块中的任务，那么可以考虑使用`python-bsonjs <https://pypi.python.org/pypi/python-bsonjs>`来提升性能。`python-bsonjs`是一个快速的BSON到MongoDB扩展JSON的转换器，适用于Python场景，基于`libbson <https://github.com/mongodb/libbson>`构建。使用:class:`~bson.raw_bson.RawBSONDocument`时，`python-bsonjs`与PyMongo的结合效果最佳。
 """
 
 import base64
@@ -127,35 +109,30 @@ _RE_OPT_TABLE = {
 
 class DatetimeRepresentation:
     LEGACY = 0
-    """Legacy MongoDB Extended JSON datetime representation.
+    """legacy MongoDB 扩展 JSON 日期时间表示。
 
     :class:`datetime.datetime` instances will be encoded to JSON in the
-    format `{"$date": <dateAsMilliseconds>}`, where `dateAsMilliseconds` is
-    a 64-bit signed integer giving the number of milliseconds since the Unix
-    epoch UTC. This was the default encoding before PyMongo version 3.4.
+    格式 `{"$date": <dateAsMilliseconds>}`，其中 `dateAsMilliseconds` 是一个 64 位有符号整数，
+    表示自 Unix 时间戳起的毫秒数 UTC。此为在 PyMongo 版本 3.4 之前的默认编码。
 
     .. versionadded:: 3.4
     """
 
     NUMBERLONG = 1
-    """NumberLong datetime representation.
+    """NumberLong 时间数字表示。
 
     :class:`datetime.datetime` instances will be encoded to JSON in the
-    format `{"$date": {"$numberLong": "<dateAsMilliseconds>"}}`,
-    where `dateAsMilliseconds` is the string representation of a 64-bit signed
-    integer giving the number of milliseconds since the Unix epoch UTC.
+    格式 `{"$date": {"$numberLong": "<dateAsMilliseconds>"}}`，
+    其中 `dateAsMilliseconds` 是一个 64 位有符号整数的字符串表示，用于表示自 Unix 时间戳起的毫秒数 UTC。
 
     .. versionadded:: 3.4
     """
 
     ISO8601 = 2
-    """ISO-8601 datetime representation.
+    """以 ISO-8601 表示日期时间。
 
-    :class:`datetime.datetime` instances greater than or equal to the Unix
-    epoch UTC will be encoded to JSON in the format `{"$date": "<ISO-8601>"}`.
-    :class:`datetime.datetime` instances before the Unix epoch UTC will be
-    encoded as if the datetime representation is
-    :const:`~DatetimeRepresentation.NUMBERLONG`.
+    不早于 Unix 纪元 UTC 的 :class:`datetime.datetime` 编码为 `{"$date": "<ISO-8601>"}`。
+    更早的日期按 :const:`~DatetimeRepresentation.NUMBERLONG` 编码。
 
     .. versionadded:: 3.4
     """
@@ -163,10 +140,9 @@ class DatetimeRepresentation:
 
 class JSONMode:
     LEGACY = 0
-    """Legacy Extended JSON representation.
+    """旧的扩展 JSON 表示。
 
-    In this mode, :func:`~bson.json_util.dumps` produces PyMongo's legacy
-    non-standard JSON output. Consider using
+    在此模式下，:func:`~bson.json_util.dumps`生成PyMongo的遗留非标准JSON输出。考虑使用
     :const:`~bson.json_util.JSONMode.RELAXED` or
     :const:`~bson.json_util.JSONMode.CANONICAL` instead.
 
@@ -174,90 +150,77 @@ class JSONMode:
     """
 
     RELAXED = 1
-    """Relaxed Extended JSON representation.
+    """relaxed extended JSON 表示法。
 
-    In this mode, :func:`~bson.json_util.dumps` produces Relaxed Extended JSON,
-    a mostly JSON-like format. Consider using this for things like a web API,
-    where one is sending a document (or a projection of a document) that only
-    uses ordinary JSON type primitives. In particular, the ``int``,
+    在此模式下，:func:`~bson.json_util.dumps` 生成 Relaxed Extended JSON，一种接近 JSON 的格式。
+    考虑用于如网页 API 等场景，其中发送的文档（或文档的投影）仅使用普通 JSON 类型原语。特别是，``int``，
     :class:`~bson.int64.Int64`, and ``float`` numeric types are represented in
-    the native JSON number format. This output is also the most human readable
-    and is useful for debugging and documentation.
+    原生的JSON数字格式。此输出也是最易于人类阅读的，适用于调试和文档编写。
 
-    .. seealso:: The specification for Relaxed `Extended JSON`_.
+    .. seealso:: Relaxed `Extended JSON`_ 的规范。
 
     .. versionadded:: 3.5
     """
 
     CANONICAL = 2
-    """Canonical Extended JSON representation.
+    """标准的 JSON 表示形式。
 
-    In this mode, :func:`~bson.json_util.dumps` produces Canonical Extended
-    JSON, a type preserving format. Consider using this for things like
-    testing, where one has to precisely specify expected types in JSON. In
-    particular, the ``int``, :class:`~bson.int64.Int64`, and ``float`` numeric
-    types are encoded with type wrappers.
+    在此模式下，:func:`~bson.json_util.dumps` 生成规范扩展的 JSON，一种类型保持的格式。考虑在测试等场景中使用，
+    其中需要精确指定 JSON 中的预期类型。特别是，
+    ``int``、:class:`~bson.int64.Int64` 和 ``float`` 数值类型会使用类型包装器进行编码。
 
-    .. seealso:: The specification for Canonical `Extended JSON`_.
+    .. seealso:: Canonical `Extended JSON`_ 规范。
 
     .. versionadded:: 3.5
     """
 
 
 class JSONOptions(CodecOptions):
-    """Encapsulates JSON options for :func:`dumps` and :func:`loads`.
+    """封装 JSON 选项用于 :func:`dumps` 和 :func:`loads`。
 
     :Parameters:
-      - `strict_number_long`: If ``True``, :class:`~bson.int64.Int64` objects
-        are encoded to MongoDB Extended JSON's *Strict mode* type
-        `NumberLong`, ie ``'{"$numberLong": "<number>" }'``. Otherwise they
-        will be encoded as an `int`. Defaults to ``False``.
-      - `datetime_representation`: The representation to use when encoding
-        instances of :class:`datetime.datetime`. Defaults to
-        :const:`~DatetimeRepresentation.LEGACY`.
-      - `strict_uuid`: If ``True``, :class:`uuid.UUID` object are encoded to
-        MongoDB Extended JSON's *Strict mode* type `Binary`. Otherwise it
-        will be encoded as ``'{"$uuid": "<hex>" }'``. Defaults to ``False``.
-      - `json_mode`: The :class:`JSONMode` to use when encoding BSON types to
-        Extended JSON. Defaults to :const:`~JSONMode.LEGACY`.
-      - `document_class`: BSON documents returned by :func:`loads` will be
-        decoded to an instance of this class. Must be a subclass of
-        :class:`collections.MutableMapping`. Defaults to :class:`dict`.
-      - `uuid_representation`: The :class:`~bson.binary.UuidRepresentation`
-        to use when encoding and decoding instances of :class:`uuid.UUID`.
-        Defaults to :const:`~bson.binary.UuidRepresentation.UNSPECIFIED`.
-      - `tz_aware`: If ``True``, MongoDB Extended JSON's *Strict mode* type
-        `Date` will be decoded to timezone aware instances of
-        :class:`datetime.datetime`. Otherwise they will be naive. Defaults
-        to ``False``.
-      - `tzinfo`: A :class:`datetime.tzinfo` subclass that specifies the
-        timezone from which :class:`~datetime.datetime` objects should be
-        decoded. Defaults to :const:`~bson.tz_util.utc`.
-      - `datetime_conversion`: Specifies how UTC datetimes should be decoded
-        within BSON. Valid options include 'datetime_ms' to return as a
-        DatetimeMS, 'datetime' to return as a datetime.datetime and
-        raising a ValueError for out-of-range values, 'datetime_auto' to
-        return DatetimeMS objects when the underlying datetime is
-        out-of-range and 'datetime_clamp' to clamp to the minimum and
-        maximum possible datetimes. Defaults to 'datetime'. See
-        :ref:`handling-out-of-range-datetimes` for details.
-      - `args`: arguments to :class:`~bson.codec_options.CodecOptions`
-      - `kwargs`: arguments to :class:`~bson.codec_options.CodecOptions`
+      - `strict_number_long`: 如果 ``True`` 为真，
+      则使用 :class:`~bson.int64.Int64` 类型的对象。
+        编码为 MongoDB 扩展的 JSON 严格模式类型 `NumberLong`，
+        即 ``'{"$numberLong": "<number>" }'``。否则将编码为 `int`。默认值为 ``False``。
+      - `datetime_representation`: 编码时使用的日期时间表示方式
+        :class:`datetime.datetime`的实例。默认值为:const:`~DatetimeRepresentation.LEGACY`。
+      - `strict_uuid`: 如果 ``True`` 为真，则 :class:`uuid.UUID` 对象会被编码。
+        MongoDB 延伸 JSON 的 *Strict mode* 类型 `Binary`。
+        否则将编码为 ``'{"$uuid": "<hex>" }'``。默认值为 ``False``。
+      - `json_mode`: 用于将 BSON 类型编码为 JSON 的 :class:`JSONMode` 模式。
+        扩展 JSON。默认值为 :const:`~JSONMode.LEGACY`。
+      - `document_class`: BSON 返回的 :func:`loads` 文档将被
+        被解码为这个类的某个实例。必须是:class:`collections.MutableMapping`的子类。默认情况下，
+        使用的是:class:`dict`子类。
+      - `uuid_representation`: 该字段用于指定 UUID 的编码方式。
+      - :class:`~bson.binary.UuidRepresentation`: :class:`~bson.binary.UuidRepresentation`
+        用于编码和解码 :class:`uuid.UUID` 实例时使用。
+        默认值为 :const:`~bson.binary.UuidRepresentation.UNSPECIFIED`。
+      - `tz_aware`: 如果 ``True`` 为真，则启用 MongoDB 扩展 JSON 的 *Strict mode* 类型。
+        `Date`将被解码为考虑时区的:class:`datetime.datetime`实例。否则，它们将保持原始状态。默认值为``False``。
+      - `tzinfo`: 一个 :class:`datetime.tzinfo` 子类，用于指定时区信息。
+        timezone from which :class:`~datetime.datetime` objects should be decoded. 默认为 :const:`~bson.tz_util.utc`.
+      - `datetime_conversion`: 指定 UTC 日期时间应如何解码
+        指定 BSON 中日期时间的解码方式。'datetime_ms' 返回 DatetimeMS；
+        默认值 'datetime' 返回 datetime.datetime，日期越界时抛出 ValueError；
+        'datetime_auto' 仅对越界日期返回 DatetimeMS；'datetime_clamp' 将越界值限制在可表示的最小或最大日期。
+        详见 :ref:`handling-out-of-range-datetimes`。
+      - `args`: :class:`~bson.codec_options.CodecOptions` 的参数
+      - `kwargs`: 传递给 :class:`~bson.codec_options.CodecOptions` 的参数
 
-    .. seealso:: The specification for Relaxed and Canonical `Extended JSON`_.
+    .. seealso:: Relaxed 和 Canonical 的规范 `Extended JSON`_。
 
     .. versionchanged:: 4.0
-       The default for `json_mode` was changed from :const:`JSONMode.LEGACY`
-       to :const:`JSONMode.RELAXED`.
-       The default for `uuid_representation` was changed from
-       :const:`~bson.binary.UuidRepresentation.PYTHON_LEGACY` to
-       :const:`~bson.binary.UuidRepresentation.UNSPECIFIED`.
+       `json_mode` 的默认值从 :const:`JSONMode.LEGACY` 变更。
+       至 :const:`JSONMode.RELAXED`。
+       变量`uuid_representation`的默认值已从:const:`~bson.binary.UuidRepresentation.PYTHON_LEGACY`更改为:const:`~bson.binary.UuidRepresentation.UNSPECIFIED`。
 
     .. versionchanged:: 3.5
-       Accepts the optional parameter `json_mode`.
+       接受可选参数 `json_mode`=`json_mode`。
 
     .. versionchanged:: 4.0
-       Changed default value of `tz_aware` to False.
+       将 `tz_aware` 的默认值更改为 False。
     """
 
     json_mode: int
@@ -320,7 +283,7 @@ class JSONOptions(CodecOptions):
             self.strict_number_long = True
             self.datetime_representation = DatetimeRepresentation.NUMBERLONG
             self.strict_uuid = True
-        else:  # JSONMode.LEGACY
+        else:  # 使用旧版 JSONMode.LEGACY 模式。
             self.strict_number_long = False
             self.datetime_representation = DatetimeRepresentation.LEGACY
             self.strict_uuid = False
@@ -347,7 +310,7 @@ class JSONOptions(CodecOptions):
         )
 
     def _options_dict(self) -> Dict[Any, Any]:
-        # TODO: PYTHON-2442 use _asdict() instead
+        # TODO: PYTHON-2442 使用 _asdict() 代替
         options_dict = super(JSONOptions, self)._options_dict()
         options_dict.update(
             {
@@ -361,7 +324,7 @@ class JSONOptions(CodecOptions):
 
     def with_options(self, **kwargs: Any) -> "JSONOptions":
         """
-        Make a copy of this JSONOptions, overriding some options::
+        复制这个 JSONOptions，覆盖一些选项::
 
             >>> from .json_util import CANONICAL_JSON_OPTIONS
             >>> CANONICAL_JSON_OPTIONS.tz_aware
@@ -382,7 +345,7 @@ class JSONOptions(CodecOptions):
 LEGACY_JSON_OPTIONS: JSONOptions = JSONOptions(json_mode=JSONMode.LEGACY)
 """:class:`JSONOptions` for encoding to PyMongo's legacy JSON format.
 
-.. seealso:: The documentation for :const:`bson.json_util.JSONMode.LEGACY`.
+.. seealso:: :const:`bson.json_util.JSONMode.LEGACY`: 用于解码 BSON 的 JSON 模式，遵循传统方式。
 
 .. versionadded:: 3.5
 """
@@ -390,7 +353,7 @@ LEGACY_JSON_OPTIONS: JSONOptions = JSONOptions(json_mode=JSONMode.LEGACY)
 CANONICAL_JSON_OPTIONS: JSONOptions = JSONOptions(json_mode=JSONMode.CANONICAL)
 """:class:`JSONOptions` for Canonical Extended JSON.
 
-.. seealso:: The documentation for :const:`bson.json_util.JSONMode.CANONICAL`.
+.. seealso:: :const:`bson.json_util.JSONMode.CANONICAL`: 用于 BSON 编解码和 Python 接口的 JSON 模式，支持标准 JSON 格式。
 
 .. versionadded:: 3.5
 """
@@ -398,71 +361,63 @@ CANONICAL_JSON_OPTIONS: JSONOptions = JSONOptions(json_mode=JSONMode.CANONICAL)
 RELAXED_JSON_OPTIONS: JSONOptions = JSONOptions(json_mode=JSONMode.RELAXED)
 """:class:`JSONOptions` for Relaxed Extended JSON.
 
-.. seealso:: The documentation for :const:`bson.json_util.JSONMode.RELAXED`.
+.. seealso:: :const:`bson.json_util.JSONMode.RELAXED`: BSON 解码模式，允许非标准 JSON 结构。
 
 .. versionadded:: 3.5
 """
 
 DEFAULT_JSON_OPTIONS: JSONOptions = RELAXED_JSON_OPTIONS
-"""The default :class:`JSONOptions` for JSON encoding/decoding.
-
-The same as :const:`RELAXED_JSON_OPTIONS`.
+"""JSON 编解码使用的默认 :class:`JSONOptions`，等同于 :const:`RELAXED_JSON_OPTIONS`。
 
 .. versionchanged:: 4.0
-   Changed from :const:`LEGACY_JSON_OPTIONS` to
-   :const:`RELAXED_JSON_OPTIONS`.
+   默认配置由 :const:`LEGACY_JSON_OPTIONS` 改为 :const:`RELAXED_JSON_OPTIONS`。
 
 .. versionadded:: 3.4
 """
 
 
 def dumps(obj: Any, *args: Any, **kwargs: Any) -> str:
-    """Helper function that wraps :func:`json.dumps`.
+    """辅助函数，封装 :func:`json.dumps`。
 
-    Recursive function that handles all BSON types including
-    :class:`~bson.binary.Binary` and :class:`~bson.code.Code`.
+    这是一个递归函数，可以处理所有类型的BSON，包括:class:`~bson.binary.Binary`和:class:`~bson.code.Code`。
 
     :Parameters:
-      - `json_options`: A :class:`JSONOptions` instance used to modify the
-        encoding of MongoDB Extended JSON types. Defaults to
-        :const:`DEFAULT_JSON_OPTIONS`.
+      - `json_options`: 用于修改的 :class:`JSONOptions` 实例。
+        对MongoDB类型进行扩展处理，即转换为JSON类型。默认值为:const:`DEFAULT_JSON_OPTIONS`。
 
     .. versionchanged:: 4.0
-       Now outputs MongoDB Relaxed Extended JSON by default (using
-       :const:`DEFAULT_JSON_OPTIONS`).
+       现在默认使用:const:`DEFAULT_JSON_OPTIONS`来输出MongoDB的放松版扩展格式JSON。
 
     .. versionchanged:: 3.4
-       Accepts optional parameter `json_options`. See :class:`JSONOptions`.
+       接受可选参数 `json_options`。见 :class:`JSONOptions`。
     """
     json_options = kwargs.pop("json_options", DEFAULT_JSON_OPTIONS)
     return json.dumps(_json_convert(obj, json_options), *args, **kwargs)
 
 
 def loads(s: str, *args: Any, **kwargs: Any) -> Any:
-    """Helper function that wraps :func:`json.loads`.
+    """辅助函数，封装 :func:`json.loads`。
 
-    Automatically passes the object_hook for BSON type conversion.
+    自动传递 object_hook 用于 BSON 类型转换。
 
-    Raises ``TypeError``, ``ValueError``, ``KeyError``, or
-    :exc:`~bson.errors.InvalidId` on invalid MongoDB Extended JSON.
+    在无效的 MongoDB 扩展 JSON 情况下，
+    会触发 ``TypeError``、``ValueError``、``KeyError`` 或 :exc:`~bson.errors.InvalidId` 的触发。
 
     :Parameters:
-      - `json_options`: A :class:`JSONOptions` instance used to modify the
-        decoding of MongoDB Extended JSON types. Defaults to
-        :const:`DEFAULT_JSON_OPTIONS`.
+      - `json_options`: 用于修改的 :class:`JSONOptions` 实例。
+        MongoDB扩展JSON类型的解码。默认值为:const:`DEFAULT_JSON_OPTIONS`。
 
     .. versionchanged:: 4.0
-       Now loads :class:`datetime.datetime` instances as naive by default. To
-       load timezone aware instances utilize the `json_options` parameter.
-       See :ref:`tz_aware_default_change` for an example.
+       现在默认将 :class:`datetime.datetime` 实例加载为 naive 类型。要加载带时区意识的实例，
+       请使用 `json_options` 参数。
+       见 :ref:`tz_aware_default_change` 以获取示例。
 
     .. versionchanged:: 3.5
-       Parses Relaxed and Canonical Extended JSON as well as PyMongo's legacy
-       format. Now raises ``TypeError`` or ``ValueError`` when parsing JSON
-       type wrappers with values of the wrong type or any extra keys.
+       解析松散和标准扩展JSON以及PyMongo的旧格式。现在在解析JSON类型包装器时，若值类型错误或包含额外键，
+       会引发``TypeError``或``ValueError``。
 
     .. versionchanged:: 3.4
-       Accepts optional parameter `json_options`. See :class:`JSONOptions`.
+       接受可选参数 `json_options`。见 :class:`JSONOptions`。
     """
     json_options = kwargs.pop("json_options", DEFAULT_JSON_OPTIONS)
     kwargs["object_pairs_hook"] = lambda pairs: object_pairs_hook(pairs, json_options)
@@ -470,9 +425,7 @@ def loads(s: str, *args: Any, **kwargs: Any) -> Any:
 
 
 def _json_convert(obj: Any, json_options: JSONOptions = DEFAULT_JSON_OPTIONS) -> Any:
-    """Recursive helper method that converts BSON types so they can be
-    converted into json.
-    """
+    """递归辅助方法，将 BSON 类型转换为 json 所需格式。"""
     if hasattr(obj, "items"):
         return SON(((k, _json_convert(v, json_options)) for k, v in obj.items()))
     elif hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes)):
@@ -539,18 +492,18 @@ def object_hook(dct: Mapping[str, Any], json_options: JSONOptions = DEFAULT_JSON
 
 def _parse_legacy_regex(doc: Any) -> Any:
     pattern = doc["$regex"]
-    # Check if this is the $regex query operator.
+    # 检查是否为 $regex 查询操作符。
     if not isinstance(pattern, (str, bytes)):
         return doc
     flags = 0
-    # PyMongo always adds $options but some other tools may not.
+    # PyMongo 始终添加 $options 但其他工具可能不添加。
     for opt in doc.get("$options", ""):
         flags |= _RE_OPT_TABLE.get(opt, 0)
     return Regex(pattern, flags)
 
 
 def _parse_legacy_uuid(doc: Any, json_options: JSONOptions) -> Union[Binary, uuid.UUID]:
-    """Decode a JSON legacy $uuid to Python UUID."""
+    """解码一个 JSON 旧版 $uuid 为 Python UUID。"""
     if len(doc) != 1:
         raise TypeError("Bad $uuid, extra field(s): %s" % (doc,))
     if not isinstance(doc["$uuid"], str):
@@ -562,18 +515,17 @@ def _parse_legacy_uuid(doc: Any, json_options: JSONOptions) -> Union[Binary, uui
 
 
 def _binary_or_uuid(data: Any, subtype: int, json_options: JSONOptions) -> Union[Binary, uuid.UUID]:
-    # special handling for UUID
+    # 对UUID有特殊的处理方式
     if subtype in ALL_UUID_SUBTYPES:
         uuid_representation = json_options.uuid_representation
         binary_value = Binary(data, subtype)
         if uuid_representation == UuidRepresentation.UNSPECIFIED:
             return binary_value
         if subtype == UUID_SUBTYPE:
-            # Legacy behavior: use STANDARD with binary subtype 4.
+            # Legacy behavior: 使用 STANDARD 与二进制子类型 4。
             uuid_representation = UuidRepresentation.STANDARD
         elif uuid_representation == UuidRepresentation.STANDARD:
-            # subtype == OLD_UUID_SUBTYPE
-            # Legacy behavior: STANDARD is the same as PYTHON_LEGACY.
+            # subtype == OLD_UUID_SUBTYPE 遗留行为：STANDARD 与 PYTHON_LEGACY 相同。
             uuid_representation = UuidRepresentation.PYTHON_LEGACY
         return binary_value.as_uuid(uuid_representation)
 
@@ -586,7 +538,7 @@ def _parse_legacy_binary(doc: Any, json_options: JSONOptions) -> Union[Binary, u
     if isinstance(doc["$type"], int):
         doc["$type"] = "%02x" % doc["$type"]
     subtype = int(doc["$type"], 16)
-    if subtype >= 0xFFFFFF80:  # Handle mongoexport values
+    if subtype >= 0xFFFFFF80:  # 处理 mongoexport 值
         subtype = int(doc["$type"][6:], 16)
     data = base64.b64decode(doc["$binary"].encode())
     return _binary_or_uuid(data, subtype, json_options)
@@ -610,33 +562,33 @@ def _parse_canonical_binary(doc: Any, json_options: JSONOptions) -> Union[Binary
 def _parse_canonical_datetime(
     doc: Any, json_options: JSONOptions
 ) -> Union[datetime.datetime, DatetimeMS]:
-    """Decode a JSON datetime to python datetime.datetime."""
+    """解码一个 JSON 日期时间到 Python 的 datetime.datetime。"""
     dtm = doc["$date"]
     if len(doc) != 1:
         raise TypeError("Bad $date, extra field(s): %s" % (doc,))
-    # mongoexport 2.6 and newer
+    # mongoexport 2.6及更高版本
     if isinstance(dtm, str):
-        # Parse offset
+        # 解析偏移量
         if dtm[-1] == "Z":
             dt = dtm[:-1]
             offset = "Z"
         elif dtm[-6] in ("+", "-") and dtm[-3] == ":":
-            # (+|-)HH:MM
+            # 带冒号的时区偏移，例如 +08:00。
             dt = dtm[:-6]
             offset = dtm[-6:]
         elif dtm[-5] in ("+", "-"):
-            # (+|-)HHMM
+            # 时分连续书写的时区偏移，例如 +0800。
             dt = dtm[:-5]
             offset = dtm[-5:]
         elif dtm[-3] in ("+", "-"):
-            # (+|-)HH
+            # 仅含小时的时区偏移，例如 +08。
             dt = dtm[:-3]
             offset = dtm[-3:]
         else:
             dt = dtm
             offset = ""
 
-        # Parse the optional factional seconds portion.
+        # 解析可选的分数秒部分。
         dot_index = dt.rfind(".")
         microsecond = 0
         if dot_index != -1:
@@ -674,14 +626,14 @@ def _parse_canonical_datetime(
 
 
 def _parse_canonical_oid(doc: Any) -> ObjectId:
-    """Decode a JSON ObjectId to bson.objectid.ObjectId."""
+    """解码一个 JSON ObjectId 为 bson.objectid.ObjectId。"""
     if len(doc) != 1:
         raise TypeError("Bad $oid, extra field(s): %s" % (doc,))
     return ObjectId(doc["$oid"])
 
 
 def _parse_canonical_symbol(doc: Any) -> str:
-    """Decode a JSON symbol to Python string."""
+    """解码一个 JSON 符号为 Python 字符串。"""
     symbol = doc["$symbol"]
     if len(doc) != 1:
         raise TypeError("Bad $symbol, extra field(s): %s" % (doc,))
@@ -689,7 +641,7 @@ def _parse_canonical_symbol(doc: Any) -> str:
 
 
 def _parse_canonical_code(doc: Any) -> Code:
-    """Decode a JSON code to bson.code.Code."""
+    """解码一个 JSON 代码为 bson.code.Code。"""
     for key in doc:
         if key not in ("$code", "$scope"):
             raise TypeError("Bad $code, extra field(s): %s" % (doc,))
@@ -697,7 +649,7 @@ def _parse_canonical_code(doc: Any) -> Code:
 
 
 def _parse_canonical_regex(doc: Any) -> Regex:
-    """Decode a JSON regex to bson.regex.Regex."""
+    """解码一个 JSON 正则表达式为 bson.regex.Regex。"""
     regex = doc["$regularExpression"]
     if len(doc) != 1:
         raise TypeError("Bad $regularExpression, extra field(s): %s" % (doc,))
@@ -715,18 +667,18 @@ def _parse_canonical_regex(doc: Any) -> Regex:
 
 
 def _parse_canonical_dbref(doc: Any) -> DBRef:
-    """Decode a JSON DBRef to bson.dbref.DBRef."""
+    """解码一个 JSON DBRef 为 bson.dbref.DBRef。"""
     return DBRef(doc.pop("$ref"), doc.pop("$id"), database=doc.pop("$db", None), **doc)
 
 
 def _parse_canonical_dbpointer(doc: Any) -> Any:
-    """Decode a JSON (deprecated) DBPointer to bson.dbref.DBRef."""
+    """解码一个 JSON（已停用）DBPointer 为 bson.dbref.DBRef。"""
     dbref = doc["$dbPointer"]
     if len(doc) != 1:
         raise TypeError("Bad $dbPointer, extra field(s): %s" % (doc,))
     if isinstance(dbref, DBRef):
         dbref_doc = dbref.as_doc()
-        # DBPointer must not contain $db in its value.
+        # DBPointer 不得包含 $db 在其值中。
         if dbref.database is not None:
             raise TypeError("Bad $dbPointer, extra field $db: %s" % (dbref_doc,))
         if not isinstance(dbref.id, ObjectId):
@@ -739,7 +691,7 @@ def _parse_canonical_dbpointer(doc: Any) -> Any:
 
 
 def _parse_canonical_int32(doc: Any) -> int:
-    """Decode a JSON int32 to python int."""
+    """解码一个 JSON int32 为 Python 整数。"""
     i_str = doc["$numberInt"]
     if len(doc) != 1:
         raise TypeError("Bad $numberInt, extra field(s): %s" % (doc,))
@@ -749,7 +701,7 @@ def _parse_canonical_int32(doc: Any) -> int:
 
 
 def _parse_canonical_int64(doc: Any) -> Int64:
-    """Decode a JSON int64 to bson.int64.Int64."""
+    """解码一个 JSON int64 为 bson.int64.Int64。"""
     l_str = doc["$numberLong"]
     if len(doc) != 1:
         raise TypeError("Bad $numberLong, extra field(s): %s" % (doc,))
@@ -757,7 +709,7 @@ def _parse_canonical_int64(doc: Any) -> Int64:
 
 
 def _parse_canonical_double(doc: Any) -> float:
-    """Decode a JSON double to python float."""
+    """解码 JSON 中的双精度浮点数为 Python 浮点数。"""
     d_str = doc["$numberDouble"]
     if len(doc) != 1:
         raise TypeError("Bad $numberDouble, extra field(s): %s" % (doc,))
@@ -767,7 +719,7 @@ def _parse_canonical_double(doc: Any) -> float:
 
 
 def _parse_canonical_decimal128(doc: Any) -> Decimal128:
-    """Decode a JSON decimal128 to bson.decimal128.Decimal128."""
+    """解码一个 JSON decimal128 为 bson.decimal128.Decimal128。"""
     d_str = doc["$numberDecimal"]
     if len(doc) != 1:
         raise TypeError("Bad $numberDecimal, extra field(s): %s" % (doc,))
@@ -777,7 +729,7 @@ def _parse_canonical_decimal128(doc: Any) -> Decimal128:
 
 
 def _parse_canonical_minkey(doc: Any) -> MinKey:
-    """Decode a JSON MinKey to bson.min_key.MinKey."""
+    """解码一个 JSON MinKey 为 bson.min_key.MinKey。"""
     if type(doc["$minKey"]) is not int or doc["$minKey"] != 1:
         raise TypeError("$minKey value must be 1: %s" % (doc,))
     if len(doc) != 1:
@@ -786,7 +738,7 @@ def _parse_canonical_minkey(doc: Any) -> MinKey:
 
 
 def _parse_canonical_maxkey(doc: Any) -> MaxKey:
-    """Decode a JSON MaxKey to bson.max_key.MaxKey."""
+    """解码一个 JSON MaxKey 为 bson.max_key.MaxKey。"""
     if type(doc["$maxKey"]) is not int or doc["$maxKey"] != 1:
         raise TypeError("$maxKey value must be 1: %s", (doc,))
     if len(doc) != 1:
@@ -803,8 +755,7 @@ def _encode_binary(data: bytes, subtype: int, json_options: JSONOptions) -> Any:
 
 
 def default(obj: Any, json_options: JSONOptions = DEFAULT_JSON_OPTIONS) -> Any:
-    # We preserve key order when rendering SON, DBRef, etc. as JSON by
-    # returning a SON for those types instead of a dict.
+    # 我们渲染 SON、DBRef 等时保留键顺序，将其转换为 JSON，为此返回 SON 而不是字典。
     if isinstance(obj, ObjectId):
         return {"$oid": str(obj)}
     if isinstance(obj, DBRef):
@@ -897,7 +848,6 @@ def default(obj: Any, json_options: JSONOptions = DEFAULT_JSON_OPTIONS) -> Any:
             representation = "Infinity" if obj > 0 else "-Infinity"
             return {"$numberDouble": representation}
         elif json_options.json_mode == JSONMode.CANONICAL:
-            # repr() will return the shortest string guaranteed to produce the
-            # original value, when float() is called on it.
+            # repr() 将返回一个最短的字符串，确保在调用 float() 时能还原原始值。
             return {"$numberDouble": str(repr(obj))}
     raise TypeError("%r is not JSON serializable" % obj)

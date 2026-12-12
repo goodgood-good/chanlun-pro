@@ -35,10 +35,10 @@ EQUITY_LOOKBACK_OVERRIDES: Mapping[str, int] = MappingProxyType({"1m": 60, "5m":
 def get_lookback_days(frequency: str, *, market: str | None = None) -> int:
     """返回 frequency 对应的默认回看天数。
 
-    Args:
+    参数
         frequency: 已知 key 见 ``DEFAULT_LOOKBACK_DAYS``。
 
-    Raises:
+    可能抛出的异常
         ValueError: frequency 未知 (避免静默返回 0 导致空数据)。
     """
     try:

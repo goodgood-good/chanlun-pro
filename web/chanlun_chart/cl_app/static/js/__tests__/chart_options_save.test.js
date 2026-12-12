@@ -62,7 +62,7 @@ test('unchecked fields, scope edits and programmatic form changes are preserved'
   ui.edit('config_use_type','common','select');ui.success();ui.toasts[0].done();
   assert.equal(ui.reloads.length,0);
   ui.click();ui.success(1);
-  ui.values.chart_show_bi='0'; // Equality guard also covers libraries that emit no native change event.
+  ui.values.chart_show_bi='0'; // 等值守卫也涵盖不触发原生变更事件的库。
   ui.toasts[1].done();assert.equal(ui.reloads.length,0);
 });
 

@@ -1,15 +1,7 @@
-# Byte-compiled / optimized / DLL files
+# Python 与打包产物
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Git worktrees (isolated workspaces for feature branches)
-.worktrees/
-
-# C extensions
-#*.so
-.DS_Store
-# Distribution / packaging
 .Python
 build/
 develop-eggs/
@@ -27,18 +19,20 @@ share/python-wheels/
 .installed.cfg
 *.egg
 MANIFEST
-
-# PyInstaller
-#  Usually these files are written by a python script from a template
-#  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
-
-# Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
+__pypackages__/
 
-# Unit test / coverage reports
+# 环境、测试、分析工具
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
 htmlcov/
 .tox/
 .nox/
@@ -55,122 +49,57 @@ coverage.xml
 .playwright-cli/
 *.dmp
 cover/
-
-# Translations
-*.mo
-*.pot
-
-# Django stuff:
-*.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
-
-# Flask stuff:
-instance/
-.webassets-cache
-
-# Scrapy stuff:
-.scrapy
-
-# Sphinx documentation
-docs/_build/
-
-# PyBuilder
-.pybuilder/
-target/
-
-# Jupyter Notebook
-.ipynb_checkpoints
-
-# IPython
-profile_default/
-ipython_config.py
-
-# pyenv
-#   For a library or package, you might want to ignore these files since the code is
-#   intended to run in multiple environments; otherwise, check them in:
-# .python-version
-
-# pipenv
-#   According to pypa/pipenv#598, it is recommended to include Pipfile.lock in version control.
-#   However, in case of collaboration, if having platform-specific dependencies or dependencies
-#   having no cross-platform support, pipenv may install dependencies that don't work, or not
-#   install all needed dependencies.
-#Pipfile.lock
-
-# PEP 582; used by e.g. github.com/David-OConnor/pyflow
-__pypackages__/
-
-# Celery stuff
-celerybeat-schedule
-celerybeat.pid
-
-# SageMath parsed files
-*.sage.py
-
-# Environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# Spyder project settings
-.spyderproject
-.spyproject
-
-# Rope project settings
-.ropeproject
-
-# mkdocs documentation
-/site
-
-# mypy
 .mypy_cache/
 .dmypy.json
 dmypy.json
-
-# Pyre type checker
 .pyre/
-
-# pytype static type analyzer
 .pytype/
-
-# Cython debug symbols
 cython_debug/
 
-
-web/chanlun_chart/cl_app/static/datafeeds/udf/node_modules
-
+# 开发机和生成的文档
+.DS_Store
 .idea
+.vscode
+.worktrees/
 .virtual_documents
-**/__pycache__
-**/.ipynb_checkpoints
+.ipynb_checkpoints
+.spyderproject
+.spyproject
+.ropeproject
+profile_default/
+ipython_config.py
+docs/_build/
+/site
+target/
+*.mo
+*.pot
+node_modules/
+
+# 运行数据和本机配置
+*.log
 **/logs
+local_settings.py
+db.sqlite3
+db.sqlite3-journal
+instance/
+.webassets-cache
+.scrapy
+celerybeat-schedule
+celerybeat.pid
+*.sage.py
 data
 !src/chanlun/exchange/data/
 !src/chanlun/exchange/data/a_share_trading_calendar_*.json
-**/.pytest_cache
-.vscode
-
-
-# 配置文件排除
 /src/chanlun/config.py
-# 本地私密凭据不入库。
 /config/runtime_credentials.local.json
-# 本机 QMT 路径；可从示例复制后配置。
 /ops/qmt_exe_path.txt
-# Locally built executables used by persistent scheduled tasks.
 /ops/.runtime/
-# 私有代码排除
+/src/.pyarmor.ikey
 **/my
 my_**.py
 my_**.ipynb
 
-# 本地开发工具临时产物
+# 本地工具、临时输出和电子书
 /.codex/
 .codex_debug_venv/
 .omc/state/
@@ -180,24 +109,21 @@ my_**.ipynb
 .omc/research/
 .omc/project-memory.json
 .omc/notepad.md
-
-# TradingView charting_library 预压缩产物（构建生成，无需入库）
-web/chanlun_chart/cl_app/static/charting_library/bundles/*.gz
-
-# 不应入库的电子书
-*.epub
-
-# 临时输出不入库。
+*/.omc/
 /output/
+/tmp/
+*.epub
+docs/*.docx
 
-# 真实标的 K 线 fixture 与本地 baseline（机器本地数据，包含隐私且体积较大）
+# 真实行情夹具和压缩产物。仅指定的回归样本可以入库。
 tests/fixtures/klines/
 tests/core/baselines.local.json
 *.gz
-# 原文资料保留在本地，当前应用不处理这些文件。
-/audit/chanlun_lesson_corpus/
-*/.omc/
-/tmp/
-
-# 本地原文文档不入库。
-docs/*.docx
+!tests/fixtures/confirmation_latency/*.json.gz
+!tests/fixtures/first_center_sequence/*.json.gz
+!tests/fixtures/signal_window/*.json.gz
+!tests/fixtures/source_signal_clocks/*.json.gz
+!tests/fixtures/source_trend_proof/*.json.gz
+!tests/fixtures/source_ownership/legacy_source_points.json.gz
+!tests/fixtures/walk_semantics/*.json.gz
+!tests/fixtures/weak_secondary/*.json.gz

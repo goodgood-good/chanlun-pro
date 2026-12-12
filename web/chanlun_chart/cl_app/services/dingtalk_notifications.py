@@ -1,7 +1,7 @@
-"""Durable, deduplicated DingTalk delivery for application events only.
+"""持久化投递应用事件的钉钉通知，并按事件身份去重。
 
-Credentials stay in private destination settings or environment variables.
-This sender is independent of development hooks and never logs a webhook URL.
+凭证存储于私有目的地设置或环境变量中。
+此发送器与开发钩子无关，且从不记录 webhook URL。
 """
 
 from __future__ import annotations
@@ -22,11 +22,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 
-from chanlun.screening.rules import CN
+from chanlun.screening.markets import CN
 from .notification_text import signal_content, signal_status_lines as formatted_status_lines, heading, illustrated_signal, event_priority, queued_priority
 from .notification_freshness import notification_deadline, notification_is_live
 from .notification_dedup import already_sent as semantic_already_sent, migrate_sent
 from .notification_channels import DingTalkChannels, event_channel
+from .notification_policy import is_point_notification
 
 
 POINTS = {"1buy": "一买", "2buy": "二买", "3buy": "三买", "1sell": "一卖", "2sell": "二卖", "3sell": "三卖"}
@@ -43,7 +44,7 @@ def _clean(value, limit=100):
 
 
 def signal_status_key(row):
-    """Track point confirmation independently from the strategy's extra gates."""
+    """跟踪点确认独立于策略的额外门。"""
     if row.get("signal_type") in {"consolidation_divergence", "native_point_preview"} and (
             "hypothesis_id" in row or "lifecycle_cycle" in row):
         return json.dumps([row.get("point_status", row["stage"]), row.get("lifecycle_cycle", 0)], separators=(",", ":"))
@@ -54,11 +55,15 @@ def signal_status_key(row):
 
 
 def signal_key(row):
+    from chanlun.screening.interval_evidence import NONHOLDING_BUY
+    if row.get('confirmation_mode') == NONHOLDING_BUY and row.get('stage') == 'confirmed':
+        # 在规则或会员身份发生变化的情况下，仍然可以重复使用那个已经得到完全确认的点位标记。evidence/status之间的比较保持完全一致。
+        return f"""signal:{row['id']}:["confirmed","confirmed","confirmed"]"""
     return f"signal:{row['id']}:{signal_status_key(row)}"
 
 
 def signal_reference(row):
-    """Match the occurrence as well as its lifecycle/confirmation identity."""
+    """匹配发生及其生命周期/确认身份。"""
     return [signal_key(row), row['recorded_at']]
 
 
@@ -72,12 +77,12 @@ def eligible_signal_events(events, *, since, stamp):
 
 
 def live_signal_events(events, stamp):
-    """Every signal keeps the deadline of its original market evidence."""
+    """每个信号保留其原始市场证据的截止时间。"""
     return [row for row in events if notification_is_live(row, stamp)]
 
 
 def _retain_recorded_times(updated, originals):
-    """A refreshed quote/structure must not extend the notification lifetime."""
+    """已更新的quote/structure不得延长通知的有效期。"""
     sources={row['id']:row for row in originals}
     result=[]
     for row in updated:
@@ -93,7 +98,7 @@ def signal_status_lines(row):
 
 
 class DeliveryError(Exception):
-    """A diagnostic that contains no credentials or raw provider response."""
+    """一个不包含任何凭据或原始提供者响应的诊断信息。"""
     def __init__(self, message='', *, request_attempted=True):
         self.request_attempted = request_attempted
         super().__init__(message)
@@ -233,9 +238,7 @@ class DingTalkOutbox:
             with db:
                 migrate_sent(db)
                 if db.execute("SELECT 1 FROM delivery_settings WHERE key='per_signal_deadlines'").fetchone() is None:
-                    # Upgrade active batches from the old earliest-member
-                    # deadline. Terminal records and switch cancellations stay
-                    # terminal; only each original event can supply its deadline.
+                    # 将处于活动状态的批次从旧的、最早的成员截止日期进行升级。终端记录和取消操作仍然保持原状；只有每个原始事件才能提供其截止日期。
                     rows=db.execute("SELECT o.id,p.events FROM outbox o JOIN signal_payloads p ON p.outbox_id=o.id "
                                     "WHERE o.kind='signals' AND o.status IN ('pending','retry','sending')").fetchall()
                     for identity,payload in rows:
@@ -281,8 +284,8 @@ class DingTalkOutbox:
             ready = ready and 'send_started' in {row[1] for row in db.execute('PRAGMA table_info(outbox)')}
             ready = ready and db.execute("SELECT 1 FROM delivery_settings WHERE key='per_signal_deadlines'").fetchone() is not None
             if not ready:
-                # Release the read transaction before the one-time upgrade.
-                # Routine status reads never request a write or a long wait.
+                # 释放读事务在单次升级前。
+                # 常规状态读取操作从不需要写入数据，也无需长时间的等待。
                 db.close()
                 db = None
                 with self._connect(timeout=0.1):
@@ -301,10 +304,9 @@ class DingTalkOutbox:
             return db.execute("SELECT 1 FROM markers WHERE id=?", (identity,)).fetchone() is not None
 
     def _holding_snapshot(self):
-        """A bounded state-only scheduling hint; call outside every queue lock.
+        """一个有上限的状态仅调度提示；在每个队列锁外调用。
 
-        None means unknown and preserves recorded hints. This never replaces
-        the fresh membership/evidence validator which authorizes delivery.
+        None 表示未知，保留记录的提示。这不会替换新鲜的成员/证据验证器，该验证器授权交付。
         """
         if self.holding_reader is None:
             return None
@@ -334,11 +336,10 @@ class DingTalkOutbox:
         return int(row[0]) if row else 0
 
     def invalidate_point_notification_policy(self):
-        """Fence old validation before the monitor commits a new point policy.
+        """在监控器提交新的政策之前，先对旧的验证结果进行确认。
 
-        Called with the monitor lock held. Dispatch reads that lock only outside
-        the queue lock, and rechecks this generation before committing a send.
-        Existing receipts keep their payloads/deadlines for the new validation.
+        调用时持有监控锁。在队列锁之外释放读锁，并在提交发送前重新检查此生成代。
+        现有回执保留其数据/截止时间以供新验证使用。
         """
         with self._lock, self._connect() as db:
             db.execute("INSERT INTO delivery_settings VALUES ('point_policy_generation',1) "
@@ -346,12 +347,12 @@ class DingTalkOutbox:
         self._wake.set()
 
     def _current_delivery(self, db, receipt):
-        """Check ownership inside the transaction which will change this work."""
+        """检查事务内对本工作的所有权。"""
         current = db.execute("SELECT status,expires FROM outbox WHERE id=?", (receipt['id'],)).fetchone()
         if current is None or current['status'] != 'sending':
             return None
         if receipt['created'] < self._window_start(db):
-            # Also retire a deferred batch left behind by an older dispatcher.
+            # 也停用一个由旧调度器遗留下来的待定批次。
             db.execute("UPDATE outbox SET status='expired',error='通知开关已更新，旧队列不再补发' "
                        "WHERE id=? AND status='sending'", (receipt['id'],))
             return None
@@ -364,7 +365,7 @@ class DingTalkOutbox:
         return current
 
     def begin_window(self, since):
-        """Retire old queued work on either edge of the notification switch."""
+        """请移除通知开关任一边缘上那些已排队的旧任务。"""
         with self._lock, self._connect() as db:
             db.execute("INSERT OR REPLACE INTO delivery_settings VALUES ('window_start',?)", (since,))
             db.execute("UPDATE outbox SET status='expired',error='通知开关已更新，旧队列不再补发' "
@@ -385,8 +386,8 @@ class DingTalkOutbox:
     def screening_completed(self, result, baseline):
         identity = "screening:" + result["run_id"]
         failures = {(e.get("market", "a"), e["code"]) for e in result.get("errors", [])}
-        # A task receipt is not a signal alert and has no fresh holding proof.
-        # Point details are delivered solely through the validated signal path.
+        # 任务确认单并非一种信号警报，也无法提供任何关于“持仓情况”的可靠证明。
+        # 点详情仅通过验证后的信号路径传递。
         lines = ["缠论 Pro · 选股完成", f"完成时间：{date(result.get('finished_at') or self.now())}",
                  f"检查标的：{result.get('completed_symbols',result.get('completed', 0))} / {result.get('total_symbols',result.get('total', 0))}",
                  f"数据异常：{len(failures)} 个标的", "详细结果请查看选股页面。"]
@@ -398,13 +399,32 @@ class DingTalkOutbox:
             if (result.get('finished_at') or stamp) < self._window_start(db):
                 return
             self._insert(db, identity, "screening", "\n".join(lines), stamp, 86400)
-            # Existing pool signals are a baseline, not new live discoveries.
-            db.executemany("INSERT OR IGNORE INTO markers VALUES (?,?)", [(signal_key(row), stamp) for row in baseline])
+            # A screening receipt 必须不得标记一个点为已送达。其实时监控检查仍拥有新鲜度、偏好和实际送达。
+            db.executemany("INSERT OR IGNORE INTO markers VALUES (?,?)",
+                           [(signal_key(row), stamp) for row in baseline if not is_point_notification(row)])
         self._wake.set()
 
     @staticmethod
+    def _release_pool_baseline(db, key, event):
+        """释放一个可证明的遗留摘要标记，绝非实际的信号回执。"""
+        if not is_point_notification(event):
+            return
+        marker = db.execute('SELECT created FROM markers WHERE id=?', (key,)).fetchone()
+        if marker is None or db.execute(
+                "SELECT 1 FROM outbox WHERE kind='screening' AND created=?", (marker[0],)).fetchone() is None:
+            return
+        # 旧版本使用摘要的精确创建时间对筛选基线进行标记。任何已排队/已发送/已停用的事件均优先级更高。
+        for row in db.execute("SELECT p.events FROM signal_payloads p JOIN outbox o ON o.id=p.outbox_id WHERE o.kind='signals'"):
+            try:
+                if any(signal_key(saved) == key for saved in json.loads(row[0])):
+                    return
+            except (ValueError, TypeError, KeyError):
+                return  # 不可读回执不表示可再次发送。
+        db.execute('DELETE FROM markers WHERE id=?', (key,))
+
+    @staticmethod
     def _screening_receipt_text(content):
-        """Also remove unvalidated point details queued by an older version."""
+        """也移除由旧版本排队的未经验证的点位细节。"""
         safe = re.compile(r'^(?:完成时间：[0-9 /:—-]+|检查标的：\d+ / \d+|数据异常：\d+ 个标的|任务：[a-zA-Z0-9_-]{1,12})$')
         lines = ['缠论 Pro · 选股完成']
         for line in content.splitlines():
@@ -421,12 +441,13 @@ class DingTalkOutbox:
             return
         inline_events = []
         with self._lock, self._connect() as db:
-            # Independent outbox instances must not both read a missing marker
-            # or overwrite the same pending packet before either commits.
+            # 独立的出箱实例不得同时读取一个缺失的标记或在任一提交前覆盖相同的待处理数据包。
             if not db.in_transaction:
                 db.execute('BEGIN IMMEDIATE')
             stamp = self.now()
             eligible = eligible_signal_events(eligible.values(), since=since, stamp=stamp)
+            for key, event in eligible.items():
+                self._release_pool_baseline(db, key, event)
             fresh = [(key, row) for key, row in eligible.items()
                      if row['recorded_at'] >= self._window_start(db)
                      and db.execute("SELECT 1 FROM markers WHERE id=?", (key,)).fetchone() is None]
@@ -445,8 +466,7 @@ class DingTalkOutbox:
             groups = []
             for pair in fresh:
                 event = pair[1]
-                # Preserve already queued legacy combined messages. New
-                # warnings send their text immediately and attach charts next.
+                # 请保留已经排队中的传统合并消息。新的警告信息会立即发送文本，并附带相关图表。
                 if (self.charts is not None and event.get('inline_chart')
                         and event.get('signal_type') == 'consolidation_divergence'
                         and event.get('stage') in {'warning','confirmed','invalidated'}):
@@ -469,8 +489,7 @@ class DingTalkOutbox:
                     for key, event in group:
                         merged = append_pending(db, event, stamp, self._signal_content)
                         if merged is None:
-                            # A separate namespace prevents a later pending
-                            # subset from colliding with this stable batch id.
+                            # 一个独立的命名空间可防止后续待定子集与这个稳定批次ID发生冲突。
                             identity = BATCH_PREFIX + hashlib.sha256(json.dumps([key]).encode()).hexdigest()
                             self._insert(db, identity, 'signals', self._signal_content([event], stamp),
                                          stamp, notification_deadline(event) - stamp)
@@ -480,8 +499,7 @@ class DingTalkOutbox:
                     continue
                 identity = "signals:" + hashlib.sha256(json.dumps(sorted(key for key, _ in group)).encode()).hexdigest()
                 payload = [row for _, row in group]
-                # Individual members are pruned on every dispatch/retry. A
-                # recent signal must not inherit an older member's deadline.
+                # 个体成员在每次分发/重试时都会被修剪。最近的信号不得继承更早成员的截止时间。
                 lifetime = max(notification_deadline(row) for _, row in group) - stamp
                 self._insert(db, identity, "signals", self._signal_content(payload, stamp), stamp, lifetime)
                 db.execute("INSERT OR IGNORE INTO signal_payloads VALUES (?,?)",
@@ -492,14 +510,14 @@ class DingTalkOutbox:
             try:
                 self.charts.enqueue(inline_events,stamp)
             except (OSError,ValueError,sqlite3.Error):
-                pass  # Recover pending illustrated events from the durable outbox.
+                pass  # 从持久化出箱中恢复待处理的示意图事件。
 
     @staticmethod
     def _signal_content(events, stamp):
         return signal_content(events, stamp)
 
     def initial_chart_hash(self, event):
-        """Recover the already committed first attachment after a worker crash."""
+        """工作进程崩溃后，恢复已经提交的第一份附件。"""
         if not self.path.is_file():
             return None
         key = signal_key(event)
@@ -512,15 +530,17 @@ class DingTalkOutbox:
         return matched.group(1) if matched else None
 
     def wake_validation(self, periods=None):
-        """Wake only validation waits; never bypass checks or send pacing."""
+        """唤醒仅验证等待；绝不绕过检查或发送节流。"""
         if periods and self.path.is_file():
             wanted=set(periods)
             with self._lock,self._connect() as db:
                 rows=db.execute("SELECT o.id,p.events FROM outbox o JOIN signal_payloads p ON p.outbox_id=o.id "
                     "WHERE o.status='retry' AND o.error='等待信号有效性复核'").fetchall()
                 for identity,raw in rows:
-                    try:events=json.loads(raw)
-                    except (ValueError,TypeError):continue
+                    try:
+                        events=json.loads(raw)
+                    except (ValueError,TypeError):
+                        continue
                     if any((f"{e.get('market','a')}:{e.get('code')}",e.get('frequency')) in wanted
                            for e in events if isinstance(e,dict)):
                         db.execute("UPDATE outbox SET next_try=? WHERE id=? AND status='retry'",(self.now(),identity))
@@ -572,7 +592,7 @@ class DingTalkOutbox:
         return {'image_hash':match.group(1), 'deadline':row[1]+NotificationEvidence.lifetime} if match else None
 
     def chart_completion_receipt(self, event):
-        """Only a committed first-image receipt authorizes later page updates."""
+        """仅经确认的第一笔回执授权后续页面更新。"""
         if not self.path.is_file():
             return None
         with self._read_connect() as db:
@@ -581,27 +601,33 @@ class DingTalkOutbox:
     def _retained_signal_receipt(self,db,event):
         from .notification_evidence import same_notification_event,NotificationEvidence
         stamp=event.get('recorded_at')
-        if type(stamp) not in (int,float) or not math.isfinite(stamp):return None
+        if type(stamp) not in (int,float) or not math.isfinite(stamp):
+            return None
         rows=db.execute("SELECT o.id,o.created,o.sent,p.events FROM outbox o "
             "JOIN signal_payloads p ON p.outbox_id=o.id WHERE o.kind='signals' AND o.status='sent' "
             "AND o.sent>=? AND o.sent<=? AND o.created>=?",(stamp,stamp+1800,stamp-1800))
         for row in rows:
-            if self.now()>=row['created']+NotificationEvidence.lifetime:continue
-            try:events=json.loads(row['events'])
-            except (ValueError,TypeError):continue
+            if self.now()>=row['created']+NotificationEvidence.lifetime:
+                continue
+            try:
+                events=json.loads(row['events'])
+            except (ValueError,TypeError):
+                continue
             if isinstance(events,list) and any(isinstance(e,dict) and same_notification_event(event,e) for e in events):
                 return {'deadline':row['created']+NotificationEvidence.lifetime,'sent_at':row['sent'],'receipt_id':row['id']}
         return None
 
     def retained_signal_receipt(self,event):
-        if not self.path.is_file():return None
-        with self._read_connect() as db:return self._retained_signal_receipt(db,event)
+        if not self.path.is_file():
+            return None
+        with self._read_connect() as db:
+            return self._retained_signal_receipt(db,event)
 
     def save_retained_chart_view(self,event,url):
         return self._save_chart_completion(event,url,allow_text_receipt=True)
 
     def _save_chart_completion(self, event, url, *, allow_text_receipt=False):
-        """A retained historical view is always silent, even after 30 minutes."""
+        """保留的历史视图在 30 分钟后仍保持静默。"""
         stamp = self.now()
         identity = 'chart-complete:' + signal_key(event)
         content = {'title':'原信号附图补全 · '+heading(event),
@@ -613,8 +639,7 @@ class DingTalkOutbox:
                        else self._completion_receipt(db, event))
             if receipt is None:
                 return False
-            # Insert in its terminal state in the same transaction. No live
-            # dispatcher or retry can observe this as an outbound message.
+            # 插入到其终端状态在同一事务中。没有活跃的分发器或重试可以将此视为外出消息。
             saved = db.execute("SELECT status FROM outbox WHERE id=?", (identity,)).fetchone()
             if saved is not None and saved[0] == 'sent':
                 return False
@@ -649,7 +674,7 @@ class DingTalkOutbox:
             db.execute("UPDATE outbox SET status=?,error=? WHERE id=? AND status IN ('pending','retry','sending')",(status,error,identity))
 
     def referenced_runs(self):
-        """Retain source evidence while a delivery/image can still need it."""
+        """保留交付/图像的源证据，直到其仍可能需要它。"""
         result=self.charts.archive_referenced_runs() if self.charts is not None else set()
         if not self.path.exists():
             return result
@@ -669,7 +694,7 @@ class DingTalkOutbox:
         return result
 
     def signal_receipts(self, references):
-        """Read exact committed receipts without joining the delivery writer lock."""
+        """读取精确提交的回执，无需加入交付写入锁。"""
         result = {'available': True, 'expected': len(references), 'sent': 0}
         if not references:
             return result
@@ -740,8 +765,7 @@ class DingTalkOutbox:
             result["history"] = [{**{key: row[key] for key in row.keys() if key != 'details'},
                                   'rejection_count': len(decode(row['details'])),
                                   'decision_message': REJECTION_LABELS.get(row['reason_code'], '')} for row in rows]
-            # Successful later delivery resolves an old failure banner. Keep
-            # historical failures in history/counts and show active retries.
+            # 成功后续送达解决旧的失败横幅。保留历史失败记录在history/counts中并显示主动重试。
             last_sent = result["last_sent_at"] or 0
             result["last_error"] = next((row["error"] for row in rows if row["kind"] != "chart"
                                          and (row["status"] == "retry" or (
@@ -750,10 +774,9 @@ class DingTalkOutbox:
         return result
 
     def deliver_one(self, *, recovery_only=False):
-        """Serialize one queue dispatch across processes sharing this outbox.
+        """序列化一个队列分发过程，用于多个进程共享此出箱。
 
-        Producers never take this lock. Keep it through the transport receipt
-        commit so an expired SQLite claim lease cannot overlap a live sender.
+        生产者从不获取此锁。保持该锁直到传输回执提交，以确保过期的SQLite声明租约不会与活跃的发送者重叠。
         """
         if not self.path.is_file():
             return
@@ -785,8 +808,7 @@ class DingTalkOutbox:
         receipt = journal.load(self.path)
         if receipt is None:
             return
-        # Once durable, read from disk instead of retaining a stale in-memory
-        # copy after a peer recovers this attempt and starts the next one.
+        # 一旦连接变得持久可靠，就直接从磁盘读取数据，而不是在节点恢复后保留一个过时的内存副本。这样，下一次连接时就可以直接使用新的内存副本了。
         self._receipt_pending = True
         with self._lock, self._connect() as db:
             if not journal.committed(db, receipt):
@@ -804,10 +826,10 @@ class DingTalkOutbox:
                 payload = db.execute('SELECT events FROM signal_payloads WHERE outbox_id=?', (identity,)).fetchone()
             self.charts.enqueue(json.loads(payload[0]) if payload else [], finished)
         except (OSError, ValueError, sqlite3.Error):
-            pass  # The chart worker also recovers committed text deliveries.
+            pass  # 图表工作者也恢复已提交的文本交付。
 
     def _deliver_one(self, *, skip_waiting=False):
-        """Process one receipt, or return the next attempt time when not yet due."""
+        """处理一个回执，或在未到时间时返回下次尝试时间。"""
         from .notification_decisions import clock_rejections, detail, record as record_decision
         from .notification_retention import maintain
         if not self.path.is_file():
@@ -827,9 +849,7 @@ class DingTalkOutbox:
                 record_decision(db, item['id'], stamp, 'MARKET_EVENT_EXPIRED', clock_rejections(events, stamp))
             db.execute("UPDATE outbox SET status='expired',error='通知已过期，未补发旧信号' WHERE status IN ('pending','retry','sending') AND expires<=?", (stamp,))
             maintain(db, stamp)
-            # The dispatch lock is now ours, so a remaining request marker is
-            # an interrupted transport/receipt commit. Its exact finish time
-            # is unknown: establish a fresh four-second recovery fence once.
+            # dispatch lock 是我们的，因此剩余的请求标记是一个被中断的传输/回执提交。其确切完成时间未知：一旦建立新的四秒恢复屏障。
             next_request = db.execute("SELECT value FROM delivery_settings WHERE key='next_request_at'").fetchone()
             next_request = next_request[0] if next_request else 0
             inflight = db.execute("SELECT value FROM delivery_settings WHERE key='request_inflight'").fetchone()
@@ -837,18 +857,14 @@ class DingTalkOutbox:
                 next_request = max(next_request, stamp + 4)
                 db.execute("INSERT OR REPLACE INTO delivery_settings VALUES ('next_request_at',?)", (next_request,))
                 db.execute("INSERT OR REPLACE INTO delivery_settings VALUES ('request_inflight',0)")
-            # Preserve conservative recovery for old leases which predate
-            # timing records. A known current validation-only lease is not an
-            # HTTP attempt and must not create a four-second send cooldown.
+            # 保留旧租约的保守恢复，这些租约早于时间记录。已知的当前仅验证租约不是HTTP尝试，不得创建四秒发送冷却时间。
             previous = db.execute("SELECT MAX(o.next_try-30) FROM outbox o LEFT JOIN delivery_timings t "
                                   "ON t.outbox_id=o.id WHERE o.status='sending' AND t.outbox_id IS NULL").fetchone()[0]
             last_sent = db.execute("SELECT MAX(sent) FROM outbox").fetchone()[0]
             allowed_at = max([stamp, next_request] + [value + 4 for value in (previous, last_sent) if value is not None])
             if allowed_at > stamp:
                 return allowed_at
-            # Retry deadlines let unknown work yield without losing its
-            # holding tier when due again. Within a tier next_try keeps old
-            # uncertain receipts from repeatedly overtaking ready siblings.
+            # 重试期限让未知工作在再次到期时能继续持有其层级而不丢失。在同一层级中 next_try 保留旧的不确定回执，以防止已准备好的兄弟节点被反复覆盖。
             row = db.execute("SELECT o.* FROM outbox o LEFT JOIN signal_payloads p ON p.outbox_id=o.id "
                              "WHERE o.status IN ('pending','retry','sending') AND o.next_try<=? " + ready_only +
                              "ORDER BY holding_priority(p.events) DESC, "
@@ -861,8 +877,7 @@ class DingTalkOutbox:
             row = dict(row)
             row['point_policy_generation'] = self._point_policy_generation(db)
             db.execute("UPDATE outbox SET status='sending',attempts=attempts+1,next_try=? WHERE id=?", (stamp+30, row["id"]))
-            # Bound diagnostics even when every queued event expires during
-            # validation and no transport call reaches normal receipt cleanup.
+            # 即使在所有排队的事件在验证过程中都失效了，且没有数据传输调用能够正常完成清理过程的情况下，仍然可以执行诊断操作。
             db.execute('DELETE FROM delivery_timings WHERE last_claimed<?', (stamp - 30 * 86400,))
             db.execute('''INSERT INTO delivery_timings(outbox_id,first_claimed,last_claimed) VALUES (?,?,?)
                 ON CONFLICT(outbox_id) DO UPDATE SET last_claimed=excluded.last_claimed,
@@ -887,8 +902,8 @@ class DingTalkOutbox:
         validation_started = validation_finished = None
         if row["kind"] in {"signals", "chart"}:
             self.progress.phase('signal_validation')
-            # Never acquire the monitor lock while holding the outbox lock:
-            # event ingestion takes those locks in the opposite order.
+            # 在持有出仓锁时，切勿尝试获取监控锁：
+            # 事件摄入时会以相反的顺序获取那些锁。
             queued_events=list(events)
             events = live_signal_events(events,stamp)
             validation_started = self.now()
@@ -932,17 +947,15 @@ class DingTalkOutbox:
                                    (max(notification_deadline(e) for e in pending),row['id']))
                     db.execute("UPDATE signal_payloads SET events=? WHERE outbox_id=?",
                                (json.dumps(pending if pending else queued_events, ensure_ascii=False, allow_nan=False), row["id"]))
-                    # No provider request consumed the shared send budget.
-                    # Continue ready work without adding an idle four seconds.
+                    # 没有提供商使用过共享的发送预算。
+                    # 继续准备工作，不增加四秒空闲时间。
                     next_due = db.execute("SELECT MIN(next_try) FROM outbox WHERE status IN ('pending','retry','sending')").fetchone()[0]
                 if priority_retry and pending and next_due is not None and next_due <= self.now():
-                    # A due holding retry gets the first fresh check. If it
-                    # still cannot send, allow one ready receipt to progress
-                    # in this call; never recursively drain unknown work.
+                    # 在第二次尝试中，持有“持仓”的实体获得了第一次新的检查机会。如果它仍然无法发送消息，那么允许有一个实体能够继续处理此任务；
+                    # 绝不要递归地消耗那些未知的工作资源。
                     return self._deliver_one(skip_waiting=True)
                 return next_due
-            # Fresh validation supplies membership, even for a legacy batch
-            # or a symbol added to/removed from holdings after it was queued.
+            # 新的验证过程会为会员提供资格确认，即使是对已排队等待的“遗留批次”数据，或者是从“持仓”中新增的to/removed数据也是如此。
             destination = event_channel(valid[0])
             routed_pending = []
             if row['kind'] == 'signals' and not inline:
@@ -951,30 +964,28 @@ class DingTalkOutbox:
                 if held:
                     valid, routed_pending, destination = held, ordinary, 'holdings'
             if inline:
-                # Validity uses current state, but text and image both describe
-                # the exact frozen event which initiated this notification.
+                # 有效性使用当前状态，但文本和图片均描述引发此通知的精确冻结事件。
                 valid=events
             dispatch_events=events if row['kind']=='chart' or inline else valid
             content = self._signal_content(valid, stamp) if row["kind"] == "signals" else content
             with self._lock, self._connect() as db:
                 self._record_validation(db, row['id'], validation_started, validation_finished)
-                # Validation/formatting can outlast a notification switch.
-                # Check before splitting or rewriting any canceled receipt.
+                # 验证/格式化可在通知切换后仍持续有效。
+                # 检查在拆分或重写任何已取消的回执前。
                 if self._current_delivery(db, row) is None:
                     return
                 if rejected:
                     record_decision(db, row['id'], stamp, 'PARTIAL_RECHECK_REJECTIONS', rejected)
                 if routed_pending:
-                    # Commit the other destination before sending this one.
-                    # A restart or partial failure cannot repeat sent members.
+                    # Commit 其他目的地之前发送此目的地。
+                    # 重启或部分故障可能会导致已发送的成员信息再次被重复发送。
                     routed_id = 'signals:route:' + hashlib.sha256(json.dumps(
                         [row['id'], sorted(signal_key(event) for event in routed_pending)]).encode()).hexdigest()
                     self._insert(db, routed_id, 'signals', self._signal_content(routed_pending, stamp),
                                  row['created'], max(notification_deadline(e) for e in routed_pending) - row['created'])
                     db.execute('INSERT OR IGNORE INTO signal_payloads VALUES (?,?)',
                                (routed_id, json.dumps(routed_pending, ensure_ascii=False, allow_nan=False)))
-                # Unknown members get their own durable batch. Ready signals
-                # need not wait, and a successful partial send is never repeated.
+                # 未知成员获得自己的持久化批次。就绪信号无需等待，成功部分发送 never 重复。
                 if pending:
                     pending_id = "signals:" + hashlib.sha256(json.dumps(sorted(signal_key(event) for event in pending)).encode()).hexdigest()
                     self._insert(db, pending_id, "signals", self._signal_content(pending, stamp),
@@ -1004,11 +1015,8 @@ class DingTalkOutbox:
                     return self._deliver_one(skip_waiting=True)
                 return next_due
         error = ""
-        # A switch change may have retired this lease while validity checking
-        # or image generation was running. Do not resurrect that delivery.
-        # Producers can publish a holding notice while ordinary validation is
-        # running. Re-read only the bounded membership hint, outside SQLite
-        # and the queue lock, then yield before reserving an HTTP attempt.
+        # 在进行有效性检查或图像生成时，切换开关可能导致该租约失效。请不要尝试恢复该交付任务。
+        # 生产者可以在普通验证运行时发布持有通知。仅重新读取有上限的成员提示，超出SQLite和队列锁范围后，再释放并尝试进行HTTP操作。
         holding_symbols = self._holding_snapshot()
         with self._lock, self._connect(holding_symbols=holding_symbols) as db:
             if not db.in_transaction:
@@ -1057,8 +1065,7 @@ class DingTalkOutbox:
             dispatch_identity = reserve_receipt(db)
             db.execute('UPDATE outbox SET send_started=? WHERE id=?',(dispatch_stamp,row['id']))
             db.execute("INSERT OR REPLACE INTO delivery_settings VALUES ('request_inflight',1)")
-        # A contended commit can itself cross a deadline. Recheck after all
-        # formatting/storage work, immediately before handing off to transport.
+        # A contended commit 可能跨越截止时间。在所有格式化/存储工作完成后，立即在传递前重新检查。
         dispatch_now=self.now()
         surviving=live_signal_events(final_events,dispatch_now)
         if (current['expires']<=dispatch_now
@@ -1081,8 +1088,7 @@ class DingTalkOutbox:
                          if isinstance(self.transport, DingTalkTransport) else self.transport)
             if row["kind"] == "chart" or inline:
                 markdown = json.loads(content)
-                # Retire navigation links in messages queued by an older version
-                # while preserving the inline PNG source needed by the client.
+                # 退役由旧版本排队的消息中的导航链接，同时保留所需的inline PNG源文件，以便客户端使用。
                 markdown['text'] = re.sub(r'\n*\[查看当前图表\]\([^\n]*\)', '', markdown['text'])
                 request_started = self.now()
                 transport.send_markdown(markdown["title"], markdown["text"])
@@ -1109,16 +1115,13 @@ class DingTalkOutbox:
                 'semantic_keys': list(dict.fromkeys(key for event in final_events
                     if row['kind'] == 'signals' and (key := semantic_key(event)))),
             }
-            # Do not depend on another database read after acceptance. Its
-            # writer may be precisely the unavailable part being recovered.
+            # 在确认数据已成功恢复后，不要再次依赖其他数据库中的读取操作。因为，负责恢复数据的数据库 writers，很可能就是那些无法被访问的部件本身。
             save_receipt(self.path, self._accepted_receipt)
             self._accepted_receipt = None
             self._recover_accepted_receipt()
             return
         with self._lock, self._connect() as db:
-            # Provider rejection and transport exceptions use the same pacing
-            # as accepted receipts. Commit before releasing the dispatch lock;
-            # preparation failures do not consume the HTTP interval.
+            # 提供商拒绝和传输异常使用与已接受回执相同的节奏。提交操作应在释放分发锁之前完成；准备失败不会消耗HTTP间隔。
             if request_started is not None:
                 db.execute("INSERT OR REPLACE INTO delivery_settings VALUES ('next_request_at',?)", (finished + 4,))
             db.execute("INSERT OR REPLACE INTO delivery_settings VALUES ('request_inflight',0)")

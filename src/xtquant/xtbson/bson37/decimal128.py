@@ -1,18 +1,9 @@
-# Copyright 2016-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2016 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for working with the BSON decimal128 type.
+"""用于处理 BSON decimal128 类型的工具。
 
 .. versionadded:: 3.4
 """
@@ -58,19 +49,17 @@ _VALUE_OPTIONS = Union[decimal.Decimal, float, str, Tuple[int, Sequence[int], in
 
 
 def create_decimal128_context() -> decimal.Context:
-    """Returns an instance of :class:`decimal.Context` appropriate
-    for working with IEEE-754 128-bit decimal floating point values.
-    """
+    """返回适用于处理 IEEE-754 128-bit 十进制浮点数值的 :class:`decimal.Context` 实例。"""
     opts = _CTX_OPTIONS.copy()
     opts["traps"] = []
     return decimal.Context(**opts)  # type: ignore
 
 
 def _decimal_to_128(value: _VALUE_OPTIONS) -> Tuple[int, int]:
-    """Converts a decimal.Decimal to BID (high bits, low bits).
+    """将 decimal.Decimal 转换为 BID（高位，低位）。
 
     :Parameters:
-      - `value`: An instance of decimal.Decimal
+      - `value`: 一个 decimal.Decimal 实例
     """
     with decimal.localcontext(_DEC128_CTX) as ctx:
         value = ctx.create_decimal(value)
@@ -116,7 +105,7 @@ def _decimal_to_128(value: _VALUE_OPTIONS) -> Tuple[int, int]:
 
 
 class Decimal128(object):
-    """BSON Decimal128 type::
+    """BSON Decimal128 类型::
 
       >>> Decimal128(Decimal("0.0005"))
       Decimal128('0.0005')
@@ -126,13 +115,13 @@ class Decimal128(object):
       Decimal128('0.0005')
 
     :Parameters:
-      - `value`: An instance of :class:`decimal.Decimal`, string, or tuple of
-        (high bits, low bits) from Binary Integer Decimal (BID) format.
+      - `value`: 一个 :class:`decimal.Decimal` 实例、字符串或元组。
+        (high bits, low bits) 从二进制整数十进制（BID）格式获取。
 
-    .. note:: :class:`~Decimal128` uses an instance of :class:`decimal.Context`
-      configured for IEEE-754 Decimal128 when validating parameters.
-      Signals like :class:`decimal.InvalidOperation`, :class:`decimal.Inexact`,
-      and :class:`decimal.Overflow` are trapped and raised as exceptions::
+    .. note:: :class:`~Decimal128` 使用一个 :class:`decimal.Context` 实例
+      配置为 IEEE-754 Decimal128 在验证参数时使用。
+      触发 :class:`decimal.InvalidOperation`、:class:`decimal.Inexact` 时，表示发生异常。
+      而:class:`decimal.Overflow`则被捕获并作为异常被处理。::
 
         >>> Decimal128(".13.1")
         Traceback (most recent call last):
@@ -152,9 +141,7 @@ class Decimal128(object):
           ...
         decimal.Overflow: [<class 'decimal.Overflow'>, <class 'decimal.Rounded'>]
 
-      To ensure the result of a calculation can always be stored as BSON
-      Decimal128 use the context returned by
-      :func:`create_decimal128_context`::
+      为了确保计算结果始终可以存储为BSON十进制128位数，请使用:func:`create_decimal128_context`返回的上下文。
 
         >>> import decimal
         >>> decimal128_ctx = create_decimal128_context()
@@ -173,8 +160,8 @@ class Decimal128(object):
         ...
         Decimal128('Infinity')
 
-      To match the behavior of MongoDB's Decimal128 implementation
-      str(Decimal(value)) may not match str(Decimal128(value)) for NaN values::
+      为匹配 MongoDB 的 Decimal128 实现行为
+    对 NaN 值，str(Decimal(value)) 与 str(Decimal128(value)) 的结果可能不同::
 
         >>> Decimal128(Decimal('NaN'))
         Decimal128('NaN')
@@ -185,7 +172,7 @@ class Decimal128(object):
         >>> Decimal128(Decimal('-sNaN'))
         Decimal128('NaN')
 
-      However, :meth:`~Decimal128.to_decimal` will return the exact value::
+      然而，:meth:`~Decimal128.to_decimal` 将返回精确值::
 
         >>> Decimal128(Decimal('NaN')).to_decimal()
         Decimal('NaN')
@@ -196,15 +183,14 @@ class Decimal128(object):
         >>> Decimal128(Decimal('-sNaN')).to_decimal()
         Decimal('-sNaN')
 
-      Two instances of :class:`Decimal128` compare equal if their Binary
-      Integer Decimal encodings are equal::
+      两个 :class:`Decimal128` 实例如果其二进制十进制编码相等，则它们相等::
 
         >>> Decimal128('NaN') == Decimal128('NaN')
         True
         >>> Decimal128('NaN').bid == Decimal128('NaN').bid
         True
 
-      This differs from :class:`decimal.Decimal` comparisons for NaN::
+      此比较与 :class:`decimal.Decimal` 比较不同 for NaN::
 
         >>> Decimal('NaN') == Decimal('NaN')
         False
@@ -229,7 +215,7 @@ class Decimal128(object):
             raise TypeError("Cannot convert %r to Decimal128" % (value,))
 
     def to_decimal(self) -> decimal.Decimal:
-        """Returns an instance of :class:`decimal.Decimal` for this
+        """返回此的 :class:`decimal.Decimal` 实例。
         :class:`Decimal128`.
         """
         high = self.__high
@@ -263,7 +249,7 @@ class Decimal128(object):
         mask = 0x0001000000000000
         arr[0] = (high & mask) >> 48
 
-        # cdecimal only accepts a tuple for digits.
+        # cdecimal 只接受元组形式的 digits。
         digits = tuple(int(digit) for digit in str(int.from_bytes(arr, "big")))
 
         with decimal.localcontext(_DEC128_CTX) as ctx:
@@ -271,12 +257,11 @@ class Decimal128(object):
 
     @classmethod
     def from_bid(cls: Type["Decimal128"], value: bytes) -> "Decimal128":
-        """Create an instance of :class:`Decimal128` from Binary Integer
-        Decimal string.
+        """创建一个 :class:`Decimal128` 实例，从二进制整数十进制字符串生成。
 
         :Parameters:
-          - `value`: 16 byte string (128-bit IEEE 754-2008 decimal floating
-            point in Binary Integer Decimal (BID) format).
+          - `value`: 16 字节字符串 (128 位 IEEE 754-2008 十进制浮点数)
+            点在二进制整数十进制（BID）格式中。
         """
         if not isinstance(value, bytes):
             raise TypeError("value must be an instance of bytes")
@@ -286,13 +271,13 @@ class Decimal128(object):
 
     @property
     def bid(self) -> bytes:
-        """The Binary Integer Decimal (BID) encoding of this instance."""
+        """这个实例的二进制十进制（BID）编码。"""
         return _PACK_64(self.__low) + _PACK_64(self.__high)
 
     def __str__(self) -> str:
         dec = self.to_decimal()
         if dec.is_nan():
-            # Required by the drivers spec to match MongoDB behavior.
+            # 根据驱动规范要求，需与 MongoDB 行为一致。
             return "NaN"
         return str(dec)
 

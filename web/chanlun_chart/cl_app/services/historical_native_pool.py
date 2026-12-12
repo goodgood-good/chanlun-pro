@@ -1,38 +1,21 @@
-"""Recover historical symbol membership without publishing old-rule signals."""
-
-import re
+"""恢复历史标的成员关系，正式发布信号时仍须按现行规则核验。"""
 
 from chanlun.screening.confirmation import (
     confirmation_catalog,
     native_selection_lifetime_reasons,
 )
 from chanlun.screening.evidence import load_evidence
-from chanlun.core.strict_structure.native_center_signals import NATIVE_SIGNAL_RULE_BASIS
-
-
-def _historical_rule_versions():
-    """Only audited envelopes from the same version family can seed a recheck.
-
-    The returned membership has no trading point or current-proof assertion.
-    Saved-file hashes, point/center equality, and the historical selection
-    window are still verified below before any symbol can be recovered.
-    """
-    current = re.fullmatch(r"user_declared_native_center_macd_v([1-9][0-9]*)", NATIVE_SIGNAL_RULE_BASIS)
-    if current is None:
-        return frozenset()
-    return frozenset(f"user_declared_native_center_macd_v{n}"
-                     for n in range(1, int(current.group(1)) + 1))
+from chanlun.core.point_evidence import point_evidence_supported
 
 
 def historical_native_period(directory, row, revision):
     candidates = row.get("selected") or []
-    versions = _historical_rule_versions()
     if (
         not revision
         or not candidates
         or any(
             c.get("point", {}).get("evidence_scope") != "native_center_signal"
-            or c.get("point", {}).get("rule_basis") not in versions
+            or not point_evidence_supported(c.get("point"), allow_older=True)
             for c in candidates
         )
     ):
@@ -78,20 +61,18 @@ def historical_native_period(directory, row, revision):
         ):
             raise ValueError("historical candidate disagrees with its saved proof")
     following = confirmation_catalog(snapshot)
-    # This tests the historical selection window only. It does not certify
-    # those points under today's geometry; the live worker must recalculate.
+    # 这只是对历史选择窗口的测试而已。它并不能保证这些点在当前几何结构下的准确性；需要由实时处理程序重新计算这些点。
     historical_points = {
         identity: p.get("evidence_scope") == "native_center_signal"
-        and p.get("rule_basis") in versions
+        and point_evidence_supported(p, allow_older=True)
         and p.get("status") == "confirmed"
         for identity, p in points.items()
     }
-    if not any(
-        not native_selection_lifetime_reasons(
+    usable = [c['point']['point_type'] for c in candidates
+              if not native_selection_lifetime_reasons(
             c["point"], points.values(), following, historical_points
-        )
-        for c in candidates
-    ):
+        )]
+    if not usable:
         return None
     return {
         "market": row.get("market", "a"),
@@ -100,4 +81,5 @@ def historical_native_period(directory, row, revision):
         "frequency": row["frequency"],
         "cutoff": row["source_closed_at"],
         "revision": revision,
+        'has_confirmed_buy': any(kind in ('1buy', '2buy', '3buy') for kind in usable),
     }

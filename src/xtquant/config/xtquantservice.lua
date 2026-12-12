@@ -15,21 +15,21 @@ function()
             requestTimeoutSec = 150,
         },
         threadPools = {
-            --datasource
+            -- 数据源
             datasource_callback = 10,
             datasource_process = 3,
             datasource_req = 10,
             datasource_other = 5,
             datasource_tradedate_change = 1,
             whole_quote = 2,
-            -- trade linkage
+            -- 交易关联
             linkage = 1,
             accounts = 5,
             persistmini = 1,
             subquote = 3,
             --python策略运行
             pystrategy_run = 3,
-            --msgservice
+            -- 消息服务
             msg_service = 1,
             uicontrol_hpf_data_model = 1,
             server_miniquote = 1,

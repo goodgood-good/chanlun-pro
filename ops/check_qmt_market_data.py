@@ -1,4 +1,4 @@
-"""Bounded by the runtime supervisor; only inspect the configured quote service."""
+"""仅检查已配置的行情服务，检查时限由运行管理器控制。"""
 import argparse
 from collections import Counter
 import contextlib
@@ -33,7 +33,7 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
     try:
-        # Native connection banners must not corrupt the supervisor JSON.
+        # 将原生客户端的连接提示与管理器读取的 JSON 输出隔离。
         with contextlib.redirect_stdout(io.StringIO()):
             from xtquant import xtdata
             result = inspect(xtdata, args.data_dir, args.port)
@@ -45,4 +45,6 @@ def main():
 
 
 if __name__ == '__main__':
+    # 短时行情探测无需在 SDK 源码目录写入字节码。
+    sys.dont_write_bytecode = True
     raise SystemExit(main())

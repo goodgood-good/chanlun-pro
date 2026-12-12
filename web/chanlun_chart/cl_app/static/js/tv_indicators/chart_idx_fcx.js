@@ -63,21 +63,21 @@ var TvIdxFCX = (function () {
             var N = this._input(0);
             const c = this._context.new_var(PineJS.Std.close(this._context));
 
-            // N:=88;
-            // WMA1:=WMA(C,N/2);
+            // 原公式 N:=88;
+            // 原公式 WMA1:=WMA(C,N/2);
             const wma1 = this._context.new_var(
               PineJS.Std.wma(c, Math.floor(N / 2), this._context)
             );
 
-            // WMA2:= WMA(C,N);
+            // 原公式 WMA2:= WMA(C,N);
             const wma2 = this._context.new_var(
               PineJS.Std.wma(c, N, this._context)
             );
 
-            // TEMP:= 2*WMA1-WMA2;
+            // 原公式 TEMP:= 2*WMA1-WMA2;
             const temp = this._context.new_var(2 * wma1.get(0) - wma2.get(0));
 
-            // HMA:WMA(TEMP, SQRT(N))
+            // 原公式 HMA:WMA(TEMP, SQRT(N))
             const hma = PineJS.Std.wma(
               temp,
               Math.floor(Math.sqrt(N)),

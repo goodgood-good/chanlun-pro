@@ -1,7 +1,6 @@
-"""After-close screening and monitoring of candidates plus the live watchlist.
+"""盘后筛选标的，并持续监听候选及实时关注名单。
 
-The scheduler only coordinates the existing screening engine. Calculations run
-in its detached, bounded worker processes, with a separate results directory.
+调度器仅协调现有的筛选引擎。计算在独立、有上限的工作者进程中运行，配有单独的结果目录。
 """
 
 from __future__ import annotations
@@ -23,28 +22,33 @@ import time
 from uuid import uuid4
 
 from chanlun import config
-from chanlun.screening.rules import CN, POINT_TYPES
+from chanlun.screening.markets import CN
+from chanlun.screening.rules import POINT_TYPES
 from chanlun.screening.compute_capacity import (cpu_capacity, MAX_WORKERS,
                                                budget_request, publish_monitor_demand, role_limits)
-from chanlun.screening.runner import write_json
+from chanlun.persistence.state_snapshot import write_json
 from chanlun.screening.markets import closed_bar_cutoff, holding_symbols, watchlist_symbols
 from .screening import ScreeningManager, MonitorResultsReadError, manager as screening_manager, read_state_json, validate_settings, all_periods_failed
 from .dingtalk_notifications import signal_status_key, signal_reference
 from .notification_handoff import retain as retain_notifications, pending_events, evidence_references
-from .notification_freshness import notification_deadline, notification_is_live, stamp_notification, NOTIFICATION_LIFETIME
+from .notification_freshness import notification_deadline, notification_is_live, point_clocks, stamp_notification, NOTIFICATION_LIFETIME
 from .notification_text import REASONS, price as notification_price
 from .monitor_view import validate_page_options
 from .notification_policy import (
     default_point_notifications, normalize_point_notifications,
     next_point_notification_since, point_notification_decision,
-    trade_notification_rejection,
+    trade_notification_rejection, is_point_notification,
 )
-from .screening_pool_recovery import independent_members, pending_members, suspend_pending, resolve_pending
-from .monitor_scope import build_minute_scope_index, minute_cadence, record_minute_checkpoint, independent_monitor_periods
-from . import monitor_requests
+from .screening_pool_recovery import (
+    BUY_POOL_POLICY, buy_exits, buy_handoff, confirmed_pool_buy, covers_buy_proof, independent_members,
+    live_buy_verdict, merge_buy_proofs, pending_members, reconcile_buy_pool, resolve_pending, screens_pool_period, suspend_pending,
+)
+from .monitor_scope import monitor_scope_index, independent_monitor_periods
+from chanlun.screening import SCREENING_PERIODS
 from .monitor_exclusions import quote_only_symbols
-from .monitor_fairness import plan_batch, task_lane, SERVICE_PATTERN, remember_pending, record_costs, service_pressure, live_batch_waves
+from .monitor_fairness import SERVICE_SECONDS, plan_batch, remember_pending, record_costs, service_pressure, live_batch_waves
 from .monitor_maintenance import prune_diagnostics, recover_warning_rechecks, basis_change_exit, notification_priority_periods, warning_recheck_symbols
+from .monitor_incremental import due_point_checks, remember_point_checks
 
 
 ACTIVE = {"starting", "running"}
@@ -68,7 +72,7 @@ _PRIVATE_SNAPSHOT_FIELDS = frozenset({
 
 
 class TaskStartError(RuntimeError):
-    """A recorded startup failure which must not stop independent scheduling."""
+    """A 记录的启动失败情况，不得阻止独立调度。"""
 
     def __init__(self, kind, cause):
         self.kind = kind
@@ -76,12 +80,12 @@ class TaskStartError(RuntimeError):
 
 
 def _tick_inputs(raw):
-    """Freeze only the seed fields the initial scheduling decision consumes."""
+    """冻结仅初始调度决策所消耗的种子字段。"""
     enabled = raw['enabled']
     seed = raw.get('seed') or {}
     return {'enabled': enabled, 'seed': deepcopy({
         key: seed[key] for key in ('run_id', 'selection_policy_version',
-                                  'result_reader_revision', 'screening_symbols') if key in seed
+                                  'result_reader_revision', 'screening_symbols', 'buy_pool_policy') if key in seed
     }) if enabled else None}
 
 
@@ -90,7 +94,7 @@ def _symbol_key(symbol):
 
 
 def _holding_risk_view_inputs(raw):
-    """Copy the dependencies of the holding view while the state lock is held."""
+    """复制持有视图的依赖项，而在状态锁保持期间。"""
     records = raw.get('holding_evidence', {})
     plans = raw.get('holding_risk_plans', {})
     held = sorted(set(raw.get('holding_symbols', [])))
@@ -122,50 +126,36 @@ def _holding_risk_view_key(inputs, revision, expected):
 
 def _bound_risk_periods(state, key):
     return {plan['frequency'] for plan in state.get('holding_risk_plans',{}).values()
-            if plan.get('active') and _symbol_key(plan)==key}
+            if plan.get('active') and plan.get('frequency') in SCREENING_PERIODS and _symbol_key(plan)==key}
 
 
 def _monitor_periods(state, key):
     return independent_monitor_periods(state, key)-set(state.get('suspended_periods',{}).get(key,{}))
 
 
-def _monitor_frequency(state, symbol, default='5m'):
-    frequencies = _monitor_periods(state, _symbol_key(symbol))
-    return next((f for f in ('1m','5m','30m') if f in frequencies),default)
-
-
 def _available_monitor_periods(state, key, revision):
-    """Only a known, unchanged source contract can suspend an automatic retry."""
+    """只有已知且未更改的源合同才能暂停自动重试。"""
     blocked = state.get('contract_blocks', {})
     return {frequency for frequency in _monitor_periods(state, key)
             if not revision or blocked.get(f'{key}:{frequency}', {}).get('revision') != revision}
 
 
 def monitor_settings(state, source_settings):
-    """Apply explicit monitoring periods without rewriting saved scan results."""
+    """应用明确的监控时段，无需重写已保存的扫描结果。"""
     settings = deepcopy(source_settings)
-    from chanlun.screening.timeframe_policy import enabled, LIVE_PERIODS, POLICY
+    from chanlun.screening import enabled, POLICY
     if enabled(settings) or enabled(state.get('settings', {}).get('screening', {})):
         settings['timeframe_policy'] = POLICY
-        settings['frequencies'] = list(LIVE_PERIODS)
+    chosen = state.get('monitor_frequencies') or settings.get('frequencies') or SCREENING_PERIODS
+    settings['frequencies'] = [p for p in SCREENING_PERIODS if p in chosen] or list(SCREENING_PERIODS)
+    if settings.get('minimum_operating_frequency') and settings['frequencies'] != [settings['minimum_operating_frequency']]:
         settings.pop('minimum_operating_frequency', None)
-        return settings
-    if state.get('monitor_frequencies'):
-        settings['frequencies'] = list(state['monitor_frequencies'])
-        if settings.get('minimum_operating_frequency') and settings['frequencies'] != [settings['minimum_operating_frequency']]:
-            settings.pop('minimum_operating_frequency')
     return settings
 
 
 def configure_periods(state, frequencies, stamp):
-    """Persist a period change and establish notification cutoffs for additions."""
+    """Persist 一个周期变化并建立通知截止时刻以处理新增情况。"""
     base = deepcopy(state['settings']['screening'])
-    from chanlun.screening.timeframe_policy import enabled, LIVE_PERIODS
-    if enabled(base):
-        requested = {**base, 'frequencies': frequencies}
-        requested.pop('minimum_operating_frequency', None)
-        validate_settings(requested)
-        frequencies = list(LIVE_PERIODS)
     base['frequencies'] = frequencies
     if base.get('minimum_operating_frequency') and frequencies != [base['minimum_operating_frequency']]:
         base.pop('minimum_operating_frequency')
@@ -182,8 +172,7 @@ def configure_periods(state, frequencies, stamp):
     for frequency in added:
         state.setdefault('notification_frequency_since', {})[frequency] = stamp
     if removed:
-        # Controls are authoritative immediately, including while an old worker
-        # is still returning. A separately bound holding risk period stays live.
+        # 控制项修改后立即生效，包括旧工作进程尚在返回结果的情形。独立绑定的持仓风控周期继续有效。
         for name in ('signals', 'unverified_signals', 'pending_notifications'):
             state[name] = {key: item for key, item in state.get(name, {}).items()
                            if item.get('frequency') not in removed
@@ -200,8 +189,7 @@ def configure_periods(state, frequencies, stamp):
                            or state.get('holding_risk_plans', {}).get(
                                f"{_symbol_key(item)}:{item.get('frequency')}", {}).get('active')]
     if added or removed:
-        # Existing successful checks and notification identities stay intact;
-        # only scheduling clocks are cleared so the new periods get a first pass.
+        # 现有成功的检查和通知身份保持不变；仅清除调度时钟，以便新的周期首次进行检查。
         for symbol in seed.get('codes', []):
             state.setdefault('attempted_cutoffs', {}).pop(symbol, None)
         state['last_attempt_key'] = None
@@ -224,7 +212,7 @@ def _brief(status):
 
 
 def _period_retries(retry):
-    """Keep legacy symbol retries readable; new failures own a period clock."""
+    """保持旧的符号重试可读；新失败拥有一个周期时钟。"""
     if not retry:
         return {}
     if retry.get('by_period'):
@@ -239,8 +227,7 @@ def _store_period_retries(state, key, records):
     elif len(records) == 1:
         state['retry_symbols'][key] = next(iter(records.values()))
     else:
-        # Retain the public symbol summary while each failed period owns its
-        # deadline and attempt budget. Only enabled physical periods enter here.
+        # 保留公共符号摘要，而每个失败的周期拥有自己的截止时间和尝试预算。仅启用的物理周期进入此处。
         representative = min(records.values(), key=lambda item: item.get('retry_at') or float('inf'))
         state['retry_symbols'][key] = {**representative, 'periods': sorted(records), 'by_period': records}
 
@@ -256,18 +243,30 @@ def _signal_identity(row):
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
+def _pool_admission_recovery(events, item, stamp):
+    """仅恢复最近一次被旧池门拒绝的、仍然处于活动状态的事件。"""
+    if not is_point_notification(item):
+        return None
+    for event in events:
+        if event.get('id') == item['id']:
+            if (event.get('notification_suppressed_reason') == 'CONFIRMED_BEFORE_POOL_ADMISSION'
+                    and signal_status_key(event) == signal_status_key(item)
+                    and notification_is_live(event, stamp)):
+                return event
+            return None
+    return None
+
+
 def _signal(row):
     point = row["point"]
-    from chanlun.core.strict_structure.native_point_preview import is_point_preview
+    from chanlun.screening.center_evidence import is_point_preview
     nested = row.get("nested_confirmation") or {}
     following = row.get("confirmation_segment") or {}
     witness = point.get('preview_witness') or {}
     return {
         "id": _signal_identity(row),
         "code": row["code"], "market": row.get("market", "a"), "name": row.get("name", row["code"]),
-        "frequency": row["frequency"], "point_type": point["point_type"],
-        "timeframe_policy": row.get('timeframe_policy'),
-        "operating_role": row.get('operating_role'),
+        **point_clocks(row), "point_type": point["point_type"],
         "background_30m": deepcopy(row.get('background_30m')),
         "nested_confirmation": deepcopy(row.get('nested_confirmation')),
         "confirmation_evidence": deepcopy(row.get('confirmation_evidence')),
@@ -284,12 +283,6 @@ def _signal(row):
         "center_ordinal": ((row.get('center_sequence') or {}).get('ordinal')
                            if point.get('evidence_scope') == 'native_center_signal' else point.get('center_ordinal')),
         'center_sequence': deepcopy(row.get('center_sequence')),
-        "stage": row.get("selection_status", point["status"]),
-        "point_status": point["status"],
-        "point_available_at": point.get("available_at"),
-        "point_confirmed_at": point.get("confirmed_at"),
-        "selection_status": row.get("selection_status", point["status"]),
-        "lower_confirmation_state": nested.get("state"),
         'lower_check_state': nested.get('check_state'),
         'lower_assessment': deepcopy(nested.get('assessment')),
         'lower_evidence_type': nested.get('evidence_type'),
@@ -300,10 +293,6 @@ def _signal(row):
         "anchor_at": point.get("anchor_at"), "center_id": point.get("center_id"),
         "latest_close": row.get("latest_close"), "structure_price_quantum": row.get("structure_price_quantum"),
         "exit_plan": deepcopy(row.get("exit_plan")), "evidence": deepcopy(row.get("evidence")),
-        "available_at": (row.get('selection_available_at', point.get("available_at"))
-                         if row.get('timeframe_policy') else point.get('available_at')),
-        "selection_available_at": row.get("selection_available_at", point.get("available_at")),
-        "source_closed_at": row.get("source_closed_at"),
         "missing_conditions": point.get("missing_conditions", []),
         "selection_missing_conditions": row.get("selection_missing_conditions", point.get("missing_conditions", [])),
     }
@@ -345,7 +334,7 @@ def _consolidation_signal(row):
 
 
 def _invalidation_evidence(previous, period):
-    """Explain a successful negative check without relabeling old numbers as new."""
+    """解释一次成功的负检查，不将旧编号重新标记为新编号。"""
     checks = period.get("consolidation_checks") or {}
     cutoff = period["source_closed_at"]
     code, measured = "DIAGNOSTIC_UNAVAILABLE", {}
@@ -379,18 +368,18 @@ def _invalidation_evidence(previous, period):
 
 
 class SignalMonitor:
-    def __init__(self, root=None, *, screening=None, monitor=None, now=None, notifications=None, compute_budget=None):
+    def __init__(self, root=None, *, screening=None, monitor=None, now=None, notifications=None, compute_budget=None,
+                 intraday_discovery=False):
         self._root = root
         self.screening = screening if screening is not None else screening_manager
         self._monitor = monitor
         self.now = now or (lambda: datetime.now(CN))
         self._lock = threading.RLock()
-        # Serialize enable/pause effects without holding the shared state lock
-        # through worker cancellation and dispatch-lock I/O.
+        # 通过工作线程的取消操作以及分布式锁机制，对enable/pause效果进行序列化处理，同时避免需要持有共享状态锁的情况发生。
+        # 实现方式包括使用I/O.分布式锁。
         self._control_lock = threading.RLock()
         self._tick_lock = threading.Lock()
-        # Each lazy service owns its initialization lock so unrelated first
-        # accesses do not wait on one another or acquire the state lock.
+        # 每个懒加载服务都拥有自己的初始化锁，因此无关的首次访问不会相互等待或获取状态锁。
         self._analytics_init_lock = threading.Lock()
         self._monitor_init_lock = threading.Lock()
         self._notifications_init_lock = threading.Lock()
@@ -405,7 +394,7 @@ class SignalMonitor:
         self._compute_budget_owner = uuid4().hex
         self._busy_poll = False
         self._last_compute_limits = {}
-        # Versions distinguish new requests from work already being launched.
+        # Versions 区分新请求与已启动的工作。
         self._check_requests = {}
         self._notification_rechecks = {}
         self._notification_retry_after = {}
@@ -430,6 +419,8 @@ class SignalMonitor:
         self._risk_view_cache = None
         from .screening_maintenance import InputRetention
         self._input_retention = InputRetention()
+        self._intraday_discovery = intraday_discovery
+        self._discovery = None
 
     @property
     def root(self):
@@ -449,8 +440,7 @@ class SignalMonitor:
         if self._monitor is None:
             with self._monitor_init_lock:
                 if self._monitor is None:
-                    # Committed prefixes are consumed as they arrive. These private
-                    # batches have no page requiring a second full-result reader.
+                    # 已承诺的前缀会在其到达时被消耗掉。这些私有批次中没有任何页面需要第二个完整结果读取器来处理。
                     self._monitor = ScreeningManager(self.root / "runs", max_codes=10000, warm_results=False, reuse_workers=True)
         return self._monitor
 
@@ -466,7 +456,7 @@ class SignalMonitor:
         return self._notifications
 
     def _notification_holding_keys(self):
-        """A bounded membership snapshot for queue order, never send approval."""
+        """对于队列订单，应始终使用有界会员快照，切勿发送批准信息。"""
         if not self._lock.acquire(timeout=.02):
             return None
         try:
@@ -480,7 +470,7 @@ class SignalMonitor:
             self._lock.release()
 
     def _validate_notification_events(self, events):
-        """Yield slow dependencies; only current state may authorize sending."""
+        """处理延迟依赖关系；只有当前状态才能授权发送。"""
         from .notification_validation import validation_deadline, remaining, holding_lane, DeferredEvents, state_epoch, ValidatedEvents
         quote_only = quote_only_symbols()
         if events and all(f"{event.get('market', 'a')}:{event.get('code', '')}" in quote_only for event in events):
@@ -489,8 +479,7 @@ class SignalMonitor:
                 rejected.reject(event, 'OUTSIDE_MONITOR_SCOPE')
             return rejected, []
         deadline = validation_deadline()
-        # Loading a cold state can perform recovery I/O. Runtime startup owns
-        # that work; a queued notification waits instead of doing it here.
+        # 加载冷状态时可以执行恢复I/O操作。运行时启动负责此项工作；此处的队列通知等待处理而非直接执行。
         if not self._lock.acquire(timeout=remaining(deadline)):
             return [], DeferredEvents(events)
         try:
@@ -528,27 +517,15 @@ class SignalMonitor:
                 return [], DeferredEvents(events)
             if epoch != state_epoch(self._state, self._control_version, events):
                 return [], DeferredEvents(events)
-            # Dependency workers never mutate signals or request rechecks.
-            # Re-read the live state here after all dependency I/O completes.
+            # 依赖工作者从不修改信号或请求重新检查。
+            # 重新读取实时状态在此处，所有依赖的I/O操作完成后。
             validated = self._validate_notification_state(events, revision, version_known, fresh_holdings, expected_cutoffs)
         finally:
             self._lock.release()
-        # Context is auxiliary and asynchronous. It cannot hold the monitor
-        # lock or delay a current primary warning while peer periods load.
-        from .higher_context import event_context
-        valid, pending = validated
-        for event in valid:
-            if (event.get('stage') in {'approaching','confirmed'} and event.get('point_type') in POINT_TYPES
-                    and event.get('evidence_scope')=='native_center_signal'):
-                try:
-                    context=event_context(self.screening,event,revision)
-                    if context:event['higher_context']=context
-                except (OSError,ValueError,TypeError,KeyError):
-                    pass
-        return valid, pending
+        return validated
 
     def _read_notification_dependencies(self, events, scan_types):
-        """Read-only phase; only its original request can resume a recent result."""
+        """只读阶段；仅其原始请求可恢复最近结果。"""
         observed = self.now()
         monitor = self.monitor
         reader = getattr(monitor, 'notification_source_status', None)
@@ -576,7 +553,7 @@ class SignalMonitor:
         return source, fresh_holdings, expected_cutoffs, int(observed.timestamp()) // 60
 
     def _validate_notification_state(self, events, revision, version_known, fresh_holdings, expected_cutoffs):
-        """Validate in-memory facts while the caller holds the state lock."""
+        """验证在调用者持有状态锁期间内存中的事实。"""
         state = self._load()
         current = state['signals']
         uncertain = state['unverified_signals']
@@ -590,10 +567,12 @@ class SignalMonitor:
         from .notification_freshness import notification_rejection
         valid, pending = ValidatedEvents(), []
         for event in events:
-            if not notification_is_live(event, self.now().timestamp()):
-                valid.reject(event,notification_rejection(event,self.now().timestamp()))
-                continue
             key = _symbol_key(event)
+            timed_event = ({**event, 'holding': key in fresh_holdings}
+                           if fresh_holdings is not None and is_point_notification(event) else event)
+            if not notification_is_live(timed_event, self.now().timestamp()):
+                valid.reject(event,notification_rejection(timed_event,self.now().timestamp()))
+                continue
             if key in quote_only_symbols():
                 valid.reject(event, 'OUTSIDE_MONITOR_SCOPE')
                 continue
@@ -605,7 +584,7 @@ class SignalMonitor:
                 pending.append(event)
                 continue
             frequency = event.get("frequency")
-            from chanlun.screening.timeframe_policy import enabled
+            from chanlun.screening import enabled
             rejection = trade_notification_rejection(event, policy_enabled=enabled(seed.get('settings', {})))
             if rejection:
                 valid.reject(event, rejection)
@@ -618,7 +597,8 @@ class SignalMonitor:
                 continue
             if event.get('signal_type') == 'holding_risk':
                 if fresh_holdings is None or not holding_current:
-                    pending.append(event);continue
+                    pending.append(event)
+                    continue
                 plan = risk_plans.get(f'{key}:{frequency}',{})
                 field = {'risk_stop':'stop_triggered_at','risk_reverse':'reverse_at'}.get(event.get('point_type'))
                 if (key in fresh_holdings and plan.get('active') and plan.get('binding_id') == event.get('binding_id')
@@ -634,7 +614,7 @@ class SignalMonitor:
             admission_at = event.get('recorded_at') if event.get('signal_type') == 'native_point_preview' else event.get('available_at')
             if (admission_at or 0) < max(
                     state.get('notification_frequency_since', {}).get(frequency, 0),
-                    state.get('notification_symbol_since', {}).get(key, 0)):
+                    0 if is_point_notification(event) else state.get('notification_symbol_since', {}).get(key, 0)):
                 valid.reject(event,'BEFORE_NOTIFICATION_ENABLED')
                 continue
             consolidation = event.get("signal_type") == "consolidation_divergence"
@@ -671,9 +651,7 @@ class SignalMonitor:
             if item is None and consolidation:
                 item = next((row for row in current.values() if row.get("legacy_id") == event.get("id")), None)
             if item is None and not consolidation:
-                # A queued ordinary point can outlive its in-memory view while
-                # a cold period awaits revalidation. Missing state is not a
-                # current negative proof, and must never become a new signal.
+                # 处于排队状态的普通点可以在“复核”之前一直存在于内存中。缺失的状态并非当前的负面证据，绝不应成为新的信号。
                 from .dingtalk_notifications import eligible_signal_events, live_signal_events
                 stamp = self.now().timestamp()
                 stages = {'approaching','invalidated'} if event.get('signal_type') == 'native_point_preview' else {'confirmed'}
@@ -727,19 +705,6 @@ class SignalMonitor:
             if not consolidation and item["id"] not in check.get("identities", []):
                 valid.reject(event,'SIGNAL_IDENTITY_REJECTED')
                 continue
-            if (item.get('point_type') == '3buy' and item.get('evidence_scope') == 'native_center_signal'
-                    and item.get('stage') != 'invalidated'):
-                from .first_center_sequence import first_verified, SCHEMA
-                sequence = item.get('center_sequence')
-                if (not first_verified(sequence) or sequence.get('direction') != 'up'
-                        or sequence.get('center_id') != item.get('center_id')
-                        or sequence.get('known_at') != item.get('point_available_at', item.get('available_at'))):
-                    if not isinstance(sequence, dict) or sequence.get('schema') != SCHEMA:
-                        self._request_notification_recheck(event, expected, revision)
-                        pending.append(event)
-                    else:
-                        valid.reject(event,'FIRST_CENTER_POLICY_REJECTED')
-                    continue
             delivered = deepcopy({**event, **item})
             if fresh_holdings is not None:
                 delivered['holding'] = key in fresh_holdings
@@ -747,7 +712,7 @@ class SignalMonitor:
         return valid, pending
 
     def _request_notification_recheck(self, event, cutoff, revision):
-        """A pending valid notification requests a bounded, fresh recheck."""
+        """一个待处理的、有效的通知请求需要重新进行验证。"""
         if not notification_is_live(event, self.now().timestamp()):
             return
         key=(_symbol_key(event),event['frequency'])
@@ -760,7 +725,7 @@ class SignalMonitor:
             self._notification_rechecks[key]=value
             self._wake.set()
 
-    def _pending_notification_symbols(self, state, now):
+    def _pending_notification_symbols(self, state, now, screening_due=()):
         pool=set((state.get('seed') or {}).get('codes',[]))
         for key, request in list(self._notification_rechecks.items()):
             symbol, frequency=key
@@ -769,14 +734,13 @@ class SignalMonitor:
                       and (check.get('cutoff') or 0)>=request['cutoff'])
             identities = check.get('identities')
             if complete and isinstance(identities, list) and identities:
-                # A positive period proof with a missing/stale materialized
-                # signal still needs repair; it cannot acknowledge that repair.
+                # 对于由missing/stale材料构成的积极周期证明，仍然需要进行修正；它无法承认这种修正是有效的。
                 complete = all(identity in state['signals']
                                and state['signals'][identity].get('source_closed_at') == check.get('cutoff')
                                for identity in identities)
             if symbol not in pool or frequency not in _monitor_periods(state, symbol) or request['expires']<=now or complete:
                 self._notification_rechecks.pop(key,None)
-        urgent={symbol for symbol,_ in self._notification_rechecks}
+        urgent={symbol for symbol,_ in self._notification_rechecks} | set(screening_due)
         self._notification_retry_after={key:value for key,value in self._notification_retry_after.items() if key in urgent}
         return urgent
 
@@ -811,9 +775,8 @@ class SignalMonitor:
             if recovered:
                 self._save()
                 LOG.warning("monitor state restored from durable backup after invalid JSON")
-            # Old releases stored one market clock for an entire candidate run.
-            # Migrate only symbols actually in that old pool, not newly added
-            # watchlist members that still need their first check.
+            # 旧版本为整个候选运行存储一个市场时钟。
+            # 只迁移那些真正属于“目标池”中的对象，而不是那些新添加的、“自选列表”中的成员——这些成员仍然需要先进行检查。
             if "attempted_cutoffs" not in self._state:
                 seed = self._state.get("seed") or {}
                 prefix = seed.get("run_id", "")
@@ -843,7 +806,13 @@ class SignalMonitor:
             policy_migrated = False
             try:
                 saved_policy = self._state['point_notifications']
-                policy = normalize_point_notifications(saved_policy, legacy_ordinary_sells=True)
+                legacy_periods = isinstance(saved_policy, dict) and any(
+                    isinstance(saved_policy.get(k), list) and "1m" in saved_policy[k]
+                    for k in ("frequencies", "other_frequencies"))
+                if legacy_periods:
+                    saved_policy = {**saved_policy, **{k: [p for p in saved_policy[k] if p != "1m"]
+                                   for k in ("frequencies", "other_frequencies") if isinstance(saved_policy.get(k), list)}}
+                policy = normalize_point_notifications(saved_policy)
                 self._state['point_notifications'] = policy
                 if (not isinstance(self._state['point_notification_since'], dict)
                         or any(not isinstance(key, str) or type(value) not in (int, float)
@@ -852,11 +821,13 @@ class SignalMonitor:
                         or type(self._state['point_notification_version']) is not int
                         or self._state['point_notification_version'] < 0):
                     raise ValueError('通知策略版本或起点无效')
-                from .notification_policy import BUY_POINTS
-                # Remove only ordinary sell delivery; preserve selected buys,
-                # holding choices and activation windows across the upgrade.
-                upgraded = {**policy, 'others': [point for point in policy['others'] if point in BUY_POINTS]}
-                if 'other_frequencies' not in saved_policy or upgraded != policy:
+                upgraded = policy
+                if self._state.get('ordinary_sell_choices') is not True or 'other_frequencies' not in saved_policy:
+                    # 旧版本中的内容即使仍然存在于旧存档中，也会被忽略，不予考虑。请保留那些有效的选择。
+                    from .notification_policy import BUY_POINTS
+                    upgraded = {**policy, 'others': [point for point in policy['others'] if point in BUY_POINTS]}
+                    self._state['ordinary_sell_choices'] = True
+                if legacy_periods or 'other_frequencies' not in saved_policy or upgraded != policy:
                     self._state.update(point_notifications=upgraded,
                         point_notification_since=next_point_notification_since(policy, upgraded,
                             self._state['point_notification_since'], self.now().timestamp()),
@@ -864,6 +835,7 @@ class SignalMonitor:
                     policy_migrated = True
             except ValueError:
                 self._state['point_notifications'] = {key: [] for key in default_point_notifications()}
+                self._state['ordinary_sell_choices'] = True
                 self._state['point_notification_since'] = {}
                 self._state['point_notification_version'] = 0
                 self._state['point_notification_error'] = '已暂停买卖点通知：保存的通知条件无效，请重新设置。'
@@ -871,35 +843,30 @@ class SignalMonitor:
             self._state.setdefault("consolidation_warning_enabled_at", int(self.now().timestamp()))
             self._state["settings"].setdefault("morning_after_close", MORNING_AFTER_CLOSE)
             self._state['settings'].setdefault('monitor_workers',MAX_WORKERS)
-            from chanlun.screening.timeframe_policy import POLICY, LIVE_PERIODS, SCAN_PERIODS
+            from chanlun.screening import POLICY
             if self._state['settings']['screening'].get('timeframe_policy') != POLICY:
+                # 历史批次保留原条件。新任务从各自周期重新核验，旧事件不重新发送。
                 base = {**self._state['settings']['screening'], 'timeframe_policy': POLICY,
-                        'frequencies': list(SCAN_PERIODS)}
+                        'frequencies': list(SCREENING_PERIODS)}
                 base.pop('minimum_operating_frequency', None)
                 self._state['settings']['screening'] = validate_settings(base)
+                self._state['monitor_frequencies'] = list(SCREENING_PERIODS)
+                for field in ('minute_force_pending', 'minute_cadence_checkpoints', 'active_minute_override_tokens',
+                              'minute_request_generation', 'minute_cadence_policy_version'):
+                    self._state.pop(field, None)
                 seed = self._state.get('seed') or {}
                 if seed:
                     seed['settings'] = monitor_settings(self._state, {**seed['settings'], 'timeframe_policy': POLICY})
-                # Former independent 5m/30m points await the new joint proof.
-                # Existing watch/holding membership and notification switches survive.
+                    seed.pop('screening_point_checks', None)
                 for name in ('signals', 'unverified_signals', 'pending_notifications'):
                     values = self._state.get(name, {})
-                    self._state[name] = {key: value for key, value in values.items()
-                        if value.get('point_type') not in POINT_TYPES or value.get('frequency') == '1m'}
+                    self._state[name] = {key: event for key, event in values.items()
+                                         if event.get('point_type') not in POINT_TYPES and event.get('frequency') != '1m'}
                 self._state['force'] = True
                 self._state['next_check_at'] = 0
                 self._state['timeframe_policy_updated_at'] = self.now().timestamp()
-                self._state['monitor_frequencies'] = list(LIVE_PERIODS)
-                now = self.now()
-                clock = now.strftime('%H:%M')
-                phase = ('afternoon' if clock >= self._state['settings']['after_close'] else
-                         'morning' if self._state['settings']['morning_after_close'] <= clock < '15:00' else None)
-                daily = self._state.get('daily') or {}
-                if phase and daily.get('session') == now.date().isoformat() and daily.get(phase):
-                    daily[phase].update(status='updating', attempts=0, retry_at=0,
-                                        refresh_reason='timeframe_policy_updated')
             if self._state.get('compute_budget_version') != 1:
-                # Upgrade the old default once; smaller explicit budgets survive.
+                # 升级旧的默认值一次；较小的显式预算存活。
                 if self._state['settings'].get('screening',{}).get('workers') == 12:
                     self._state['settings']['screening']['workers'] = MAX_WORKERS
                 self._state['compute_budget_version'] = 1
@@ -908,8 +875,8 @@ class SignalMonitor:
                 daily["afternoon"] = {k: daily[k] for k in ("run_id", "status", "attempts", "retry_at") if k in daily}
                 if daily.get("completed_session") == daily.get("session"):
                     daily["afternoon"]["status"] = "completed"
-            # A quiet historical screening suppresses that run's summary only.
-            # It must never override the user's live notification switch.
+            # 安静的历史放映方式仅能抑制对那段历史的概述。
+            # 它必须永远不覆盖用户的实时通知开关。
             (self._state.get("seed") or {}).pop("external_notifications", None)
             if 'pending_notifications' not in self._state:
                 retain_notifications(self._state,self.now().timestamp())
@@ -925,8 +892,8 @@ class SignalMonitor:
             from chanlun.screening.source_prefetch import control_value, publish_control
             control = control_value(self._state, self._control_version,
                                     os.environ.get('CHANLUN_BUILD_REVISION'))
-            # Revoke stale source hints before publishing a changed scope.
-            # Ordinary signal commits leave this small control file untouched.
+            # 在发布修改后的范围之前，请撤销那些已失效的源提示。
+            # 普通信号提交时不会修改此小控制文件。
             self._source_prefetch_control = publish_control(
                 self.root / 'runs', control, getattr(self, '_source_prefetch_control', None))
             from chanlun.persistence.state_snapshot import compact_state
@@ -934,14 +901,13 @@ class SignalMonitor:
             write_json(self.root / "state.json", snapshot, durable=True)
             write_json(self.root / "state.backup.json", snapshot, durable=True)
         except Exception:
-            # Subsequent readers must reload what actually reached disk, never
-            # publish events left only in memory after a failed commit. This
-            # also covers encoding/compression failure before either write.
+            # 后续的读者必须重新加载真正被存储到磁盘上的数据，而不要在提交失败之后，只将那些仅存在于内存中的事件进行发布。
+            # 这一点同样适用于在写入操作之前发生的encoding/compression故障。
             self._state = None
             raise
 
     def snapshot(self, *, page_options=None):
-        # Read-only: opening a page never enables or starts a scan.
+        # 只读：打开页面从未启用或启动扫描。
         manual_status, monitor_status = self.screening.status(), self.monitor.status()
         revision = monitor_status.get("current_source_revision") or manual_status.get("current_source_revision")
         if not revision and monitor_status.get("source_current") is not False:
@@ -953,11 +919,13 @@ class SignalMonitor:
                 identities=[(s.get('market','a'),s['code']) for s in seed.get('symbols',[])]
                 periods={f'{market}:{code}': _monitor_periods(self._load(), f'{market}:{code}') for market,code in identities}
             observed=self.now()
-            # Calendar work must not hold the monitor's shared state lock.
+            # 日历操作不得持有监控程序的共享状态锁。
             for market, code in identities:
                 for period in periods[f'{market}:{code}']:
-                    try:value=closed_bar_cutoff(market,code,observed,period)
-                    except (ValueError,OSError,TypeError):value=None
+                    try:
+                        value=closed_bar_cutoff(market,code,observed,period)
+                    except (ValueError,OSError,TypeError):
+                        value=None
                     expected_cutoffs[f'{market}:{code}:{period}']=value
         with self._lock:
             raw=self._load()
@@ -971,8 +939,7 @@ class SignalMonitor:
                 if 'last_check_event_refs' in raw:
                     event_refs=deepcopy(raw['last_check_event_refs'])
                 else:
-                    # Old states may have trimmed history. Require a complete
-                    # batch before treating those recovered references as proof.
+                    # 旧的状态可能已经对历史进行了修改。在将这些被恢复的引用视为证据之前，需要先获得完整的批次数据。
                     event_refs=[signal_reference(e) for e in raw['events']
                                 if e.get('recorded_at')==activity['last_check_at']
                                 and e.get('external_notifications',True)
@@ -980,26 +947,21 @@ class SignalMonitor:
             screening_read_error=deepcopy(self._load().get('screening_result_error'))
             startup_errors=deepcopy(self._load().get('startup_errors',{}))
             startup_has_pool=bool((self._load().get('seed') or {}).get('codes'))
-            from .monitor_scope import minute_scope_summary
-            minute_scope = minute_scope_summary(raw, revision, {
-                key.rsplit(':', 1)[0]: value for key, value in expected_cutoffs.items() if key.endswith(':1m')})
             if page_options is None:
                 state = deepcopy({k:v for k,v in self._load().items() if k not in _PRIVATE_SNAPSHOT_FIELDS})
                 if state.get('seed'):
-                    for symbol in state['seed'].get('symbols', []):
-                        symbol['minute_monitoring'] = minute_scope.get('per_symbol', {}).get(
-                            _symbol_key(symbol), {}).get('classification')
+                    from .monitor_view import pool_counts
+                    state['seed'].update(pool_counts(raw, revision, self.now().timestamp()))
             else:
                 from .monitor_view import paged_state
                 state = paged_state(self._load(), page_options, revision, monitor_status.get('source_current'),
-                                    expected_cutoffs=expected_cutoffs, minute_scope=minute_scope)
-            state['minute_scope'] = {key: value for key, value in minute_scope.items() if key != 'per_symbol'}
+                                    expected_cutoffs=expected_cutoffs, stamp=observed.timestamp())
             state['scheduling'] = self.scheduling_activity()
+            if self._discovery is not None:
+                state['intraday_discovery'] = dict(self._discovery.status)
         if revision and page_options is None:
-            # A deployment invalidates every old-version signal, including
-            # symbols outside the batch currently being recomputed. Project
-            # only individually rechecked periods; keep durable identities so
-            # recovery neither invents exits nor rediscoveries.
+            # A deployment 无效化所有旧版本信号，包括当前未重新计算批次外的符号。项目仅单独检查特定时期；保持持久身份，
+            # 以便恢复时既不发明退出也不重新发现。
             state["signals"] = {
                 identity: item for identity, item in state["signals"].items()
                 if state["selection_checks"].get(
@@ -1021,9 +983,6 @@ class SignalMonitor:
         state["signals"] = [item for item in state["signals"].values() if item.get("stage") != "invalidated"]
         symbols = (state.get("seed") or {}).get("symbols", [])
         if page_options is None:
-            if state.get('seed'):
-                state['seed']['screening_recheck_count'] = len(state['seed'].get('screening_rechecks', {}))
-                state['seed']['screening_count'] = len(state['seed'].get('screening_symbols', symbols)) - state['seed']['screening_recheck_count']
             state["pool_markets"] = {market: sum(s["market"] == market for s in symbols)
                                      for market in sorted({s["market"] for s in symbols})}
         state["errors"] = [*state.get("errors", []), *state.get("schedule_errors", [])]
@@ -1108,14 +1067,19 @@ class SignalMonitor:
         output=[]
         retry_needed = False
         for symbol in sorted(held):
-            market,code=symbol.split(':',1);candidates=[];errors=[]
+            market,code=symbol.split(':',1)
+            candidates=[]
+            errors=[]
             for identity,record in records.items():
-                if _symbol_key(record)!=symbol:continue
+                if _symbol_key(record)!=symbol:
+                    continue
                 check=checks.get(identity,{})
                 if (not current or check.get('error') or revision and record.get('revision')!=revision
                         or record.get('source_closed_at')!=expected[identity]):
-                    errors.append('正在等待该周期的有效复核');continue
-                try:candidates.extend(choices(self.monitor.root,record))
+                    errors.append('正在等待该周期的有效复核')
+                    continue
+                try:
+                    candidates.extend(choices(self.monitor.root,record))
                 except (OSError,ValueError,KeyError,TypeError):
                     errors.append('该周期参考点暂不可核验')
                     retry_needed = True
@@ -1125,8 +1089,10 @@ class SignalMonitor:
             for frequency in sorted(set(periods)|{p['frequency'] for p in owned}):
                 check=checks.get(f'{symbol}:{frequency}',{})
                 from .monitor_view import period_check_state
-                try:target=closed_bar_cutoff(market,code,self.now(),frequency)
-                except (ValueError,OSError,TypeError):target=None
+                try:
+                    target=closed_bar_cutoff(market,code,self.now(),frequency)
+                except (ValueError,OSError,TypeError):
+                    target=None
                 progress.append({'frequency':frequency,'cutoff':check.get('cutoff'),'checked_at':check.get('checked_at'),
                                  'status':period_check_state(check,revision,target)})
             output.append({'market':market,'code':code,'name':next((r.get('name') for r in records.values() if _symbol_key(r)==symbol),code),
@@ -1142,23 +1108,31 @@ class SignalMonitor:
 
     def configure_holding_risk(self,body):
         from .holding_risk import bind,slot
-        if not isinstance(body,dict):raise ValueError('参考点参数不合法')
+        if not isinstance(body,dict):
+            raise ValueError('参考点参数不合法')
         if body.get('action')=='unbind':
             with self._lock:
                 state=self._load()
                 plan=next((p for p in state['holding_risk_plans'].values() if p['binding_id']==body.get('binding_id')),None)
-                if plan is None:raise ValueError('参考点已变更，请刷新')
-                plan.update(active=False,status='detached');self._save()
+                if plan is None:
+                    raise ValueError('参考点已变更，请刷新')
+                plan.update(active=False,status='detached')
+                self._save()
         elif body.get('action')=='bind':
             selected=next((choice for row in self.holding_risks()['holdings'] for choice in row['choices']
                            if choice['signal_id']==body.get('signal_id')),None)
-            if selected is None:raise ValueError('请选择已核验的参考买点')
+            if selected is None:
+                raise ValueError('请选择已核验的参考买点')
             key=slot(selected['market'],selected['code'],selected['frequency'])
-            try:held={_symbol_key(row) for row in holding_symbols()}
-            except Exception:raise ValueError('持仓来源暂不可核验，请稍后重试') from None
-            if _symbol_key(selected) not in held:raise ValueError('该标的已不在我的持仓')
+            try:
+                held={_symbol_key(row) for row in holding_symbols()}
+            except Exception:
+                raise ValueError('持仓来源暂不可核验，请稍后重试') from None
+            if _symbol_key(selected) not in held:
+                raise ValueError('该标的已不在我的持仓')
             with self._lock:
-                state=self._load();record=deepcopy(state['holding_evidence'][key])
+                state=self._load()
+                record=deepcopy(state['holding_evidence'][key])
                 if body.get('source_closed_at')!=record['source_closed_at']:
                     raise ValueError('行情已更新，请刷新参考点后再绑定')
                 existing=deepcopy(state['holding_risk_plans'].get(key))
@@ -1182,9 +1156,11 @@ class SignalMonitor:
                 symbol=_symbol_key(selected)
                 self._check_requests[symbol]=self._check_requests.get(symbol,0)+1
                 state['force_pending_symbols']=sorted(set(state.get('force_pending_symbols',[]))|{symbol})
-                state['next_check_at']=0;self._save()
+                state['next_check_at']=0
+                self._save()
             self._wake.set()
-        else:raise ValueError('未知的持仓参考点操作')
+        else:
+            raise ValueError('未知的持仓参考点操作')
         self._risk_view_cache=None
         return self.holding_risks()
 
@@ -1213,8 +1189,7 @@ class SignalMonitor:
                             if key in members for frequency in periods}
             overlay = deepcopy({key: value for key, value in state["selection_checks"].items()
                                 if value.get("revision") == revision and (admitted is None or key in admitted)})
-            # A reader upgrade can suspend a point before a new period check
-            # exists. Publish only its identity, never the private old proof.
+            # 在不存在新的周期检查之前，读取器升级可以暂停该点的操作。只需公布其身份信息，永远不要公布旧的私有密钥。
             for identity, item in state["unverified_signals"].items():
                 symbol = _symbol_key(item)
                 key = f"{symbol}:{item['frequency']}"
@@ -1238,19 +1213,18 @@ class SignalMonitor:
 
     @staticmethod
     def _reusable_pool_checks(state, result):
-        """Carry successful checks across equivalent pool replacements only."""
+        """仅允许在等效的替换方案下成功进行传递操作。"""
         previous = state.get('seed') or {}
         revision = result.get('current_source_revision') or (result.get('source_revision')
                     if result.get('source_current') is True else None)
         ignored = {'scope','codes','symbols','workers','exclude_st','watch_groups'}
-        from chanlun.screening.timeframe_policy import POLICY, SCAN_PERIODS, LIVE_PERIODS, enabled as roles_enabled
-        scan_profiles = (set(SCAN_PERIODS), set(SCAN_PERIODS) | {'1m'}, {'5m', '30m'}, set(LIVE_PERIODS))
+        from chanlun.screening import enabled as roles_enabled
+        scan_profiles = ({'5m'}, {'30m'}, set(SCREENING_PERIODS))
         fixed_roles = all(roles_enabled(settings)
                           and set(settings.get('frequencies', [])) in scan_profiles
                           for settings in (previous.get('settings', {}), result.get('settings', {})))
         if fixed_roles:
-            # Prewarmed and candidate-only background plans share the same
-            # fixed rules. Every reused physical period is still checked below.
+            # Prewarmed 和 candidate-only 背景计划共享相同的固定规则。每个被复用的物理周期仍需在下方进行检查。
             ignored.add('frequencies')
         def rules(settings):
             return {key:(sorted(value) if key in {'frequencies','point_types','structural_levels'} else value)
@@ -1277,7 +1251,8 @@ class SignalMonitor:
         errors={( _symbol_key(error), error.get('frequency')) for error in result.get('errors',[]) if error.get('code')}
         retained={}
         for key, check in state['selection_checks'].items():
-            symbol=check.get('symbol'); frequency=key.rsplit(':',1)[-1]
+            symbol=check.get('symbol')
+            frequency=key.rsplit(':',1)[-1]
             fingerprint=check.get('input_fingerprint')
             if (symbol not in excluded and (symbol,None) not in errors and (symbol,frequency) not in errors
                     and check.get('revision')==revision and check.get('error') is False
@@ -1291,7 +1266,7 @@ class SignalMonitor:
                 retained[key]=deepcopy(check)
         checked={}
         for symbol, cutoff in state.get('checked_cutoffs',{}).items():
-            periods=set(LIVE_PERIODS if fixed_roles else result.get('settings',{}).get('frequencies',[]))
+            periods=set(result.get('settings',{}).get('frequencies',[]))
             periods.update(plan['frequency'] for plan in state.get('holding_risk_plans',{}).values()
                            if plan.get('active') and _symbol_key(plan)==symbol)
             if (type(cutoff) is int and state.get('attempted_cutoffs',{}).get(symbol)==cutoff
@@ -1309,7 +1284,7 @@ class SignalMonitor:
                     and type(available_at) in (int,float) and available_at<=previous['cutoff'])
 
     def _mark_selection_failures(self, symbols, stamp, revision, frequency=None, *, cutoffs=None, reason=None):
-        """Keep successful exit evidence while suspending unverified candidates."""
+        """保持成功退出的证据而在暂停未验证的候选者时。"""
         state = self._load()
         for symbol in symbols:
             periods = [frequency] if frequency else list((state.get("seed") or {}).get("settings", {}).get("frequencies", []))
@@ -1369,8 +1344,7 @@ class SignalMonitor:
                 if policy != previous or state.get('point_notification_error'):
                     since = next_point_notification_since(previous, policy,
                         state['point_notification_since'], self.now().timestamp())
-                    # The sender's generation fence precedes the new state,
-                    # so a receipt authorized by the old policy cannot commit.
+                    # 发件人的生成边界在新状态之前，因此由旧策略授权的回执无法提交。
                     self.notifications.invalidate_point_notification_policy()
                     previous_fields = {key: deepcopy(state[key]) for key in (
                         'point_notifications', 'point_notification_since', 'point_notification_version')}
@@ -1402,9 +1376,8 @@ class SignalMonitor:
         self._notification_retry_at=time.monotonic()+5
 
     def _screening_results_for_monitor(self, status):
-        # Lightweight polling omits the full-directory token. Actual result
-        # consumption still needs it so repaired evidence resets a failed
-        # read's bounded retry budget, even when the run/cutoff did not change.
+        # 轻量级轮询方式不会使用完整的目录令牌。不过，实际结果的获取仍然需要该令牌。因此，当run/cutoff没有发生变化时，
+        # 修复后的代码会重置失败的读取操作的重试次数限制。
         if ('evidence_version' not in status
                 and callable(getattr(type(self.screening), 'scheduler_status', None))):
             refreshed = self.screening.status()
@@ -1426,8 +1399,7 @@ class SignalMonitor:
         except (OSError,ValueError,TypeError,KeyError,AttributeError,EOFError) as exc:
             self._screening_read_attempts+=1
             if isinstance(exc,OSError):
-                # Access failures can recover without changing the result's
-                # version. Keep retrying with bounded backoff in that case.
+                # 访问失败可以在不更改结果版本的情况下恢复。在这种情况下，保持使用有上限的退避策略重试。
                 delay=(15,30,60)[min(self._screening_read_attempts-1,2)]
                 self._screening_read_retry_at=time.monotonic()+delay
             else:
@@ -1469,8 +1441,7 @@ class SignalMonitor:
                     and result.get("external_notifications", True)):
                 baseline = [_signal(row) for row in [*result.get("selected", []), *result.get("observations", [])]]
                 self.notifications.screening_completed(result, baseline)
-        # Recovery after a restart also covers a state write completed just
-        # before the process exited, without replaying historical notifications.
+        # 重启后的恢复也涵盖进程退出前已完成的状态写入，而不 replay 历史通知。
         self._enqueue_pending_notifications()
 
     def _enqueue_pending_notifications(self):
@@ -1484,9 +1455,7 @@ class SignalMonitor:
             pending=deepcopy({key:event for key,event in state['pending_notifications'].items()
                 if event.get('signal_type')!='consolidation_divergence'
                 or state.get('holding_source_current') and _symbol_key(event) in state['holding_symbols']})
-        # No monitor lock is held across SQLite I/O. On failure the committed
-        # journal remains intact. Outbox markers make a crash before this ack
-        # safe to retry after restart without duplicating a queued message.
+        # 没有跨 SQLite I/O 持有监控锁。失败时提交的日志仍保持完整。出箱标记使在此次确认前的崩溃在重启后可安全重试，而不会重复发送已排队的消息。
         self.notifications.signal_events(list(pending.values()),since=since)
         if not pending:
             return
@@ -1525,7 +1494,7 @@ class SignalMonitor:
             base.pop("symbols", None)
         settings = {"morning_after_close": morning, "after_close": after, "interval_seconds": interval,
                     "daily_scope": scope, "screening": validate_settings(base), 'monitor_workers':monitor_workers}
-        # Validate before taking ownership or changing any live state.
+        # 在接管或更改任何实时状态之前进行验证。
         if 'frequencies' in body:
             trial = {'settings': deepcopy(settings)}
             configure_periods(trial, body['frequencies'], self.now().timestamp())
@@ -1560,6 +1529,8 @@ class SignalMonitor:
             if callable(release):
                 release()
             self._monitor_capacity(0, False)
+            if self._discovery is not None:
+                self._discovery.wake.set()
         self._wake.set()
         return self._control_snapshot(page_options)
 
@@ -1572,10 +1543,7 @@ class SignalMonitor:
             if not (state.get("seed") or {}).get("codes"):
                 raise ValueError("尚无可监听的已完成选股候选")
             self._check_requests[None]=self._check_requests.get(None,0)+1
-            manual_generation = monitor_requests.next_manual_generation(state)
-            for key in state['seed']['codes']:
-                if '1m' in _monitor_periods(state, key):
-                    monitor_requests.add(state, key, 'manual', manual_generation)
+            state['manual_check_at'] = int(self.now().timestamp())
             state['contract_blocks'] = {}
             state['contract_check_generation'] = state.get('contract_check_generation', 0) + 1
             state["force"] = True
@@ -1588,14 +1556,18 @@ class SignalMonitor:
         self._incremental_reader.resume()
         self._monitor_result_reader.resume()
         with self._lock:
-            if self._thread and self._thread.is_alive():
-                return
-            self._stop.clear()
-            self._runtime_started_at = time.monotonic()
-            self._last_cycle_at = None
-            self.notifications.start(self.notifications_enabled)
-            self._thread = threading.Thread(target=self._loop, name="SignalMonitor", daemon=True)
-            self._thread.start()
+            if not self._thread or not self._thread.is_alive():
+                self._stop.clear()
+                self._runtime_started_at = time.monotonic()
+                self._last_cycle_at = None
+                self.notifications.start(self.notifications_enabled)
+                self._thread = threading.Thread(target=self._loop, name="SignalMonitor", daemon=True)
+                self._thread.start()
+            if self._intraday_discovery:
+                if self._discovery is None:
+                    from .intraday_discovery import IntradayDiscovery
+                    self._discovery = IntradayDiscovery(self)
+                self._discovery.start()
 
     def stop_runtime(self):
         self._input_retention.stop.set()
@@ -1603,13 +1575,15 @@ class SignalMonitor:
         self._monitor_result_reader.close()
         self._stop.set()
         self._wake.set()
+        if self._discovery is not None:
+            self._discovery.close()
         thread = self._thread
         if thread and thread is not threading.current_thread():
             thread.join(timeout=2)
         if self._notifications is not None:
             self._notifications.stop()
         self._monitor_capacity(0, False)
-        # Persisted enablement and detached workers survive a web restart.
+        # Persisted enablement 和 detached workers 在 Web 重启后仍能存活。
 
     def _loop(self):
         while not self._stop.is_set():
@@ -1634,8 +1608,10 @@ class SignalMonitor:
                 report = self._last_error_log_at is None or time.monotonic()-self._last_error_log_at >= 60
                 if report:
                     self._last_error_log_at = time.monotonic()
-                    try:LOG.exception("signal monitor scheduler failed")
-                    except Exception:pass
+                    try:
+                        LOG.exception("signal monitor scheduler failed")
+                    except Exception:
+                        pass
                 try:
                     with self._lock:
                         raw=self._load()
@@ -1643,30 +1619,61 @@ class SignalMonitor:
                         raw["last_error"] = str(exc)[:500]
                         self._save()
                 except Exception as storage_error:
-                    # A failed error record must not terminate recovery itself.
-                    # Reload durable state on the next tick after storage recovers.
+                    # 一个失败的错误记录不应该导致恢复过程的终止。
+                    # 在存储恢复后的下一次tick中，重新加载持久状态。
                     if report:
-                        try:LOG.warning('monitor error state could not be saved: %s',type(storage_error).__name__)
-                        except Exception:pass
+                        try:
+                            LOG.warning('monitor error state could not be saved: %s',type(storage_error).__name__)
+                        except Exception:
+                            pass
             self._wake.wait(self.poll_interval())
 
     def poll_interval(self):
         return .5 if self._busy_poll else 3
 
-    def _monitor_capacity(self, demand, screening_active, *, overdue_pressure=False, service_estimate=None, holding_demand=0):
-        """Publish bounded live demand; isolated explicit roots use pure limits."""
+    def _monitor_capacity(self, demand, screening_active, *, overdue_pressure=False, service_estimate=None,
+                          holding_demand=0, running_count=0):
+        """发布有上限的实时需求；孤立的显式根使用纯限制。"""
+        monitor_ceiling = None
+        if not screening_active and running_count is not None:
+            demand = max(demand, running_count)
         demand = 0 if self._stop.is_set() else max(0, int(demand))
         if demand:
+            estimate = service_estimate or {}
+            needed = estimate.get('required_workers')
             with self._lock:
-                configured = self._load()['settings'].get('monitor_workers', MAX_WORKERS)
+                state = self._load()
+                configured = state['settings'].get('monitor_workers', MAX_WORKERS)
+                discovery_status = self._discovery.status if self._discovery is not None else {}
+                if (not screening_active and running_count is not None and state.get('dingtalk_enabled')
+                        and discovery_status.get('phase') in {'capacity', 'scanning'}
+                        and (discovery_status.get('next_bar_batch') or discovery_status.get('next_bar_waiting'))
+                        and not self._notification_rechecks and not state.get('pending_notifications')):
+                    limit = self._last_compute_limits.get('limit', 0)
+                    if limit >= 2:
+                        hints = (state.get('seed') or {}).get('screening_point_checks') or {}
+                        protected = holding_demand + len(hints) + len(warning_recheck_symbols(state))
+                        # 每项待复核工作各留一个名额，少数恢复任务无需包下全部工作进程。
+                        monitor_ceiling = max(limit - (2 if limit >= 8 else 1), protected, running_count)
+                        demand = min(demand, monitor_ceiling)
+                if (not screening_active and running_count is not None and not overdue_pressure
+                        and estimate.get('boost_ready') is True and type(needed) is int and needed > 0
+                        and estimate.get('oldest_wait_seconds', 0) < SERVICE_SECONDS):
+                    seed = state.get('seed') or {}
+                    periods = seed.get('settings', {}).get('frequencies', ())
+                    costs = state.get('monitor_period_costs', {})
+                    measured = bool(periods) and all(costs.get(p, {}).get('samples', 0) > 0 for p in periods)
+                    urgent = (self._notification_rechecks or seed.get('screening_point_checks')
+                              or warning_recheck_symbols(state))
+                    if measured and not urgent:
+                        demand = min(demand, max(needed + 1, holding_demand, running_count))
+            if not screening_active and running_count:
+                # 设置调低后，已派给子进程的任务仍占用名额，直到相应结果返回。
+                configured = max(configured, running_count)
             demand = min(demand, configured, cpu_capacity())
-            estimate=service_estimate or {}
-            needed=estimate.get('required_workers')
             if (screening_active and estimate.get('boost_ready') is True
                     and type(needed) is int and needed>0):
-                # Queue length is not simultaneous compute demand. Use the
-                # measured deadline/recurring workload plus one spare worker;
-                # cold/unknown estimates retain the conservative full demand.
+                # 队列长度不代表同时计算需求。使用测量的截止时间/重复工作量加上一个备用工作者；冷/未知估计保留保守的全额需求。
                 demand=min(demand,needed+1)
         holding_demand = min(demand, max(0, int(holding_demand)))
         limits = role_limits(cpu_capacity(), demand, screening_active, overdue_pressure=overdue_pressure, holding_demand=holding_demand)
@@ -1682,8 +1689,7 @@ class SignalMonitor:
                 normal = role_limits(actual_limit, needed, True, holding_demand=min(holding_demand, needed))['monitor_capacity']
                 if (demand and actual_limit > 1 and screening_active and not overdue_pressure
                         and (service_estimate or {}).get('boost_ready') and needed > normal):
-                    # Memory can shrink the shared budget after planning. The
-                    # same measured demand must be compared to that real split.
+                    # 内存可在规划后缩减共享预算。相同测量需求必须与实际分割进行比较。
                     overdue_pressure, demand = True, needed
                     pressure = publish_monitor_demand(self._compute_budget, demand=demand,
                         expires_in=12, owner=self._compute_budget_owner, overdue_pressure=True, holding_demand=min(holding_demand, demand))
@@ -1693,28 +1699,25 @@ class SignalMonitor:
                     if key in pressure:
                         limits[key] = pressure[key]
             except (OSError, ValueError, RuntimeError):
-                # The worker's shared slot locks remain authoritative even if
-                # this advisory demand update could not be published.
+                # 即使未能发布本次计算需求提示，共享计算名额仍以工作进程持有的锁为准。
                 LOG.warning('monitor compute demand update unavailable')
+        if monitor_ceiling is not None:
+            limits['monitor_capacity'] = min(limits['monitor_capacity'], monitor_ceiling)
         self._last_compute_limits = {**limits, 'monitor_demand': demand, 'holding_demand': holding_demand, 'overdue_pressure': overdue_pressure,
                                      'observed_at': self.now().timestamp()}
         return limits['monitor_capacity']
 
     def scheduling_activity(self):
-        """Queue/allocation counts only; no candle-age latency approximation."""
+        """队列/分配计数仅作为参考；不进行蜡烛图年龄延迟的近似计算。"""
         with self._lock:
             state = self._load()
             enabled_pool = state['enabled'] and bool((state.get('seed') or {}).get('codes'))
             active = (set(state.get('active_symbols', [])) - set(state.get('active_consumed_symbols', []))
                       if enabled_pool and state.get('active_monitor_run') != state.get('processed_run') else set())
-            lanes = state.get('active_service_lanes', {})
-            running = Counter(lanes.get(key, 'critical') for key in active)
-            return {'waiting': {lane: state.get('monitor_queue_counts', {}).get(lane, 0) if enabled_pool else 0
-                                for lane in ('hot', 'critical', 'cold')},
-                    'in_flight': {lane: running[lane] for lane in ('hot', 'critical', 'cold')},
+            return {'waiting': {'critical': state.get('monitor_queue_counts', {}).get('critical', 0) if enabled_pool else 0},
+                    'in_flight': {'critical': len(active)},
                     'planned_at': state.get('monitor_queue_at') if enabled_pool else None,
                     'allocation': deepcopy(self._last_compute_limits),
-                    'weights': {'hot': 8, 'critical': 3, 'cold': 1},
                     'pressure': deepcopy(state.get('monitor_service_pressure', {})) if enabled_pool else {},
                     'period_costs': deepcopy(state.get('monitor_period_costs', {})),
                     'poll_seconds': self.poll_interval()}
@@ -1730,7 +1733,7 @@ class SignalMonitor:
                 if isinstance(worker,WorkerProgress)}
 
     def runtime_health(self):
-        """Nonblocking liveness probe, independent of disk and the state lock."""
+        """非阻塞的存活探测，与磁盘和状态锁无关。"""
         alive = lambda thread: bool(thread and thread.is_alive())
         threads = {'scheduler':alive(self._thread)}
         workers = self._notification_worker_health()
@@ -1781,9 +1784,18 @@ class SignalMonitor:
             if not state["enabled"]:
                 self._publish_notifications(manual)
                 return
+            if (state.get('seed') or {}).get('buy_pool_policy') != BUY_POOL_POLICY:
+                with self._lock:
+                    current = self._load()
+                    if self._control_is_current(control_version) and reconcile_buy_pool(
+                            current, manual.get('current_source_revision') or
+                            (manual.get('source_revision') if manual.get('source_current') is True else None)):
+                        self._save()
+                        state = _tick_inputs(current)
             now = self.now().astimezone(CN)
             self._consume_screening_increment(manual, control_version, now)
-            if (manual["status"] == "completed" and (manual.get("source_current") or manual.get("frozen_native_review"))
+            if (manual["status"] == "completed" and screens_pool_period(manual.get('settings', {}))
+                    and (manual.get("source_current") or manual.get("frozen_native_review"))
                     and (manual.get("run_id") != (state.get("seed") or {}).get("run_id")
                          or manual.get("selection_policy_version") != (state.get("seed") or {}).get("selection_policy_version")
                          or manual.get("result_reader_revision") != (state.get("seed") or {}).get("result_reader_revision"))):
@@ -1792,6 +1804,10 @@ class SignalMonitor:
                 previous_pool = ((state.get('seed') or {}).get('screening_symbols', [])
                                  if historical and result.get('run_id') == (state.get('seed') or {}).get('run_id') else [])
                 recheck_periods = result.get('historical_recheck_periods', []) if historical else []
+                from chanlun.screening import enabled as fixed_roles
+                buy_only = fixed_roles(result.get('settings', {}))
+                if buy_only:
+                    recheck_periods = [p for p in recheck_periods if p.get('has_confirmed_buy', p.get('has_confirmed_5m_buy')) is True]
                 all_failed = all_periods_failed(result)
                 if all_failed and not (previous_pool or recheck_periods):
                     with self._lock:
@@ -1802,7 +1818,15 @@ class SignalMonitor:
                 if (result["status"] == "completed" and not result.get('results_loading')
                         and (result.get("source_current") or result.get("frozen_native_review"))
                         and (not all_failed or previous_pool or recheck_periods)):
+                    if self._discovery is not None and result.get('source_current') is True and not historical:
+                        try:
+                            self._discovery.rotation.observe_screening(result.get('verified_periods', ()))
+                        except (OSError, sqlite3.Error):
+                            LOG.warning('未能保存下一根轮巡提示，本轮继续处理已核验的选股结果')
                     rows = [*result.get("selected", []), *result.get("observations", [])]
+                    if buy_only:
+                        rows = [r for r in (rows if historical else result.get('selected', []))
+                                if confirmed_pool_buy(r, historical=historical)]
                     pool = {f"{r.get('market', 'a')}:{r['code']}": {
                         "market": r.get("market", "a"), "code": r["code"], "name": r.get("name", r["code"])} for r in rows}
                     if historical:
@@ -1813,17 +1837,19 @@ class SignalMonitor:
                         if not self._control_is_current(control_version) or not current['enabled']:
                             return
                         pending = pending_members(current.get('seed'), result, {_symbol_key(row) for row in rows})
-                        pool.update(pending)
                         previous_seed = current.get('seed') or {}
+                        if buy_only and previous_seed.get('buy_pool_policy') != BUY_POOL_POLICY:
+                            pending = {k: v for k, v in pending.items()
+                                       if live_buy_verdict(current, k, result.get('current_source_revision')) is True}
+                        pool.update(pending)
+                        buy_fields = buy_handoff(current, result, pool, pending, rows, recheck_periods) if buy_only else {}
                         combined = {**pool, **independent_members(current)}
                         previous_checks = current['selection_checks']
                         same_run = (current.get("seed") or {}).get("run_id") == result["run_id"]
                         retained, attempted, checked = self._reusable_pool_checks(current,result) if not same_run else ({},{},{})
                         if same_run:
-                            # Saved screening rows belong to a different proof
-                            # directory and omit live detection/lifecycle fields.
-                            # A changed reader/policy requires a live recheck;
-                            # retain the complete prior proof privately until then.
+                            # 被保存下来的筛选行属于不同的证明目录，其中的detection/lifecycle字段则被省略了。
+                            # 已变更的reader/policy需要重新确认其有效性；请暂时保留之前的完整证明资料，直到那时再进行确认。
                             current['unverified_signals'].update(current['signals'])
                             current['signals'] = {}
                             current["force"] = True
@@ -1838,9 +1864,8 @@ class SignalMonitor:
                                            "cutoffs": result.get("cutoffs", {}),
                                            "screening_frequencies": list(result["settings"].get('frequencies', [])),
                                            "settings": monitor_settings(current, result["settings"]),
-                                           "error_count": len(result.get("errors", []))}
-                        # Prune after merging the watchlist below, so replacing
-                        # the daily pool does not erase unexamined US signals.
+                                           "error_count": len(result.get("errors", [])), **buy_fields}
+                        # 合并以下监控列表后清理，因此替换每日池不会清除未检查的US信号。
                         current["last_attempt_key"] = None
                         current['next_check_at'] = 0
                         if not same_run:
@@ -1851,6 +1876,7 @@ class SignalMonitor:
                             current["retry_symbols"] = {}
                             current["selection_checks"] = retained
                         suspend_pending(current, pending, previous_checks, int(now.timestamp()))
+                        remember_point_checks(current, result, self.now().timestamp())
                         for period in recheck_periods:
                             key=f"{_symbol_key(period)}:{period['frequency']}"
                             if key not in current['selection_checks']:
@@ -1870,8 +1896,7 @@ class SignalMonitor:
             self._consume_monitor()
             if not self._control_is_current(control_version):
                 return
-            # An unavailable A-share calendar must not stop live US/HK/crypto
-            # checks. Daily scans still require their own verified A clock.
+            # 无法使用的A股日历仍需要继续进行US/HK/crypto检查。每日扫描仍然需要使用经过验证的A时钟来进行。
             try:
                 cutoff = closed_bar_cutoff("a", "", now, "5m")
                 daily_error = ""
@@ -1895,7 +1920,7 @@ class SignalMonitor:
                     "frequencies", ["5m"],
                 )
             trigger_period = next(
-                (period for period in ("1m", "5m", "30m") if period in periods),
+                (period for period in SCREENING_PERIODS if period in periods),
                 "5m",
             )
             trigger_cutoff = cutoff if trigger_period == "5m" else None
@@ -1907,7 +1932,7 @@ class SignalMonitor:
             self._tick_lock.release()
 
     def _consume_screening_increment(self, manual, control_version, now):
-        """Import only membership, never signals, from audited committed records."""
+        """仅导入会员信息，绝不接受来自已审核确认记录的信号。"""
         from .monitor_incremental import audited_members
         identity = manual.get('run_id')
         version = (identity, manual.get('source_revision'), manual.get('result_reader_revision'),
@@ -1919,7 +1944,8 @@ class SignalMonitor:
             cursor = state.get('screening_monitor_cursor') or {}
             seed = state.get('seed') or {}
             budget_stopped = manual.get('status') == 'cancelled' and manual.get('stop_reason') == 'time_budget'
-            eligible = (identity and (manual.get('status') in ACTIVE or budget_stopped)
+            eligible = (identity and screens_pool_period(manual.get('settings', {}))
+                        and (manual.get('status') in ACTIVE or budget_stopped)
                         and manual.get('source_current') is True
                         and identity != seed.get('run_id'))
             if not eligible:
@@ -1928,14 +1954,12 @@ class SignalMonitor:
                 obsolete = cursor.get('version', [None])[0] != identity or manual.get('source_current') is False
                 if terminal_failure or obsolete:
                     changed = bool(seed.pop('incremental_screening_symbols', None))
-                    changed |= self._discard_screening_minute_overrides(state, (cursor.get('version') or [None])[0])
                     if changed:
                         self._save()
                 return
             after = cursor.get('completed', 0) if tuple(cursor.get('version', [])) == version else 0
             if tuple(cursor.get('version', [])) != version:
                 changed = bool(seed.pop('incremental_screening_symbols', None))
-                changed |= self._discard_screening_minute_overrides(state, (cursor.get('version') or [None])[0])
                 if changed:
                     self._save()
             if manual.get('completed', 0) <= after:
@@ -1960,7 +1984,8 @@ class SignalMonitor:
         if any(manual.get(field) is not None and result.get(field) != manual[field]
                for field in ('source_revision', 'result_reader_revision', 'selection_policy_version')):
             return
-        members, admitted_periods = audited_members(result)
+        buy_evidence = {}
+        members, admitted_periods = audited_members(result, buy_evidence=buy_evidence)
         with self._lock:
             state = self._load()
             if not self._control_is_current(control_version) or not state['enabled']:
@@ -1978,35 +2003,46 @@ class SignalMonitor:
             previous = state.get('screening_monitor_cursor') or {}
             if tuple(previous.get('version', [])) != version:
                 seed['incremental_screening_symbols'] = {}
+            from chanlun.screening import enabled as fixed_roles
+            if fixed_roles(result.get('settings', {})) or fixed_roles(seed.get('settings', {})):
+                revision = result.get('source_revision')
+                exits = buy_exits(seed, revision)
+                for key in tuple(members):
+                    proof = buy_evidence.get(key)
+                    if (proof is None or covers_buy_proof(exits.get(key), proof)
+                            or live_buy_verdict(state, key, revision, proof) is False):
+                        del members[key]
+                        admitted_periods.pop(key, None)
+                    else:
+                        proofs = seed.setdefault('buy_pool_evidence', {})
+                        proofs[key] = merge_buy_proofs(proofs.get(key), proof)
+                        for period, fact in proof.get("periods", {}).items():
+                            check = state.get('selection_checks', {}).get(f'{key}:{period}', {})
+                            if check.get('cutoff') == fact['cutoff'] and check.get('input_fingerprint') != fact.get('input_fingerprint'):
+                                state['force_pending_symbols'] = sorted(set(state.get('force_pending_symbols', ())) | {key})
             periods = deepcopy(previous.get('periods', {})) if tuple(previous.get('version', [])) == version else {}
             for key, frequencies in admitted_periods.items():
                 periods[key] = sorted(set(periods.get(key, [])) | set(frequencies))
-                if '1m' in frequencies:
-                    monitor_requests.add(state, key, f'screening:{identity}', {
-                        'source': 'screening', 'run_id': identity,
-                        'revision': result.get('source_revision'), 'through': result.get('results_through')})
             incremental = seed.setdefault('incremental_screening_symbols', {})
             for key, member in members.items():
                 if key not in seed['codes'] and key not in incremental:
-                    # Admission is a notification boundary. Historical points
-                    # remain visible after live verification without a backfill.
+                    # 保持入场时钟用于调度和非点警报。
+                    # 点的交付由其原始市场截止时间决定。
                     state.setdefault('notification_symbol_since', {})[key] = int(now.timestamp())
                 incremental[key] = member
             state['screening_monitor_cursor'] = {'version': list(version),
                                                  'completed': result.get('results_through', after),
                                                  'periods': periods}
+            remember_point_checks(state, result, self.now().timestamp())
             if members:
                 state['next_check_at'] = 0
             self._save()
             if result.get('results_through', after) < result.get('completed', 0):
                 self._wake.set()
 
-    @staticmethod
-    def _discard_screening_minute_overrides(state, run_id):
-        return monitor_requests.discard_screening(state, run_id)
 
     def _sync_watchlist(self):
-        """Keep user-selected symbols under observation before a signal exists."""
+        """在信号生成前，保持用户选定的符号处于监控状态。"""
         with self._lock:
             state = self._load()
             if not state['enabled'] or self._stop.is_set():
@@ -2091,13 +2127,6 @@ class SignalMonitor:
             scope_pruned |= len(kept_errors) != len(previous_errors)
             if 'errors' in state:
                 state['errors'] = kept_errors
-            for name in ('minute_force_pending', 'active_minute_override_tokens'):
-                previous = state.get(name, {})
-                kept = {key: value for key, value in previous.items()
-                        if key in pool and '1m' in _monitor_periods(scope_state, key)}
-                scope_pruned |= len(kept) != len(previous)
-                if name in state:
-                    state[name] = kept
             checks = {key: item for key, item in state["selection_checks"].items()
                       if item.get("symbol") in pool and (key.rsplit(":", 1)[-1] in frequencies
                           or state['holding_risk_plans'].get(key,{}).get('active'))}
@@ -2109,6 +2138,7 @@ class SignalMonitor:
                     and not scope_pruned and not source_recovered):
                 return
             new_holdings = set(held_keys) - set(state["holding_symbols"])
+            changed_holdings = set(held_keys) ^ set(state["holding_symbols"])
             state["holding_notification_since"] = {key: value for key, value in state["holding_notification_since"].items()
                                                    if key in held_keys}
             for key in new_holdings:
@@ -2116,7 +2146,7 @@ class SignalMonitor:
             seed.update(screening_symbols=base, symbols=symbols, codes=sorted(pool),
                         watchlist_count=len(watch), holding_count=len(holdings))
             state["holding_symbols"] = held_keys
-            state["force_pending_symbols"] = sorted((set(state.get("force_pending_symbols", [])) | new_holdings
+            state["force_pending_symbols"] = sorted((set(state.get("force_pending_symbols", [])) | changed_holdings
                                                       | (set(held_keys) if source_recovered else set())) & set(pool))
             state["signals"] = {k: v for k, v in state["signals"].items() if _symbol_key(v) in pool
                                 and (v.get("signal_type") != "consolidation_divergence" or _symbol_key(v) in held_keys)}
@@ -2128,8 +2158,6 @@ class SignalMonitor:
                 state.get('deferred_monitor_periods', {}).items() if key in pool}
             state['attempted_monitor_periods'] = {key: value for key, value in
                 state.get('attempted_monitor_periods', {}).items() if key.rsplit(':', 1)[0] in pool}
-            for name in ('minute_cadence_checkpoints', 'minute_force_pending'):
-                state[name] = {key: value for key, value in state.get(name, {}).items() if key in pool}
             state['monitor_pending_deadlines'] = {key: value for key, value in state.get('monitor_pending_deadlines', {}).items()
                                                    if key.rsplit(':', 1)[0] in pool}
             state["next_check_at"] = 0
@@ -2218,24 +2246,21 @@ class SignalMonitor:
                 phase = "morning"
             else:
                 return
+            # 跨日运行仍由原定时记录持有，直到该批次结束。
+            if manual["status"] in ACTIVE:
+                return
             daily = state["daily"]
             if daily.get("session") != session:
                 daily = state["daily"] = {"session": session}
             phase_state = daily.get(phase, {})
             phase_settings = deepcopy(settings['screening'])
-            if phase == 'morning' and phase_settings.get('strategy') == 'direct_structural':
-                phase_settings['frequencies'] = ['5m', '30m']
-                phase_settings.pop('minimum_operating_frequency', None)
-            from chanlun.screening.timeframe_policy import screening_settings
-            phase_settings = screening_settings(phase_settings)
             compatible_completed = (
                 manual.get('status') == 'completed' and not all_periods_failed(manual)
                 and manual.get('cutoffs', {}).get('5m') == cutoff
                 and {**manual.get('settings', {}), **({'timeframe_policy': phase_settings['timeframe_policy']}
                     if phase_settings.get('timeframe_policy') else {})} == phase_settings)
             if compatible_completed and manual.get('source_current'):
-                # A manually refreshed run may have replaced an already
-                # completed scheduled run. Remember its actual identity.
+                # 手动更新的运行任务可能会替换已经完成的预定任务。请记住其真实的身份。
                 updated = {**phase_state, 'run_id':manual['run_id'], 'status':'completed'}
                 cleared = self._clear_start_failure('daily',state)
                 if updated != phase_state or cleared:
@@ -2246,11 +2271,11 @@ class SignalMonitor:
             revision = manual.get('current_source_revision')
             if (phase_state.get('status') == 'completed' and compatible_completed
                     and manual.get('source_current') is False and manual.get('frozen_native_review')
+                    and not manual.get('refresh_at_next_schedule')
                     and revision and manual.get('source_revision') and manual['source_revision'] != revision
                     and phase_state.get('source_recovery_revision') != revision):
-                # Frozen completed results intentionally omit old-rule previews.
-                # Rebuild once under the new rules instead of leaving that view
-                # empty indefinitely. Scheduled scans run until completion.
+                # “Frozen”模式的完成结果中，故意省略了按照旧规则生成的预览内容。
+                # 请在新的规则下重新进行重建操作，而不是让那个视图保持空白状态。计划中的扫描将持续进行直到完成为止。
                 phase_state = {**phase_state, 'run_id':manual['run_id'], 'status':'updating',
                     'attempts':0, 'retry_at':0, 'source_recovery_revision':revision,
                     'refresh_reason':'rules_updated'}
@@ -2261,12 +2286,9 @@ class SignalMonitor:
                     self._save()
                 self._startup_retries.pop('daily',None)
                 return
-            if manual["status"] in ACTIVE:
-                return
             recovery = getattr(self.screening, '_automatic_recovery', None)
             if recovery is not None and recovery.pending(manual):
-                # Let the same-run recovery owner authenticate and resume the
-                # committed prefix before a daily retry replaces latest.json.
+                # 让同运行恢复所有者在每日重试替换latest.json之前认证并恢复已提交的前缀。
                 return
             revision=manual.get('current_source_revision')
             if (manual.get('status') in {'failed','interrupted','cancelled'}
@@ -2275,8 +2297,7 @@ class SignalMonitor:
                     and (str(manual.get('error','')).startswith('RuntimeError: Screening source changed')
                          or manual.get('status') == 'cancelled' and manual.get('stop_reason') == 'policy_update')
                     and phase_state.get('source_recovery_revision')!=revision):
-                # A deployment interruption is not a failed data attempt. Give
-                # the new code one normal retry budget, once per revision.
+                # 部署中断并不表示数据传输失败了。请为新代码提供一个正常的重试次数限制，每次修订版本只能重试一次。
                 phase_state.update(attempts=0,retry_at=0,source_recovery_revision=revision)
                 daily[phase]=phase_state
                 self._save()
@@ -2286,8 +2307,7 @@ class SignalMonitor:
             expected_daily = deepcopy(daily)
             expected_run = state.get('active_monitor_run')
             expected_processed = state.get('processed_run')
-        # Status can inspect files, process ownership and calendars. It must
-        # not keep page reads and controls behind the monitor state lock.
+        # 状态可以检查文件、进程所有权和日历。它不得在监控状态锁后保留页面读取和控制。
         monitor_status = self.monitor.status()
         with self._control_lock:
             with self._lock:
@@ -2299,7 +2319,7 @@ class SignalMonitor:
                     return
                 if (monitor_status["status"] in ACTIVE or (monitor_status.get("run_id") == state.get("active_monitor_run")
                         and monitor_status.get("run_id") != state.get("processed_run"))):
-                    # Finish the last intraday check before the full-market scan.
+                    # 完成全天候扫描前的最后一次日内检查。
                     return
                 settings=phase_settings
                 context={'control':control_version,'session':session,'phase':phase}
@@ -2307,6 +2327,14 @@ class SignalMonitor:
                     return
             try:
                 options = {}
+                if settings['scope'] in {'all_a', 'all_a_watchlist'}:
+                    options['scheduled_cutoff'] = cutoff
+                    if (self._discovery is not None and '5m' in settings['frequencies']
+                            and cutoff <= now.timestamp() < cutoff + NOTIFICATION_LIFETIME):
+                        try:
+                            options['verified_close_codes'] = self._discovery.rotation.verified_close_codes(cutoff)
+                        except (OSError, sqlite3.Error):
+                            LOG.warning('未能读取同一收盘的轮巡记录，定时选股继续使用原排序')
                 if phase_state.get('refresh_reason') in {'rules_updated', 'timeframe_policy_updated'}:
                     options['external_notifications'] = False
                 launched = self.screening.start(settings, **options)
@@ -2341,12 +2369,11 @@ class SignalMonitor:
                     and state.get('active_seed')==seed.get('run_id')
                     and not status.get('cancel_requested'))
 
-        # Paused or unrelated work must not wait for another control's cleanup.
+        # 暂停或无关的工作不应等待其他控制的清理完成。
         with self._lock:
             if not current(self._load()):
                 return
-        # Serialize cancellation with enable/pause, while keeping state reads
-        # and check-now requests independent of worker cancellation I/O.
+        # 使用enable/pause来序列化取消操作，同时确保状态读取和即时检查请求与工作者取消操作相互独立I/O.
         with self._control_lock:
             with self._lock:
                 state=self._load()
@@ -2355,29 +2382,31 @@ class SignalMonitor:
                 seed=state.get('seed') or {}
                 unfinished = set(state.get('active_symbols', [])) - set(state.get('active_consumed_symbols', []))
                 if unfinished & set(state.get('holding_symbols', [])):
-                    # A holding already admitted to this run gets a complete
-                    # attempt before another market's ordinary work can yield it.
+                    # 那些已经承认参与此次操作的“持仓者”，将有机会在另一个市场开始正常交易之前，获得一次完整的交易机会。
                     return
-                # A durable intent survives a restart before the cancel flag
-                # is written. Never overlap two private runs.
+                # 即使在取消标志被设置之前，持久性的意图仍然会持续存在。切勿让两个私有的运行过程相互重叠。
                 requested=state.get('yielding_monitor_run')==identity
                 if not requested:
                     if state.get('background_empty_yields',0)>=1 and not status.get('completed',0):
-                        # Allow one committed result after an empty preemption.
+                        # 允许在空预emption后提交一个已确认的结果。
                         return
-                    scope_index = build_minute_scope_index(state)
+
+                    revision = status.get('current_source_revision') or status.get('source_revision')
+                    screening_due = due_point_checks(state, revision, now.timestamp())
                     for symbol in seed.get('symbols',[]):
-                        revision = status.get('current_source_revision') or status.get('source_revision')
-                        available = self._schedulable_periods(state, symbol, revision, now, scope_index)
+                        available = _available_monitor_periods(state, _symbol_key(symbol), revision)
                         if not available:
                             continue
-                        frequency = next(f for f in ('1m', '5m', '30m') if f in available)
+                        frequency = next(f for f in SCREENING_PERIODS if f in available)
                         try:
                             closed=closed_bar_cutoff(symbol['market'],symbol['code'],now,frequency)
                         except (ValueError,OSError):
                             continue
-                        attempted=state['attempted_cutoffs'].get(_symbol_key(symbol))
-                        if _recent_clock(now,closed,frequency) and (attempted is None or closed>attempted):
+                        key = _symbol_key(symbol)
+                        attempted = state['attempted_cutoffs'].get(key)
+                        recent_point = (available.intersection(screening_due.get(key, ())) and key not in unfinished
+                                        and now.timestamp() >= self._notification_retry_after.get(key, 0))
+                        if recent_point or _recent_clock(now,closed,frequency) and (attempted is None or closed>attempted):
                             requested=True
                             break
                 if not requested:
@@ -2389,7 +2418,7 @@ class SignalMonitor:
             self._wake.set()
 
     def _yield_live_for_priority(self, now, status, control_version, expected_seed, expected_run):
-        """Let key periods interrupt minute work and rotate a slow batch tail."""
+        """让关键时期中断分钟级工作并旋转一个慢速批次尾部。"""
         with self._control_lock:
             with self._lock:
                 state = self._load()
@@ -2408,27 +2437,28 @@ class SignalMonitor:
                 unfinished = set(state.get('active_symbols', [])) - set(state.get('active_consumed_symbols', []))
                 if unfinished & held:
                     return
-                active_lanes = state.get('active_service_lanes', {})
-                cold_batch = bool(active_lanes) and all(lane == 'cold' for lane in active_lanes.values())
                 elapsed = now.timestamp() - state.get('active_scheduled_at', now.timestamp())
-                urgent = {key for key in self._pending_notification_symbols(state, now.timestamp())
+                revision = status.get('current_source_revision') or status.get('source_revision')
+                screening_due = due_point_checks(state, revision, now.timestamp())
+                urgent = {key for key in self._pending_notification_symbols(state, now.timestamp(), screening_due)
                           if now.timestamp() >= self._notification_retry_after.get(key, 0)}
-                short_wait = bool(held - unfinished) or cold_batch or bool(urgent)
+                short_wait = bool(held - unfinished) or bool(urgent)
                 if elapsed < (MONITOR_HOLDING_WAIT_SECONDS if short_wait else MONITOR_LIVE_SLICE_SECONDS):
                     return
-                revision = status.get('current_source_revision') or status.get('source_revision')
                 waiting = False
                 priority_waiting = []
-                scope_index = build_minute_scope_index(state)
-                decisions = {}
+                checking_notification = False
+
+
                 for symbol in seed.get('symbols', []):
                     key = _symbol_key(symbol)
-                    for frequency in self._schedulable_periods(state, symbol, revision, now, scope_index, decisions):
+                    for frequency in _available_monitor_periods(state, _symbol_key(symbol), revision):
                         try:
                             target = closed_bar_cutoff(symbol['market'], symbol['code'], now, frequency)
                         except (ValueError, OSError):
                             continue
-                        if not _recent_clock(now, target, frequency):
+                        recent_point = frequency in screening_due.get(key, ()) and key in urgent
+                        if not _recent_clock(now, target, frequency) and not recent_point:
                             continue
                         period_key = f'{key}:{frequency}'
                         check = state['selection_checks'].get(period_key, {})
@@ -2440,26 +2470,28 @@ class SignalMonitor:
                                 and (retry.get('failures', 0) >= MONITOR_MAX_FAILURES
                                      or (retry.get('retry_at') or 0) > now.timestamp())):
                             continue
-                        needed = (check.get('revision') != revision or check.get('cutoff') != target
-                                  or key in urgent or frequency == '1m' and key in state.get('minute_force_pending', {}))
-                        lane = task_lane(frequency, decisions.get(key, {}))
-                        slice_due = (elapsed >= MONITOR_LIVE_SLICE_SECONDS or cold_batch and lane == 'hot'
-                                     or (key in held or key in urgent) and elapsed >= MONITOR_HOLDING_WAIT_SECONDS)
+                        wants_period = (frequency in screening_due.get(key, ()) or (key, frequency) in self._notification_rechecks)
+                        priority_period = key in urgent and wants_period
+                        checking_notification |= in_flight and key in unfinished and wants_period
+                        needed = (check.get('revision') != revision or check.get('cutoff') != target or priority_period)
+                        slice_due = (elapsed >= MONITOR_LIVE_SLICE_SECONDS
+                                     or (key in held or priority_period) and elapsed >= MONITOR_HOLDING_WAIT_SECONDS)
                         if not in_flight and needed and slice_due:
                             waiting = True
-                            if key in held or key in urgent and (key,frequency) in self._notification_rechecks:
-                                priority_waiting.append((0 if key in held and frequency=='1m' else 1 if key in held else 2,
+                            if key in held or key in urgent and ((key,frequency) in self._notification_rechecks
+                                                                 or recent_point):
+                                priority_waiting.append((0 if key in held else 1,
                                                          period_key,[revision,target]))
-                if not waiting:
+                if not waiting or (checking_notification and elapsed < MONITOR_LIVE_SLICE_SECONDS
+                                   and not any(tier == 0 for tier, _, _ in priority_waiting)):
                     return
                 unfinished = set(state.get('active_symbols', [])) - set(state.get('active_consumed_symbols', []))
                 counts = state.setdefault('live_slice_yields', {})
                 fingerprints = {key: json.dumps([(period, state.get('active_period_targets', {}).get(f'{key}:{period}'))
                                                  for period in sorted(active_periods.get(key, []))])
                                 for key in unfinished}
-                # A cold period gets one rotation, then an uninterrupted
-                # attempt. Its own cutoff, not the faster symbol clock, guards
-                # against frequent minute ticks killing the same work forever.
+                # 一段寒冷的时期过后，就会有一次完整的尝试机会。这个“截止时间”是独立的，并非那个更快的“目标”时钟所设定的。
+                # 这样的机制可以避免频繁出现的微小时间差导致同样的工作永远无法完成的情况发生。
                 priority_yields = state.setdefault('priority_slice_yields', {})
                 fresh_priorities = {scope: token for _, scope, token in priority_waiting
                                     if priority_yields.get(scope) != token}
@@ -2469,16 +2501,9 @@ class SignalMonitor:
                     if not fresh_priorities or any(rescues.get(key) == [revision, token]
                                                    for key, token in protected.items()):
                         return
-                    # Permit one urgent rescue, then let the interrupted target
-                    # finish even if faster holding clocks keep advancing.
+                    # 每个受保护的慢任务只允许被同一轮优先任务打断一次。
                     rescues.update({key: [revision, token] for key, token in fingerprints.items()})
-                # A protected slow attempt cannot suppress a new holding clock
-                # or an explicit notification proof indefinitely. Each such
-                # target gets one priority handoff, subject to the slow target's
-                # bounded rescue above; new minute clocks cannot starve it.
-                # One handoff admits all currently waiting priority periods.
-                # Recording only one would allow the remaining periods to
-                # cancel the same slow attempt repeatedly at the same clock.
+                # 一次记录所有获准优先运行的周期，避免它们轮流打断同一慢任务。
                 priority_yields.update(fresh_priorities)
                 counts.update(fingerprints)
                 state.setdefault('live_yielded_periods', {}).update(
@@ -2495,38 +2520,22 @@ class SignalMonitor:
                 monitor.cancel()
             self._wake.set()
 
-    def _schedulable_periods(self, state, symbol, revision, now, scope_index, decisions=None):
-        """Select independent jobs; linked evidence remains inside the 5m task."""
-        key = _symbol_key(symbol)
-        available = _available_monitor_periods(state, key, revision)
-        if '1m' not in available:
-            return available
-        try:
-            closed = closed_bar_cutoff(symbol['market'], symbol['code'], now, '1m')
-        except (ValueError, OSError):
-            # The ordinary calendar-error path owns diagnostics and retries.
-            return available
-        request = self._notification_rechecks.get((key, '1m'), {})
-        decision = minute_cadence(state, key, revision, closed,
-            manual_override=state['force'] or key in state.get('minute_force_pending', {}),
-            notification_recheck=bool(request and request.get('expires', 0) > now.timestamp()),
-            scope_index=scope_index)
-        if decisions is not None:
-            decisions[key] = decision
-        return available if decision['eligible'] else available - {'1m'}
 
     def _refresh_suspension_status(self,state,now):
-        from chanlun.screening.suspension_status import fund_halt
+        from chanlun.screening.sse_suspensions import fund_halt
         paused={}
         for symbol in (state.get('seed') or {}).get('symbols',[]):
             if symbol.get('market','a')!='a' or not symbol['code'].startswith('SH.5'):
                 continue
             key=_symbol_key(symbol)
             for period in independent_monitor_periods(state,key):
-                try:target=closed_bar_cutoff('a',symbol['code'],now,period)
-                except (ValueError,OSError):continue
+                try:
+                    target=closed_bar_cutoff('a',symbol['code'],now,period)
+                except (ValueError,OSError):
+                    continue
                 fact=fund_halt(symbol['code'],now,cutoff=target)
-                if fact:paused.setdefault(key,{})[period]={**fact,'name':symbol.get('name',symbol['code'])}
+                if fact:
+                    paused.setdefault(key,{})[period]={**fact,'name':symbol.get('name',symbol['code'])}
         changed=state.get('suspended_periods',{})!=paused
         state['suspended_periods']=paused
         old_errors=state.get('errors',[])
@@ -2538,25 +2547,12 @@ class SignalMonitor:
                 _clear_period_retries(state,_symbol_key(row),{row['frequency']})
         changed |= old_errors!=state['errors']
         if not state['errors'] and state.get('last_error')=='部分标的行情或计算异常，请查看问题列表':
-            state['last_error']='';changed=True
-        if changed:self._save()
+            state['last_error']=''
+            changed=True
+        if changed:
+            self._save()
 
-    def _initialize_minute_cadence(self, state, revision):
-        """Adopt existing verified checks once; later seeds still get a first check."""
-        if state.get('minute_cadence_policy_version') == 1 or not revision:
-            return
-        for key in (state.get('seed') or {}).get('codes', []):
-            check = state['selection_checks'].get(f'{key}:1m', {})
-            record_minute_checkpoint(state, key, revision, check.get('cutoff'))
-        state['minute_cadence_policy_version'] = 1
-        self._save()
 
-    @staticmethod
-    def _acknowledge_minute_override(state, symbols, periods_for):
-        active = state.get('active_minute_override_tokens', {})
-        for key in symbols:
-            if '1m' in periods_for(key) and key in active:
-                monitor_requests.acknowledge(state, key, active[key])
 
     def _schedule_monitor(self, now, cutoff, control_version=None):
         self._busy_poll = False
@@ -2574,12 +2570,12 @@ class SignalMonitor:
                 with self._lock:
                     state = self._load()
                     if any(state.get('monitor_queue_counts', {}).values()):
-                        state['monitor_queue_counts'] = {'hot': 0, 'critical': 0, 'cold': 0}
+                        state['monitor_queue_counts'] = {'critical': 0}
                         self._save()
 
     def _plan_monitor(self, now, cutoff, control_version=None):
-        # The daily scan may have started earlier in this same scheduler tick.
-        # Read its current state before choosing the live worker budget.
+        # 当日扫描可能在同一调度器周期中更早开始。
+        # 读取其当前状态再选择实时工作者预算。
         with self._lock:
             state = self._load()
             if not state['enabled'] or self._stop.is_set():
@@ -2605,17 +2601,31 @@ class SignalMonitor:
                     demand = (len(live_active) + state.get('pending_live_tasks', 0)
                               + min(2, len(active - live_active) + state.get('pending_background_tasks', 0))) if state['enabled'] else 0
                     if monitor_status.get('phase')=='source_preparation':
-                        # Native history preparation does not use CL workers.
-                        # Keep two slots for a prompt live handoff instead of
-                        # reserving a full calculation wave during provider I/O.
+                        # 本地历史准备过程并不使用CL线程。
+                        # 保持两个槽位用于提示的实时交接，而不是在提供者I/O期间预留完整的计算波。
                         demand=min(2,demand)
                     pressure = state.get('monitor_service_pressure', {})
                     boosted = bool(demand and pressure.get('overdue_pressure'))
                     if boosted:
                         demand = min(demand, pressure.get('required_workers', demand))
                     holding_demand = len(active & set(state.get('holding_symbols', [])))
+                    current_codes = monitor_status.get('current_codes')
+                    running_count = len(current_codes) if isinstance(current_codes, list) else None
+                    total, completed = monitor_status.get('total'), monitor_status.get('completed')
+                    if (manual['status'] not in ACTIVE and monitor_status['status'] == 'running'
+                            and monitor_status.get('phase') == 'screening' and expected_run
+                            and expected_run == monitor_status.get('run_id') == state.get('active_monitor_run')
+                            and type(total) is int and total > 0 and type(completed) is int
+                            and 0 <= completed <= total and running_count is not None
+                            and running_count <= total - completed):
+                        # 当前批次内的持仓、待发通知和其他任务都占用剩余数中的一个名额。
+                        # 待结果交接时保留一席，下批启动会根据最新的优先任务重新发布需求。
+                        demand = min(demand, max(1, total - completed))
+                    if not state['enabled']:
+                        running_count = 0
                 self._monitor_capacity(max(1, demand) if demand else 0, manual['status'] in ACTIVE,
-                                       overdue_pressure=boosted, service_estimate=pressure, holding_demand=holding_demand)
+                                       overdue_pressure=boosted, service_estimate=pressure, holding_demand=holding_demand,
+                                       running_count=running_count)
             self._yield_live_for_priority(now, monitor_status, control_version,
                                           expected_seed, expected_run)
             self._yield_background_for_live(now,monitor_status,control_version,
@@ -2636,47 +2646,42 @@ class SignalMonitor:
                 return
             self._refresh_suspension_status(state,now)
             trigger_period = next(
-                (period for period in ("1m", "5m", "30m")
+                (period for period in SCREENING_PERIODS
                  if period in seed.get("settings", {}).get("frequencies", ())),
                 "5m",
             )
-            # Keep the completed pool and holdings live while audited members
-            # arrive from the full scan. Share capacity through smaller batches
-            # and fewer workers, retaining the prior seed as the baseline.
+            # 在经过审核的成员们完成扫描后，仍需保持已完成的池子和“持仓”信息处于活跃状态。通过更小的批次和更少的工作人员来分配产能，同时保留之前的初始状态作为基准。
             screening_active = manual["status"] in ACTIVE
             if (monitor_status.get("run_id") == state.get("active_monitor_run")
                         and monitor_status.get("run_id") != state.get("processed_run")):
                 return
             reference = monitor_status if monitor_status.get("run_id") else manual
             revision = reference.get('current_source_revision') or reference.get('source_revision')
-            if reference.get('source_current') is True:
-                self._initialize_minute_cadence(state, revision)
             if reference.get("source_current") is False:
-                # Latch the target version, not a failed run ID. A run that
-                # dies before recording its source hash must not force an
-                # unlimited succession of whole-pool rescans.
+                # 按目标源码版本安排一次全池复核，避免批次提前失败后反复扫描。
                 target_revision = reference.get("current_source_revision") or reference.get("source_revision") or "unknown"
                 if state.get("source_recheck_revision") != target_revision:
                     state["source_recheck_revision"] = target_revision
                     state["force"] = True
             waiting_interval = (not state["force"] and not state.get("pending_symbols_count")
                                 and now.timestamp() < state.get("next_check_at", 0))
-            urgent=self._pending_notification_symbols(state,now.timestamp())
+            screening_due = due_point_checks(state, revision, now.timestamp())
+            urgent = self._pending_notification_symbols(state, now.timestamp(), screening_due)
             cutoffs, errors, pending, retries, recent = {}, [], [], set(), set()
             closing_delivery = set()
             due_retry_periods, due_notification_periods = {}, {}
             revision_only_periods = {}
-            scope_index = build_minute_scope_index(state)
+            scope_index = monitor_scope_index(state)
             schedulable_periods = {}
-            minute_decisions = {}
+
             previous_calendar_errors = {_symbol_key(error) for error in state.get("schedule_errors", [])}
             for symbol in seed["symbols"]:
                 key = _symbol_key(symbol)
-                available = self._schedulable_periods(state, symbol, revision, now, scope_index, minute_decisions)
+                available = _available_monitor_periods(state, _symbol_key(symbol), revision)
                 if not available:
                     continue
                 schedulable_periods[key] = available
-                symbol_trigger = next(f for f in ('1m', '5m', '30m') if f in available)
+                symbol_trigger = next(f for f in SCREENING_PERIODS if f in available)
                 try:
                     closed = (cutoff if symbol["market"] == "a" and cutoff is not None and symbol_trigger==trigger_period
                               else closed_bar_cutoff(symbol["market"], symbol["code"], now, symbol_trigger))
@@ -2710,35 +2715,30 @@ class SignalMonitor:
                 due_retry_periods[key] = due_periods
                 due = bool(due_periods)
                 urgent_periods = {period for symbol_key, period in self._notification_rechecks if symbol_key == key}
+                urgent_periods.update(screening_due.get(key, ()))
                 due_notification_periods[key] = (urgent_periods - blocked_periods
                     if now.timestamp() >= self._notification_retry_after.get(key, 0) else set())
                 urgent_due = bool(due_notification_periods[key])
-                # Inspect the cached session clock even during the idle wait.
-                # New candles and already-due retries take priority over idle
-                # polling. Another batch cannot extend a symbol's backoff.
+                # 检查缓存会话时钟，即使在空闲等待期间也进行。
+                # 新K线和已到期的回试请求优先于空闲的轮询。另一批不能延长符号的回退时间。
                 deferred = set(state.get('deferred_monitor_periods', {}).get(key, [])) & available
-                minute_override = '1m' in available and key in state.get('minute_force_pending', {})
-                minute_first_check = minute_decisions.get(key, {}).get('reason') == 'new_candidate'
-                # Another market's latest run may already use the new source,
-                # so a pool-wide source-current flag cannot own every period's
-                # first recheck. Admit only periods never checked/attempted at
-                # this revision; current attempts retain their normal backoff.
+                # 另一个市场的最新运行可能已使用新源，因此池-wide的源当前标志不能拥有每个周期的首次检查。仅允许从未检查/尝试过的周期；当前尝试保留其正常退避。
                 revision_periods = {frequency for frequency in available if revision and
                     state['selection_checks'].get(f'{key}:{frequency}', {}).get('revision') != revision
                     and state.get('attempted_monitor_periods', {}).get(f'{key}:{frequency}', {}).get('revision') != revision}
                 revision_due = bool(revision_periods)
-                ordinary_wakeup = (deferred or minute_override or minute_first_check or due or urgent_due
+                ordinary_wakeup = (deferred or due or urgent_due
                                    or is_recent and (attempted is None or closed > attempted))
                 ordinary_fresh = (state['force'] or key in previous_calendar_errors
                                   or key in state.get('force_pending_symbols', []) or deferred
-                                  or minute_override or minute_first_check or attempted != closed)
+                                  or attempted != closed)
                 if revision_due and not ((ordinary_fresh or due or urgent_due)
                                          and (not waiting_interval or ordinary_wakeup)):
                     revision_only_periods[key] = revision_periods
-                if waiting_interval and not (deferred or minute_override or minute_first_check or revision_due or due or urgent_due or is_recent and (attempted is None or closed > attempted)):
+                if waiting_interval and not (deferred or revision_due or due or urgent_due or is_recent and (attempted is None or closed > attempted)):
                     continue
                 fresh = (state["force"] or key in previous_calendar_errors or key in state.get("force_pending_symbols", [])
-                         or bool(deferred) or minute_override or minute_first_check or revision_due or attempted != closed)
+                         or bool(deferred) or revision_due or attempted != closed)
                 if fresh or due or urgent_due:
                     pending.append(symbol)
                     cutoffs[key] = closed
@@ -2755,8 +2755,7 @@ class SignalMonitor:
                     not state["selection_checks"].get(f"{symbol}:{period}", {}).get("error")
                     or state["selection_checks"].get(f"{symbol}:{period}", {}).get("revision") != calendar_revision
                     for symbol in failed_symbols for period in seed.get("settings", {}).get("frequencies", []))):
-                # This is the time of a failed calendar check, not a claimed
-                # closed bar. It suspends candidates without proving an exit.
+                # 现在正在进行日历检查，结果失败。所谓的“K线已收盘”其实并不存在。系统会暂停所有候选人的操作，而他们并未真正完成退出流程。
                 stamp = int(now.timestamp())
                 self._mark_selection_failures(failed_symbols, stamp, calendar_revision,
                                               cutoffs={symbol: stamp for symbol in failed_symbols})
@@ -2778,7 +2777,7 @@ class SignalMonitor:
                 key = _symbol_key(symbol)
                 available = schedulable_periods[key]
                 needed = []
-                for frequency in ('30m', '5m', '1m'):
+                for frequency in ('30m', '5m'):
                     if frequency not in available:
                         continue
                     if key in revision_only_periods and frequency not in revision_only_periods[key]:
@@ -2795,8 +2794,6 @@ class SignalMonitor:
                     explicitly_due = (state['force'] or key in state.get('force_pending_symbols', [])
                             or key in previous_calendar_errors or frequency in due_retry_periods.get(key, ()) or urgent_period
                             or frequency in deferred)
-                    explicitly_due |= frequency == '1m' and key in state.get('minute_force_pending', {})
-                    explicitly_due |= frequency == '1m' and minute_decisions.get(key, {}).get('reason') == 'new_candidate'
                     unchecked = (not revision or expected is None or check.get('error')
                                  or check.get('revision') != revision or check.get('cutoff') != expected)
                     already_attempted = (attempted_period.get('cutoff') == expected
@@ -2804,21 +2801,19 @@ class SignalMonitor:
                     if explicitly_due or unchecked and not already_attempted:
                         needed.append(frequency)
                 yielded_periods = state.get('live_yielded_periods', {}).get(key, [])
-                needed.sort(key=lambda frequency: (frequency == '1m', frequency in yielded_periods))
+                needed.sort(key=lambda frequency: frequency in yielded_periods)
                 if not needed and key not in state['attempted_cutoffs']:
-                    # A new pool can retain proof while rejecting an in-flight
-                    # scheduling baseline. Recheck one eligible period; cold
-                    # minute work has already been excluded from this set.
-                    needed = [next(f for f in ('1m', '5m', '30m') if f in available)]
+                    # 新的池可以保留证据，同时拒绝在运行中的调度基准。请重新检查其中一个符合条件的周期；因为冷启动分钟数已经从这个集合中排除掉了。
+                    needed = [next(f for f in SCREENING_PERIODS if f in available)]
                 planned_periods[key] = needed
-            # A quicker symbol clock or an old blanket deferral can make the
-            # symbol look fresh while every eligible period is already checked.
-            # Do not turn an empty plan back into an unsolicited minute task.
+            # 使用更快速的“目标”计时器，或者使用旧的延期工具，可以让“目标”看起来更加新鲜，同时所有符合条件的期限都已经得到了处理。
+            # 不要让一个空洞的计划重新变成一项不必要的任务。
             pending = [symbol for symbol in pending if planned_periods[_symbol_key(symbol)]]
             from .monitor_scan_priority import defer_to_screening
             deferred_closed=[symbol for symbol in pending if defer_to_screening(
                 state,manual,symbol,cutoffs.get(_symbol_key(symbol)),now.timestamp(),revision,scope_index,
-                urgent=bool(due_notification_periods.get(_symbol_key(symbol))))]
+                urgent=bool(due_notification_periods.get(_symbol_key(symbol))),
+                targets={p: planned_targets.get(f"{_symbol_key(symbol)}:{p}") for p in planned_periods[_symbol_key(symbol)]})]
             deferred_keys={_symbol_key(symbol) for symbol in deferred_closed}
             if state.get('closed_market_deferred_symbols',0)!=len(deferred_keys):
                 state['closed_market_deferred_symbols']=len(deferred_keys)
@@ -2831,10 +2826,9 @@ class SignalMonitor:
                     state.update(force=False, pending_symbols_count=0)
                     self._save()
                 return
-            if remember_pending(state, planned_periods, planned_targets, minute_decisions, revision, now.timestamp()):
+            if remember_pending(state, planned_periods, planned_targets, revision, now.timestamp()):
                 self._save()
-            # Eligible holdings precede both live and historical ordinary work;
-            # the remaining budget retains bounded retries and fair rotation.
+            # eligible holdings 在 live 和 historical 普通工作之前；剩余预算保留有上限的重试和公平轮转。
             backlog = len(pending)
             pending_keys={_symbol_key(symbol) for symbol in pending}
             forced = ({_symbol_key(s) for s in pending} if state["force"]
@@ -2845,7 +2839,7 @@ class SignalMonitor:
             historical_work = sum(len(value) for value in planned_periods.values()) - live_work
             demand = live_work + min(2, historical_work)
             available_capacity = min(cpu_capacity(), self._last_compute_limits.get('limit', cpu_capacity()))
-            pressure = service_pressure(state, planned_periods, planned_targets, minute_decisions,
+            pressure = service_pressure(state, planned_periods, planned_targets,
                                         recent, now.timestamp(), available_capacity, recurring_keys=recurring_recent)
             if pressure['overdue_pressure']:
                 demand = min(demand, pressure['required_workers'])
@@ -2855,47 +2849,38 @@ class SignalMonitor:
                           state['settings'].get('monitor_workers', MAX_WORKERS))
             mode='live' if live_pending else 'background'
             fair_plan = deepcopy({'symbols':pending, 'periods':planned_periods, 'targets':planned_targets,
-                'decisions':minute_decisions, 'urgent':urgent | warning_recheck_symbols(state), 'recent':recent, 'cutoffs':cutoffs,
+                'urgent':urgent | warning_recheck_symbols(state), 'recent':recent, 'cutoffs':cutoffs,
                 'period_costs':state.get('monitor_period_costs', {}),
                 'now':now.timestamp(), 'capacity':workers, 'cursor':state.get('monitor_fair_cursor', 0),
                 'state':{name:state.get(name, {}) for name in ('selection_checks', 'attempted_cutoffs',
                     'monitor_pending_deadlines', 'attempted_monitor_periods', 'holding_symbols', 'monitor_critical_cursor')},
-                'minute_requests':{key:monitor_requests.snapshot(state,key) for key in planned_periods},
                 'risk_periods':{key:sorted(_bound_risk_periods(state,key)) for key in planned_periods}})
-            fair_plan['state']['notification_priority_periods'] = notification_priority_periods(state)
+            fair_plan['state']['notification_priority_periods'] = notification_priority_periods(state, now=now.timestamp())
+            fair_plan['urgent_periods'] = {key: periods for key, periods in due_notification_periods.items() if periods}
+            manual_at = state.get('manual_check_at')
+            fair_plan['manual_checks'] = {key for key in forced if type(manual_at) is int
+                and any((state['selection_checks'].get(f'{key}:{period}', {}).get('checked_at') or 0) <= manual_at
+                        for period in planned_periods.get(key, ()))}
+            fair_plan['holdings_current'] = state.get('holding_source_current') is True
             tasks, fair_cursor, critical_cursor = self._fair_batch(fair_plan, workers)
             pending = [task['symbol'] for task in tasks]
-            queue_counts = Counter(task_lane(frequency, minute_decisions.get(key, {}))
+            queue_counts = Counter('critical'
                                    for key, frequencies in planned_periods.items() for frequency in frequencies)
             queue_counts.subtract(task['lane'] for task in tasks)
             cutoffs = {_symbol_key(symbol): cutoffs[_symbol_key(symbol)] for symbol in pending}
-            # Keep capacity for the waiting backlog when an urgent batch is
-            # small. The pool starts children only when it has an actual task;
-            # a smaller total queue or full-screening budget still trims it.
+            # 当紧急批次的数量较少时，应保留一定的等待容量。只有当确实有任务需要处理时，才会启动该池中的子任务；如果总队列长度较短或预算有限，则仍会进行任务调度。
             workers = min(workers, backlog)
             settings = {**seed["settings"], "scope": "symbols", "codes": [], "symbols": pending,
                         "workers": workers}
             settings.pop('watch_groups', None)
-            runtime_periods={_symbol_key(symbol):sorted({p['frequency'] for p in state['holding_risk_plans'].values()
-                if p.get('active') and f"{p['market']}:{p['code']}"==_symbol_key(symbol)}) for symbol in pending}
+            runtime_periods = {_symbol_key(symbol): sorted(_bound_risk_periods(state, _symbol_key(symbol))) for symbol in pending}
             runtime_periods={k:v for k,v in runtime_periods.items() if set(v)-set(seed['settings']['frequencies'])}
             due_periods={task['key']: [task['frequency']] for task in tasks}
             subset=any(set(due_periods[_symbol_key(s)]) != (set(seed['settings']['frequencies'])|set(runtime_periods.get(_symbol_key(s),[])))
                        for s in pending)
-            # A cached membership snapshot still bounds computation while the
-            # database recovers; publication separately requires current membership.
-            catalog_args={'holding_snapshot':list(state['holding_symbols'])}
-            force_generation = {'seed': seed['run_id'], 'revision': revision,
-                                'control': control_version, 'request': self._check_requests.get(None, 0)}
-            minute_overrides = {key: force_generation for key, periods in planned_periods.items()
-                                if state['force'] and '1m' in periods}
-            minute_snapshots = {}
-            for key, frequencies in due_periods.items():
-                if '1m' not in frequencies:
-                    continue
-                minute_snapshots[key] = monitor_requests.snapshot(state, key)
-                if key in minute_overrides:
-                    minute_snapshots[key]['sources']['recheck'] = deepcopy(force_generation)
+            # 持仓快照过期时交给批次重新读取。
+            catalog_args=({'holding_snapshot':list(state['holding_symbols'])}
+                          if state.get('holding_source_current') is True else {})
             launch={
                 'control_version':control_version,'seed':seed['run_id'],
                 'expected_run':expected_run,'expected_processed':expected_processed,
@@ -2911,8 +2896,6 @@ class SignalMonitor:
                 'notification_rechecks':set(cutoffs)&urgent,
                 'contract_generation':state.get('contract_check_generation', 0),
                 'source_revision': revision,
-                'minute_overrides': minute_overrides,
-                'minute_request_snapshots': minute_snapshots,
                 'fair_cursor': fair_cursor,
                 'critical_cursor': critical_cursor, 'fair_plan': fair_plan,
                 'service_lanes': {task['key']: task['lane'] for task in tasks},
@@ -2935,16 +2918,43 @@ class SignalMonitor:
 
     @staticmethod
     def _fair_batch(plan, capacity):
-        """Admit holdings first, then divide the remaining effective budget."""
+        """先接纳持仓，再分配剩余有效预算。"""
         recent = set(plan['recent'])
         held = set(plan['state'].get('holding_symbols', []))
         holdings = [s for s in plan['symbols'] if _symbol_key(s) in held]
         live = [s for s in plan['symbols'] if _symbol_key(s) not in held and _symbol_key(s) in recent]
         history = [s for s in plan['symbols'] if _symbol_key(s) not in held and _symbol_key(s) not in recent]
+        if plan.get('holdings_current') and any(
+                s['market'] == 'a' and _symbol_key(s) in recent
+                and type(plan['cutoffs'].get(_symbol_key(s))) is int
+                and 0 <= plan['now'] - plan['cutoffs'][_symbol_key(s)] < NOTIFICATION_LIFETIME
+                for s in plan['symbols']):
+            # 使用现有的市场日历；无法核对时保留原调度机会。
+            from chanlun.screening.markets import _calendar, _calendar_name
+            import pandas as pd
+            minute = pd.Timestamp(int(plan['now']) // 60 * 60, unit='s', tz='UTC')
+            closed = {}
+            retained = []
+            for symbol in history:
+                market, key = symbol['market'], _symbol_key(symbol)
+                targets = [plan['targets'].get(f'{key}:{period}') for period in plan['periods'].get(key, ())]
+                if (market in {'us', 'hk'} and key not in plan['urgent']
+                        and key not in plan.get('manual_checks', ()) and not plan.get('urgent_periods', {}).get(key)
+                        and targets and all(type(t) is int and 0 < t <= plan['now'] - NOTIFICATION_LIFETIME for t in targets)):
+                    if market not in closed:
+                        try:
+                            cal = _calendar(_calendar_name(market, symbol['code']), minute.year)
+                            closed[market] = not cal.is_open_on_minute(minute)
+                        except (KeyError, OSError, ValueError):
+                            closed[market] = False
+                    if closed[market]:
+                        continue
+                retained.append(symbol)
+            history = retained
         cursor = plan['cursor']
         critical = plan['state'].get('monitor_critical_cursor') or 0
-        options = dict(state=plan['state'], targets=plan['targets'], minute_decisions=plan['decisions'],
-                       urgent=plan['urgent'], now=plan['now'])
+        options = dict(state=plan['state'], targets=plan['targets'],
+                       urgent=plan['urgent'], urgent_periods=plan.get('urgent_periods'), now=plan['now'])
         limit = SignalMonitor._batch_limit(plan, capacity)
         tasks, cursor = plan_batch(holdings, plan['periods'], limit=limit, cursor=cursor,
                                    critical_cursor=critical, **options)
@@ -2967,7 +2977,7 @@ class SignalMonitor:
 
     @staticmethod
     def _trim_launch(launch, capacity):
-        """A lower live memory budget must not leave an oversized queued wave."""
+        """较低的内存占用预算不应导致队列中的任务数量过多。"""
         if launch.get('fair_plan'):
             plan = launch['fair_plan']
             if capacity == plan['capacity']:
@@ -2992,10 +3002,7 @@ class SignalMonitor:
             launch['waiting'] = set(plan['periods'])-chosen
             launch['deferred_periods'] = {key:[f for f in plan['periods'][key] if f not in due[key]] for key in chosen}
             launch['period_targets'] = {f"{task['key']}:{task['frequency']}":plan['targets'][f"{task['key']}:{task['frequency']}"] for task in tasks}
-            launch['minute_request_snapshots'] = {key:deepcopy(plan['minute_requests'][key]) for key in chosen if '1m' in due[key]}
-            for key, generation in launch['minute_overrides'].items():
-                if key in launch['minute_request_snapshots']:
-                    launch['minute_request_snapshots'][key]['sources']['recheck'] = deepcopy(generation)
+
             launch['notification_rechecks'] = chosen & set(plan['urgent'])
             launch['fair_cursor'], launch['critical_cursor'] = cursor, critical
             launch['service_lanes'] = {task['key']:task['lane'] for task in tasks}
@@ -3005,7 +3012,7 @@ class SignalMonitor:
             live_work = sum(len(fs) for key,fs in plan['periods'].items() if key in plan['recent'])
             launch['pending_live_tasks'] = live_work-len(live)
             launch['pending_background_tasks'] = sum(map(len,plan['periods'].values()))-live_work-len(chosen-live)
-            counts = Counter(task_lane(f,plan['decisions'].get(key,{})) for key,fs in plan['periods'].items() for f in fs)
+            counts = Counter('critical' for key,fs in plan['periods'].items() for f in fs)
             counts.subtract(task['lane'] for task in tasks)
             launch['queue_counts'] = dict(counts)
             return
@@ -3022,11 +3029,11 @@ class SignalMonitor:
         launch['settings']['symbols'] = symbols[:limit]
         launch['waiting'].update(removed)
         launch['notification_rechecks'].difference_update(removed)
-        launch['fair_cursor'] = (launch['fair_cursor'] - len(removed)) % len(SERVICE_PATTERN)
+        launch['fair_cursor'] = (launch['fair_cursor'] - len(removed)) % len(SCREENING_PERIODS)
         launch['pending_live_tasks'] += len(live_removed)
         launch['pending_background_tasks'] += len(removed - live_removed)
         launch['active_live_symbols'] = sorted(set(launch.get('active_live_symbols', [])) - removed)
-        for field in ('cutoffs', 'deferred_periods', 'minute_request_snapshots', 'service_lanes', 'service_deadlines'):
+        for field in ('cutoffs', 'deferred_periods', 'service_lanes', 'service_deadlines'):
             launch[field] = {key: value for key, value in launch.get(field, {}).items() if key not in removed}
         launch['period_targets'] = {key: value for key, value in launch['period_targets'].items()
                                     if key.rsplit(':', 1)[0] not in removed}
@@ -3056,8 +3063,7 @@ class SignalMonitor:
             settings['_warning_evidence_periods'] = {key: sorted(value) for key, value in periods.items()}
 
     def _dispatch_monitor(self, launch):
-        # Launches are serialized with enable/pause, but their process/file I/O
-        # must leave the shared state available to readers and new requests.
+        # Launches 是通过 enable/pause 进行序列化的，但其进程/文件 I/O 必须确保共享状态可供读者和新请求访问。
         with self._control_lock:
             with self._lock:
                 state=self._load()
@@ -3084,8 +3090,7 @@ class SignalMonitor:
                     launch['pressure']['overdue_pressure'] = self._last_compute_limits.get('overdue_pressure', False)
                 launch['settings']['workers'] = min(launch['settings']['workers'], capacity)
                 self._trim_launch(launch, launch['settings']['workers'])
-                # Memory admission may reselect symbols and periods. Bind
-                # warning evidence to the final batch, not its earlier plan.
+                # 记忆录取可能重新选择符号和周期。将警告证据绑定到最终批次，而非其早期计划。
                 with self._lock:
                     self._bind_warning_evidence(launch, self._load(), self.now().timestamp())
                     from chanlun.screening.source_prefetch import control_value, make_hint
@@ -3105,8 +3110,6 @@ class SignalMonitor:
                     self._clear_start_failure('live',state)
                     state.pop('monitor_read_error',None)
                     state.pop('abandoned_monitor_run',None)
-                    for key, generation in launch.get('minute_overrides', {}).items():
-                        monitor_requests.add(state, key, 'recheck', generation)
                     for key in cutoffs:
                         requested = set(launch['options'].get('due_periods', {}).get(key,
                                         launch['settings']['frequencies']))
@@ -3147,9 +3150,7 @@ class SignalMonitor:
                                  force_pending_symbols=sorted(((launch['forced']|changed)-acknowledged)&pool),
                                  pending_symbols_count=len((launch['waiting']|changed)&pool),
                                  next_check_at=launch['scheduled_at']+launch['interval'])
-                # A launched run always needs durable ownership, including a
-                # shutdown while startup was in progress. Its seed identifies
-                # whether later results still belong to the current pool.
+                # 一个已经启动的应用程序始终需要持久性的所有权，包括在启动过程中需要关闭该应用程序。其种子代码决定了后续的结果是否仍属于当前的应用程序范畴。
                 state.update(active_seed=launch['seed'],active_monitor_run=launched['run_id'],
                              active_contract_generation=launch.get('contract_generation', 0),
                              active_monitor_mode=launch['mode'],yielding_monitor_run=None,
@@ -3160,7 +3161,7 @@ class SignalMonitor:
                              active_service_lanes=deepcopy(launch.get('service_lanes', {})),
                              active_service_deadlines=deepcopy(launch.get('service_deadlines', {})),
                              active_live_symbols=launch.get('active_live_symbols', []),
-                             active_minute_override_tokens=deepcopy(launch.get('minute_request_snapshots', {})),
+
                              active_scheduled_at=launch['scheduled_at'],active_symbols=list(cutoffs),
                              active_cutoffs=cutoffs,active_consumed_symbols=[],
                              active_partial_periods={},
@@ -3169,7 +3170,7 @@ class SignalMonitor:
                 self._startup_retries.pop('live',None)
 
     def _record_failures(self, keys, stamp, run_id, *, periods_by_symbol=None):
-        """Bound recovery at one clock; a new clock or forced check resets it."""
+        """在某一时钟周期进行绑定恢复操作；新的时钟或强制检查会重置这一操作。"""
         state = self._load()
         pool = set((state.get("seed") or {}).get("codes", []))
         for key in keys & pool:
@@ -3196,7 +3197,7 @@ class SignalMonitor:
             _store_period_retries(state, key, records)
 
     def _record_source_preparation(self, keys, errors, stamp, run_id):
-        """Bound each warm-up slice without exhausting the transient failure budget."""
+        """绑定每个暖启动切片，不耗尽瞬时失败预算。"""
         state = self._load()
         for key in keys & set((state.get('seed') or {}).get('codes', [])):
             cutoff = state.get('active_cutoffs', {}).get(key)
@@ -3316,14 +3317,13 @@ class SignalMonitor:
             return
         if yielded:
             result={**result,'background_yielded':True}
-        # Decompression and cold structural replays must not hold the global
-        # state lock used by HTTP reads and notification validity checks.
+        # 解压和冷结构回放不得持有 HTTP 读取和通知有效性检查所使用的全局状态锁。
         risk_results,warning_results = (prepared_checks if prepared_checks is not None else
             (self._prepare_risk_checks(result),self._prepare_warning_checks(result)))
         stamp = int(self.now().timestamp())
         with self._lock:
             state = self._load()
-            # A newer selection pool can replace a run while the worker finishes.
+            # 工作进程结束本轮计算时，选股池可能已经切换到更新的批次。
             if (not state["enabled"] or result.get("run_id") != state.get("active_monitor_run")
                     or state.get("active_seed") != (state.get("seed") or {}).get("run_id")):
                 state["processed_run"] = result.get("run_id")
@@ -3364,7 +3364,6 @@ class SignalMonitor:
                             result.get('current_source_revision') or result.get('source_revision'),frequency)
                 if result["status"] not in ACTIVE | {"completed"}:
                     self._record_failures(unchecked, stamp, result.get("run_id"))
-                    self._acknowledge_minute_override(state, unchecked, periods_for)
                 state["unverified_signals"].update({k: v for k, v in state["signals"].items()
                                                     if touched(v,unchecked)})
                 state["signals"] = {k: v for k, v in state["signals"].items() if not touched(v,unchecked)}
@@ -3381,14 +3380,10 @@ class SignalMonitor:
             consumed = {_symbol_key(symbol) for symbol in result.get("processed_symbols", [])}
             if (result.get('run_id') == state.get('yielding_monitor_run')
                     and (yielded or result['status'] in ACTIVE and result.get('cancel_requested'))):
-                # A worker can observe the cancel flag before its first period
-                # and commit rows=[]. Advance the JSONL cursor, but keep this
-                # symbol unfinished for requeue instead of inventing a failure.
-                # Ordinary completed empty records still fail the period check.
+                # 一个工作者可以在其第一个周期之前观察取消标志，并提交rows=[]。推进JSONL游标，但保持此符号未完成以重新入队，而不是假定失败。
+                # 普通完成的空记录仍会失败周期检查。
                 consumed -= {_symbol_key(symbol) for symbol in result.get('empty_result_symbols', [])}
-                # Legacy multi-period tasks may commit their first period just
-                # after cancellation. Only those finished periods are checked;
-                # an untouched sibling is queued without a synthetic failure.
+                # 遗留的多周期任务在取消后可能会立即开始执行第一个周期。只有已经完成的周期才会被检查；而那些尚未被处理的兄弟任务则会被排入队列，而不会发生任何合成故障。
                 for key in consumed:
                     planned = periods_for(key)
                     completed_periods = {p.get('frequency') for p in result.get('verified_periods', [])
@@ -3405,12 +3400,10 @@ class SignalMonitor:
                         requested[key] = planned & completed_periods
             consumed &= set(state.get("active_symbols", pool))
             checked = {key for key in consumed & pool if periods_for(key)}
-            self._acknowledge_minute_override(state, checked, periods_for)
             risk_results = {key: value for key, value in risk_results.items()
                             if value['original']['frequency'] in periods_for(_symbol_key(value['original']))}
             risk_retries = {_symbol_key(value['original']) for value in risk_results.values() if value['retry']}
-            # A completed old period is acknowledged without publishing its
-            # proof, errors or notifications into the current control scope.
+            # 一个已完成的旧版本被认可，但其证明、错误或通知内容并未被纳入当前的控制范围。
             result = {**result,
                       'verified_periods': [period for period in result.get('verified_periods', [])
                           if _symbol_key(period) in checked and period.get('frequency') in periods_for(_symbol_key(period))],
@@ -3506,10 +3499,7 @@ class SignalMonitor:
                        and not (item.get("signal_type") == "consolidation_divergence" and (
                            (item.get("market", "a"), item["code"], item["frequency"]) in failed_consolidation
                            or (item.get("market", "a"), item["code"], None) in failed_consolidation))}
-            # This NY adapter explicitly rejects its static, unverified bar-time
-            # contract before fetching. Another candle cannot change that
-            # contract. Keep the failed proof/diagnostic, and retry only after a
-            # source revision change or an explicit user check.
+            # 此 NY 适配器在获取前明确拒绝其静态、未验证的K线时间合同。另一根K线不能更改该合同。保留失败的证明/诊断信息，并仅在源数据修订或用户显式检查后重试。
             revision = result.get('source_revision')
             blocks = state.setdefault('contract_blocks', {})
             for error in result.get('errors', []):
@@ -3541,7 +3531,7 @@ class SignalMonitor:
                 checked_warning = warning_results.get(previous['id'])
                 if checked_warning and checked_warning['original'] == previous:
                     return checked_warning['assessment'], checked_warning['continued']
-                from chanlun.core.strict_structure.warning_lifecycle import SCHEMA, REASONS
+                from cl_app.services.warning_lifecycle import SCHEMA, REASONS
                 return {'schema':SCHEMA, 'state':'pending', 'reason_code':'EVIDENCE_UNAVAILABLE',
                         'reason':REASONS['EVIDENCE_UNAVAILABLE']}, None
             for identity, item in signals.items():
@@ -3557,12 +3547,11 @@ class SignalMonitor:
                 period_since = state.get('notification_frequency_since', {}).get(item['frequency'], 0)
                 historical_period = bool(period_since and (item.get('available_at') or 0) < period_since)
                 symbol_since = state.get('notification_symbol_since', {}).get(_symbol_key(item), 0)
-                historical_member = bool(symbol_since and (item.get('available_at') or 0) < symbol_since)
+                historical_member = bool(not is_point_notification(item)
+                    and symbol_since and (item.get('available_at') or 0) < symbol_since)
                 if item.get('signal_type') == 'native_point_preview' and _recent_clock(
                         self.now(), item['source_closed_at'], item['frequency']):
-                    # A newly watched, still-unconfirmed structure can warn on
-                    # the current closed bar. Do not wait another 30m candle
-                    # merely because admission occurred after that bar closed.
+                    # 一个新观察到但尚未确认的结构可以在当前闭合的K线发出警告。不要仅仅因为承认发生在这根K线闭合之后就等待另一个30m烛台。
                     historical_period = historical_member = False
                     if previous is None:
                         reclassified = False
@@ -3585,10 +3574,9 @@ class SignalMonitor:
                     and old['preview_key'] == item.get('preview_key') and _symbol_key(old) == _symbol_key(item)
                     and old['frequency'] == item['frequency']), None) if item['stage'] == 'confirmed' else None
                 if linked_preview is None and item['stage'] == 'confirmed' and item.get('preview_key'):
-                    from chanlun.core.strict_structure.identity import stable_structure_id
-                    from chanlun.core.strict_structure.native_point_preview import PREVIEW_RULE
+                    from chanlun.screening.center_evidence import point_preview_id
                     preview_identity = _signal_identity({**item, 'point':{
-                        'point_id':stable_structure_id(PREVIEW_RULE, item['preview_key'])}})
+                        'point_id':point_preview_id(item['preview_key'])}})
                     linked_preview = known.get(preview_identity, {}).get('resolved_preview')
                 if item.get("signal_type") == "consolidation_divergence":
                     prior_warning = previous_signals.get(identity, {})
@@ -3603,7 +3591,7 @@ class SignalMonitor:
                     if item["stage"] == "warning" and previous and previous.get("stage") in {"invalidated", "left"}:
                         cycle += 1
                     item["lifecycle_cycle"] = cycle
-                    # Upgrade old confirmation-only records without replaying their messages.
+                    # 升级旧的仅确认记录，而不重放其消息。
                     if previous and previous.get("stage") == "confirmed" and item["stage"] == "confirmed" and "lifecycle_cycle" not in previous:
                         previous["notification_state"] = signal_status_key(item)
                     notification_since = max(state["consolidation_enabled_at"],
@@ -3614,8 +3602,7 @@ class SignalMonitor:
                     recovery_cutoff = (previous or {}).get('warning_recovery_cutoff')
                     if item['stage'] == 'warning':
                         if previous and previous.get('stage') in {'invalidated','left'}:
-                            # The first newer, fully checked candle may restore
-                            # a warning. Do not wait one extra 5m/30m candle.
+                            # 第一个新的、完全检查的K线可能恢复警告。不要等待额外的5m/30mK线。
                             recovery_cutoff = (previous_signals.get(identity, {}).get('source_closed_at')
                                                or previous.get('last_source_closed_at') or item['source_closed_at'])
                         item['warning_recovery_cutoff'] = recovery_cutoff
@@ -3624,17 +3611,18 @@ class SignalMonitor:
                         item['warning_reactivated'] = recovery_cutoff is not None
                         notification_authorized &= not item['warning_recovery_pending']
                 notification_state = signal_status_key(item)
-                from chanlun.screening.timeframe_policy import enabled as timeframe_enabled
+                from chanlun.screening import enabled as timeframe_enabled
                 trade_rejection = trade_notification_rejection(item,
                     policy_enabled=timeframe_enabled((state.get('seed') or {}).get('settings', {})))
                 notification_authorized &= trade_rejection is None
                 timely = notification_is_live({**item, 'recorded_at':stamp}, stamp)
-                # An unchanged, previously authorized occurrence stays known
-                # during a market break. Age alone must not manufacture a new
-                # warning when the next session opens.
+                # 在市场暂停期间，那些之前已经获得授权的事件仍然会被记录下来。仅年龄因素本身并不足以引发新的警告信号，因为在下一次交易时段开始时，仍需继续关注相关情况。
                 same_authorized_notice = (previous and previous.get('notification_authorized')
                                           and previous.get('notification_state') == notification_state)
                 notification_authorized &= timely or bool(same_authorized_notice)
+                recovered_admission = (_pool_admission_recovery(events, item, stamp)
+                    if notification_authorized and previous
+                    and previous.get('notification_authorized') is False else None)
                 previous_item = previous_signals.get(identity, {})
                 changed = previous is None or previous.get("notification_state") != notification_state
                 item["first_detected_at"] = (previous or {}).get("first_detected_at") or previous_item.get("first_detected_at")
@@ -3659,9 +3647,13 @@ class SignalMonitor:
                     else previous["stage"] != item["stage"] or (
                         item["point_status"] == "confirmed" and item["stage"] != "confirmed")
                 ) or (item["stage"] in {"warning", "approaching"} and previous.get("notification_authorized") is False
-                      and notification_authorized):
+                      and notification_authorized) or recovered_admission is not None:
                     event = {**item, "recorded_at": stamp, "run_id": result["run_id"],
                              "change": "discovered" if previous is None else "changed"}
+                    if recovered_admission is not None:
+                        # Revalidation 可能会释放一个旧的池拒绝，但无法重置其发生时间、偏好截止时间或生命周期。
+                        event['recorded_at'] = recovered_admission['recorded_at']
+                        event['notification_expires_at'] = notification_deadline(recovered_admission)
                     if item.get("signal_type") == "consolidation_divergence" or not notification_authorized:
                         event["external_notifications"] = notification_authorized
                     if reclassified:
@@ -3826,9 +3818,8 @@ class SignalMonitor:
                     _clear_period_retries(state, key, periods_for(key) - pending_preview_periods.get(key, set()))
             self._record_failures(set(pending_preview_periods) - retry_keys, stamp, result['run_id'],
                                   periods_by_symbol=pending_preview_periods)
-            # Failed evidence is hidden until a successful check can resolve
-            # it. Keep its identity privately so recovery can record a real
-            # exit, or restore an unchanged point without another discovery.
+            # 那些无效的证据会被隐藏起来，直到有成功的检查能够解决这些问题为止。请保持这些证据的匿名性，这样恢复过程就能记录出一个真正的退出点，
+            # 或者在不进行进一步发现的情况下，恢复到一个未改变的状态。
             state["unverified_signals"] = {
                 identity: item for identity, item in previous_signals.items()
                 if _symbol_key(item) in pool and identity not in signals
@@ -3840,8 +3831,7 @@ class SignalMonitor:
                              (item.get("market", "a"), item["code"], item["frequency"]) in failed_consolidation
                              or (item.get("market", "a"), item["code"], None) in failed_consolidation)))
             }
-            # Unchanged/closed markets were not in this batch. Preserve their
-            # signals and errors instead of publishing false exits for them.
+            # 这批数据中并没有包含Unchanged/closed市场的数据。应该保留它们的信号和错误信息，而不是发布关于它们的虚假结论。
             signals = {**{k: v for k, v in state["signals"].items()
                           if not touched(v,checked) and _symbol_key(v) in pool}, **signals}
             errors = [e for e in state.get("errors", []) if _symbol_key(e) not in checked
@@ -3875,8 +3865,7 @@ class SignalMonitor:
                     "revision": result.get("source_revision"), "identities": identities, "error": False,
                     **({'price_basis_revision':period['price_basis_revision']} if period.get('price_basis_revision') else {}),
                     "input_fingerprint": period.get('input_fingerprint') or (period.get('evidence') or {}).get('input_fingerprint'),
-                    # Inactive events remain available to notification/history
-                    # consumers; incomplete preview checks prove no exit.
+                    # 处于非活动状态的事件仍然可供notification/history消费者使用；未完成的预览检查表明没有需要退出的情况。
                     **({'inactive_identities': inactive} if inactive else {}),
                     **({'pending_identities': pending} if pending else {}),
                 }
@@ -3885,8 +3874,6 @@ class SignalMonitor:
                 if (pending_age.get('revision') == result.get('source_revision')
                         and (pending_age.get('target') is None or period['source_closed_at'] >= pending_age['target'])):
                     state['monitor_pending_deadlines'].pop(period_key, None)
-                if period['frequency'] == '1m':
-                    record_minute_checkpoint(state, symbol, result.get('source_revision'), period['source_closed_at'])
                 if symbol in state['holding_symbols'] and period.get('evidence'):
                     state['holding_evidence'][period_key]={**{k:period[k] for k in (
                         'market','code','name','frequency','source_closed_at','evidence','price_basis_revision') if k in period},
@@ -3989,17 +3976,17 @@ class SignalMonitor:
                          last_cutoffs=latest_cutoffs, errors=real_errors,
                          last_error="部分标的行情或计算异常，请查看问题列表" if real_errors else "")
             retain_notifications(state,stamp,changed_events+risk_changes)
-            pool_changed = resolve_pending(state, checked, result.get('source_revision'))
+            pool_changed = False
+            if checked:
+                pool_changed = reconcile_buy_pool(state, result.get('source_revision'), checked)
+                pool_changed |= resolve_pending(state, result.get('source_revision'))
             self._save()
-            # The durable state is the source of truth for dispatch. A crash
-            # before enqueue is recovered by _publish_notifications; enqueue
-            # must never expose a fact which exists only in process memory.
+            # 持久化状态是分发的源真相。在入队前崩溃将由_publish_notifications恢复；入队绝不能暴露仅存在于进程内存中的事实。
             notifications_enabled = state.get('dingtalk_enabled')
             analytics_events = self._snapshot_analytics_events(events)
             committed = result.get("completed", 0)
-            # An asynchronous proof may describe an earlier committed prefix.
-            # The current status can reveal more work for that same run and
-            # source, without widening the proof just consumed.
+            # 异步证明可能描述一个更早提交的前缀。
+            # 当前状态可以揭示同一运行和数据源中更多待处理的工作，而无需扩展已消耗的证明范围。
             if (status.get("run_id") == result.get("run_id")
                     and result.get("source_revision")
                     and status.get("source_revision") == result.get("source_revision")
@@ -4008,25 +3995,18 @@ class SignalMonitor:
                     and type(status.get("completed")) is int):
                 committed = max(committed, status["completed"])
             if after < through < committed:
-                # Preserve bounded reads but drain an already committed
-                # backlog without another fixed three-second polling sleep.
+                # 保留有限制的读取操作，但同时不要再次进行耗时的三秒轮询。避免进一步占用资源。
                 self._wake.set()
         if pool_changed:
             self._sync_watchlist()
         wake = getattr(self._notifications,'wake_validation',None)
         if callable(wake):
             wake({(_symbol_key(p),p['frequency']) for p in result.get('verified_periods',[])})
-        try:
-            from .higher_context import prefetch
-            prefetch(self.screening,result)
-        except (OSError,ValueError,TypeError,KeyError):
-            pass  # Secondary context never invalidates the primary result.
         if notifications_enabled and time.monotonic() >= self._notification_retry_at:
             try:
                 self._enqueue_pending_notifications()
             except (OSError,sqlite3.Error):
-                # The events are already durable in monitor state. A local
-                # queue outage must not stop scheduling the next market check.
+                # 这些事件在监控状态下已经持续了很长时间。即使本地队列出现中断，也不应影响下一次市场检查的调度。
                 self._defer_notification_queue()
         self.analytics.record(analytics_events,result.get('verified_periods',()),run_id=result['run_id'],revision=result.get('source_revision',''))
         if state.get("processed_run") == result["run_id"]:
@@ -4038,10 +4018,10 @@ class SignalMonitor:
         if (type(analytics) is SignalAnalytics
                 and getattr(analytics.record, '__func__', None) is SignalAnalytics.record):
             return snapshot_analytics_events(events)
-        return deepcopy(events)  # Preserve the payload contract for custom consumers.
+        return deepcopy(events)  # 为自定义消费者保留负载合同。
 
     def _prepare_warning_checks(self, result):
-        """Read large frozen sources outside the HTTP/notification state lock."""
+        """读取HTTP/通知状态锁外的大型冻结源。"""
         if not result.get('source_current'):
             return {}
         periods = {(_symbol_key(p), p['frequency']):p for p in result.get('verified_periods', [])}
@@ -4103,7 +4083,7 @@ class SignalMonitor:
         return output
 
     def _monitor_state_run_references(self):
-        """Collect only durable evidence identities, without copying payloads."""
+        """收集仅持久化的证据标识，不复制数据载荷。"""
         with self._lock:
             state = self._load()
             values = [state.get('active_monitor_run')]
@@ -4134,8 +4114,7 @@ class SignalMonitor:
         latest = self.monitor.status().get('run_id')
         if latest is not None and (not isinstance(latest, str) or not re.fullmatch(r'[a-f0-9]{32}', latest)):
             raise ValueError('latest monitor identity is unknown')
-        # Read state after the external reference lookup: a notification may
-        # have moved between the durable handoff journal and outbox meanwhile.
+        # 读取外部引用查找后的状态：通知可能在持久化交接日志和出箱之间移动。
         return {latest, *referenced, *self._monitor_state_run_references()}
 
     def _prune_runs(self):
@@ -4191,11 +4170,10 @@ class SignalMonitor:
                         or read_state_json(path / 'status.json') != saved
                         or path.name in self._monitor_state_run_references()):
                     continue
-                # Resolve and restrict every recursive delete to this service's
-                # own root; uncertain metadata or references never authorize it.
+                # 将所有递归删除操作限制在该服务的根目录下；不确定的元数据或引用则不应被允许进行删除操作。
                 shutil.rmtree(path)
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 LOG.warning('could not prune monitor run %s: %s', path.name, type(exc).__name__)
 
 
-service = SignalMonitor()
+service = SignalMonitor(intraday_discovery=True)

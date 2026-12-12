@@ -1,15 +1,12 @@
-"""Closed, whole-session SZSE stock halts from the exchange's historical report.
+"""从深交所历史公告中核验已经结束且覆盖整个交易时段的股票停牌。
 
 CATALOGID=1798 is published by /disclosure/memo/. Its metadata declares
-txtDmorjc (code/name), txtKsrq/txtZzrq (event-date range), tpkssj (halt),
-fpkssj (resumption), and tpsj (duration/action). A resumption is often a
-separate row with an empty halt date. The date filter is not interval overlap:
-002036 on 2025-12-19 returns no row during its disclosed 12/18--12/25 halt.
+txtDmorjc (code/name), txtKsrq/txtZzrq (事件日期范围), tpkssj (停牌).
+fpkssj (恢复日期), tpsj (持续时间/操作). 恢复通常为单独一行，带有空的暂停日期。日期过滤不考虑区间重叠:
+002036 在 2025-12-19 期间，于其披露的 12/18--12/25 停牌时段内无返回行。
 
-Only explicit, already-closed opening-to-opening records are consumed.
-Intraday/unknown times, orphan resumptions and open-ended halts never excuse
-missing quotes. The bounded lookback helps pair a halt starting before the
-requested data window; it does not claim exhaustive history beyond that bound.
+仅消费显式且已闭合的开-开记录。
+日内/未知时间，孤子恢复和无限期暂停 never 免除缺失报价的责任。有界回溯有助于匹配在请求数据窗口之前开始的暂停；它不声称超出该界限的完整历史。
 """
 
 from __future__ import annotations
@@ -18,11 +15,9 @@ from collections import defaultdict
 from datetime import date, datetime, time as daytime, timedelta
 import json
 import math
-import os
 from pathlib import Path
 import re
 import time
-from uuid import uuid4
 
 import requests
 
@@ -111,7 +106,7 @@ def _validate_page(code, first, last, page, body, expected, seen):
 
 
 def _fetch(code, first, last):
-    """Read one symbol's bounded event window, validating every returned page."""
+    """读取一个符号的有上限事件窗口，验证每个返回的页面。"""
     rows, pages, seen, expected = [], [], set(), None
     with requests.Session() as session:
         session.trust_env = False
@@ -150,7 +145,7 @@ def _validate_cached_pages(data, code):
 
 
 def intervals_from_records(code, records, start, cutoff):
-    """Return inclusive epoch intervals covering suspended dates, never resume day."""
+    """返回包含停牌日期的闭合时间区间，永不恢复交易日。"""
     from .sessions import CN
 
     _request_window(code, start, cutoff)
@@ -187,20 +182,18 @@ def intervals_from_records(code, records, start, cutoff):
             return
         if any(began < day < ended for day in events):
             return
-        # Midnight bounds encode the declared whole suspended dates, not an
-        # invented intraday trading clock. The resumption date is excluded.
+        # 午夜限价令编码了所有已声明的暂停日期，而不是某种人为设定的日内交易时钟。暂停日期被排除在外。
         left = int(datetime.combine(began, daytime.min, tzinfo=CN).timestamp())
         resume = int(datetime.combine(ended, daytime.min, tzinfo=CN).timestamp())
         right = resume - 1
-        # A future/planned resumption does not prove a closed historical halt.
+        # 一次future/planned级别的恢复并不意味着历史的彻底停止。
         resume_open = int(datetime.combine(ended, daytime(9, 30), tzinfo=CN).timestamp())
         if resume_open <= cutoff and left <= cutoff and right >= start:
             output.add((left, right))
 
     for day in sorted(events):
         values = events[day]
-        # Several distinct same-day actions or an unknown intraday event make
-        # pairing ambiguous. Do not join separate halt/resume rows across it.
+        # 当天发生了几件不同的事件，或者出现了一些不明的日内事件，导致配对关系变得模糊不清。请不要为这些事件分别创建单独的halt/resume行记录。
         if len(values) != 1:
             pending = None
             continue
@@ -219,7 +212,7 @@ def intervals_from_records(code, records, start, cutoff):
 
 
 def suspension_evidence(code, start, cutoff, *, cache_root=None):
-    from .sessions import SCHEMA, _digest, _read_cache
+    from .sessions import SCHEMA, _digest, _read_cache, _write_cache
 
     first, last = _request_window(code, start, cutoff)
     query_from = (first - timedelta(days=LOOKBACK_DAYS)).isoformat()
@@ -248,19 +241,7 @@ def suspension_evidence(code, start, cutoff, *, cache_root=None):
                 "fetched_at": int(time.time())}
         _validate_cached_pages(data, code)
         intervals = intervals_from_records(code, data["records"], start, cutoff)
-        temporary = path.with_suffix(f".{os.getpid()}.{uuid4().hex}.tmp")
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(json.dumps({**data, "sha256": _digest(data)},
-                                            ensure_ascii=False, allow_nan=False), encoding="utf-8")
-            os.replace(temporary, path)
-        except OSError:
-            pass
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        _write_cache(path, data)
     evidence = {"schema": SCHEMA, "symbol": code, "source_url": SOURCE_URL,
                 "source_page": SOURCE_PAGE, "catalog_id": CATALOG_ID, "parser_version": PARSER_VERSION,
                 "query_from": data["query_from"], "query_through": data["query_through"],

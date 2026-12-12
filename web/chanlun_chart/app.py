@@ -207,8 +207,7 @@ class NativeReadinessRunner:
                 else self._cache_ttl_seconds
             )
             if not allow_stale and (value[1] != 200 or value[0].get("status") != "ready"):
-                # A failed startup probe may recover almost immediately. Keep
-                # its negative cache short while retaining normal ready/busy caching.
+                # 如果启动失败，探针几乎可以立即恢复。只需保持负的缓存较短，同时继续正常进行ready/busy缓存操作。
                 maximum = min(maximum, 1.0)
             if age > maximum:
                 return None
@@ -332,7 +331,7 @@ def _start_runtime_with_retry(
     initial_delay=1.0,
     max_delay=30.0,
 ):
-    """Retry transient runtime bootstrap failures while health endpoints stay live."""
+    """在健康端点仍然处于活动状态的情况下，重试短暂的运行时启动失败问题。"""
     delay = max(0.01, float(initial_delay))
     maximum = max(delay, float(max_delay))
     while not cancel_event.is_set():
@@ -400,13 +399,14 @@ def main() -> int:
         LogUtil.info(f"HTTP 线程池容量: {http_workers}，等待队列上限: {http_queue}")
         # 监听建立后再异步预压缩 charting_library / datafeeds 下的资源。
         # CachedStaticFileHandler 在生成期间会安全回退到 identity 表示。
-        from cl_app.services.static_precompress import precompress_static_assets
+        from cl_app.services.static_precompress import gzip_cache_root, precompress_static_assets
 
         static_root = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "cl_app",
             "static",
         )
+        gzip_root = gzip_cache_root(static_root)
 
         # Tornado Application 路由——全部静态资源走原生静态处理器，避免四周期
         # 图表并发加载几十个脚本时占满业务 WSGI 队列。charting_library / datafeeds
@@ -453,17 +453,17 @@ def main() -> int:
                 (
                     r"/static/charting_library/(.*)",
                     CachedStaticFileHandler,
-                    {"path": os.path.join(static_root, "charting_library")},
+                    {"path": os.path.join(static_root, "charting_library"), "gzip_root": gzip_root / "charting_library"},
                 ),
                 (
                     r"/static/datafeeds/(.*)",
                     CachedStaticFileHandler,
-                    {"path": os.path.join(static_root, "datafeeds")},
+                    {"path": os.path.join(static_root, "datafeeds"), "gzip_root": gzip_root / "datafeeds"},
                 ),
                 (
                     r"/static/(.*)",
                     CachedStaticFileHandler,
-                    {"path": static_root},
+                    {"path": static_root, "gzip_root": gzip_root},
                 ),
                 *sse_build_routes(app, pool=sse_pool),
                 (r".*", FallbackHandler, {"fallback": wsgi_container}),
@@ -509,7 +509,7 @@ def main() -> int:
         def _schedule_runtime_bootstrap():
             if not runtime_cancel_event.is_set():
                 runtime_executor.submit(_bootstrap_runtime)
-                runtime_executor.submit(lambda: precompress_static_assets(static_root))
+                runtime_executor.submit(lambda: precompress_static_assets(static_root, gzip_root))
 
         # ⚠️ 严禁改为 s.start(0) 或 s.start(N)（多进程模式）！
         # 当前架构所有缓存（tv.py 的 chart_data_cache / stock_cache / chart_calc_locks /

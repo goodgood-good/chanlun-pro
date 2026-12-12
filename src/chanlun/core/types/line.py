@@ -341,8 +341,8 @@ class XD(LINE):
         # forming 表示正在形成的几何尾段；done 还要求参与破坏证据的笔已锁定。
         # 两者分开，避免把已经形成、但证据笔仍待确认的线段画成多条活动尾段。
         self.forming: bool = False
-        # The actual feature-sequence proof time, separate from endpoint time.
-        # Locked physical evidence confirms immediately, without a fixed buffer.
+        # 实际的特征序列证明时间，与端点时间分开。
+        # 锁定的物理证据立即确认，无需固定缓冲区。
         self.formed_at = None
         self.construction_evidence: SegmentEvidence | None = None
 

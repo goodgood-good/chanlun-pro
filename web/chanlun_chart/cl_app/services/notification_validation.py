@@ -1,7 +1,6 @@
-"""Bound dependency reads without abandoning a task that can change signals.
+"""限制依赖读取等待时间，并保留仍可能改变信号状态的任务。
 
-Only read-only dependency functions belong here. A completed read can resume
-the same request briefly; the caller alone may inspect state and authorize it.
+仅包含只读依赖函数。完成一次读取后可短暂恢复同一请求；调用者单独可能检查状态并授权。
 """
 
 from concurrent.futures import Future
@@ -15,7 +14,7 @@ MAX_DEPENDENCY_AGE_SECONDS = 2
 
 
 class DeferredEvents(list):
-    """A read budget yielded; retry sooner than a genuinely unknown proof."""
+    """读取预算已经确定；比真正未知的证明更早地尝试一次。"""
 
 
 def retry_delay(events):
@@ -31,8 +30,8 @@ def remaining(deadline):
 
 
 def state_epoch(state, control_version, events):
-    # This epoch belongs to the lane, so two different held symbols share it.
-    # Event-specific admission times are still checked against live state.
+    # 这个时代属于那个阵营，因此两个不同的“目标”共同分享着这个时代。
+    # 事件特定的入场时间仍会与实时状态进行比对。
     membership = (tuple(sorted(state.get('holding_symbols', []))),
                   tuple(sorted(state.get('holding_notification_since', {}).items())))
     return (control_version, state.get('enabled'), state.get('dingtalk_enabled'),
@@ -58,7 +57,7 @@ REJECTION_LABELS = {
     'SIGNAL_SUPERSEDED':'原通知已被后续信号状态替代，未发送',
     'SIGNAL_STATE_CHANGED':'原通知状态与当前信号不一致，未发送',
     'SIGNAL_IDENTITY_REJECTED':'当前已核验证据不包含原信号身份，未发送',
-    'FIRST_CENTER_POLICY_REJECTED':'三买不满足当前首中枢筛选条件，未发送',
+    'FIRST_CENTER_POLICY_REJECTED':'旧批次按当时的首中枢条件停止发送三买通知',
     'MULTIPLE_RECHECK_REJECTIONS':'本组信号因不同复核条件被排除，原因已逐条保存',
     'PARTIAL_RECHECK_REJECTIONS':'部分信号已排除，其他信号继续按复核结果处理',
     'DUPLICATE_SIGNAL_SUPPRESSED':'同一结构、价格和状态已通知，本次重复信号已合并',
@@ -67,7 +66,7 @@ REJECTION_LABELS = {
 
 
 class ValidatedEvents(list):
-    """Keep terminal validation reasons without changing the two-list API."""
+    """保持终端验证原因不变，不更改两个列表 API。"""
     def __init__(self):
         super().__init__()
         self.rejections=[]
@@ -78,7 +77,7 @@ class ValidatedEvents(list):
 
 
 class DependencyReads:
-    """At most one in-flight read per priority lane, with no waiting queue."""
+    """最多每个优先级通道一个正在进行的读取，无等待队列。"""
 
     def __init__(self, *, wake=None):
         self._lock = threading.Lock()
@@ -96,8 +95,7 @@ class DependencyReads:
                     and not previous.consumed
                     and time.monotonic() - previous.completed_at <= COMPLETED_RESULT_TTL_SECONDS
                     and time.monotonic() - previous.started_at <= MAX_DEPENDENCY_AGE_SECONDS):
-                # Another due receipt must not repeatedly evict this request's
-                # completed read before its short retry can consume it.
+                # 另一个回执不得在短重试消耗之前反复驱逐此请求的已完成读取。
                 if previous.request_key != key:
                     return None
                 previous.consumed = True
@@ -125,8 +123,8 @@ class DependencyReads:
                     if self._wake is not None:
                         self._wake()
 
-            # A blocked dependency retains its single lane until it finishes.
-            # Calls never enqueue work or start replacement threads for it.
+            # 被阻塞的依赖项会保持其单通道状态，直到其完成处理为止。
+            # Calls 从不将任务放入队列或启动替换线程来处理它。
             threading.Thread(target=run, name=f'NotificationRead-{lane}', daemon=True).start()
         try:
             result = future.result(timeout=max(0, deadline - time.monotonic()))

@@ -16,7 +16,7 @@ __all__ = [
     'RPCClient',
 ]
 
-### config
+# ## 配置
 
 __curdir = _OS_.path.dirname(_OS_.path.abspath(__file__))
 
@@ -33,7 +33,7 @@ __quote_token = ''
 
 init_complete = False
 
-### function
+# ## 函数
 get_local_server_port = __dc.get_local_server_port
 register_create_nparray = __dc.register_create_nparray
 RPCClient = __dc.IPythonApiClient
@@ -251,12 +251,7 @@ def init(start_local_service = True):
         raise ConnectionError(f'行情连接初始化异常, 未获取到市场权限, 当前连接状态:{status_show}')
 
     market_keys = result.get('markets', [])
-    '''
-    market_keys = [
-        'SH', 'SZ'
-        , 'IF', 'SF', 'DF', 'ZF', 'GF', 'INE'
-    ]
-    '''
+    '''说明。'''
 
     result = __dc.fetch_init_result([f'0_{mkt}_L1' for mkt in market_keys])
 
@@ -314,7 +309,7 @@ def listen(ip = '0.0.0.0', port = 58610):
     独立行情服务模式，启动监听端口，支持xtdata.connect接入
     ip:
         str, '0.0.0.0'
-    port:
+    port: 端口。
         int, 指定监听端口
         tuple, 指定监听端口范围，从port[0]至port[1]逐个尝试监听
     返回:

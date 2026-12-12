@@ -1,8 +1,7 @@
-"""Process-safe pacing for uSMART quote endpoints, independent of login tokens.
+"""跨进程控制盈立行情接口的调用频率，限流与登录令牌相互独立。
 
-Official quote contract: https://api-doc.usmart.sg/zh-cn/quote-base.html
-Each quote endpoint permits 120 calls/minute; basicinfo permits 20/minute.
-Only hashed public host/channel/endpoint identity and admission clocks persist.
+盈立的行情接口各自每分钟限 120 次，basicinfo 接口每分钟限 20 次。官方说明见 https://api-doc.usmart.sg/zh-cn/quote-base.html。
+仅保留哈希后的公共主机/频道/端点身份和准入时钟。
 """
 from __future__ import annotations
 
@@ -82,7 +81,7 @@ def _process_alive(pid):
         from chanlun.screening.worker_lifetime import process_identity
         return process_identity(pid)["alive"] is not False
     try:
-        os.kill(pid, 0)  # POSIX liveness check only; never used on Windows.
+        os.kill(pid, 0)  # POSIX 生存检查仅用于；从未在Windows上使用。
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -101,14 +100,11 @@ def _winner(queue, streak):
 
 
 class USmartRateLimiter:
-    """Gate immediately before each signed request, including every retry.
+    """在每一个已签署的请求之前，都需要执行“门”操作，包括每次重试的过程中也是如此。
 
-    Requests are FIFO within each priority. A waiting background request gets
-    a turn after at most three foreground admissions. Dead/expired callers are
-    removed; no lock covers sleeping or network I/O, and permits are not booked
-    into the future. Successful calls return non-sensitive waiting metrics.
-    Inject root/clocks/sleep for offline tests; a client can inject a no-op limiter
-    when its HTTP session is a fixture rather than a live provider transport.
+    Requests 是 FIFO 内部的。每个优先级下的请求按先进先出处理。等待的后台请求在最多三次前台请求被接纳后获得处理机会。
+    已死或过期的调用者会被移除；没有锁覆盖睡眠或网络I/O，并且许可不会被预订到未来。成功调用会返回非敏感的等待指标。
+    注入根/时钟/睡眠用于离线测试；当客户端的HTTP会话是固定值而非实时传输时，可以注入一个无操作限制器。
     """
     def __init__(self, root=None, *, clock=time.time, monotonic=time.monotonic,
                  sleep=time.sleep, is_alive=_process_alive, bucket=None):
@@ -132,7 +128,7 @@ class USmartRateLimiter:
         if isinstance(state, dict) and state.get("schema") == "usmart-quote-rate-v1":
             if not all(_finite(state.get(k)) for k in ("next_at", "interactive_until")):
                 raise USmartRateLimitStateError()
-            # Preserve the old admission clock; migration must not create a burst.
+            # 保留旧的准入时钟；迁移不得产生突发流量。
             state = {"schema": SCHEMA, "next_at": state["next_at"],
                      "last_now": max(0.0, state["next_at"] - interval), "streak": 0, "queue": []}
         if (not isinstance(state, dict) or state.get("schema") != SCHEMA
@@ -171,7 +167,7 @@ class USmartRateLimiter:
                 if remaining != state["queue"]:
                     self._write(path, {**state, "queue": remaining})
         except (OSError, ValueError, TypeError, KeyError, USmartAPIError):
-            pass  # A failed cleanup expires by its original deadline; never reset the bucket.
+            pass  # 失败的清理操作会在原定截止日期前失效；请切勿重置该桶。
 
     def wait(self, *, host, channel, endpoint, timeout=10.0, priority="interactive", cancelled=None):
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
@@ -208,8 +204,7 @@ class USmartRateLimiter:
                             raise USmartRateLimitStateError()
                         queue = [item for item in state["queue"]
                                  if item["expires_at"] > now]
-                        # Only an eligible head can block admission. Inspect it,
-                        # rather than opening every queued PID on every poll.
+                        # 仅合格的头节点可阻塞准入。检查它，而非在每次轮询时打开每一个排队的PID。
                         while queue:
                             head = _winner(queue, state["streak"])
                             if self.is_alive(head["pid"]):

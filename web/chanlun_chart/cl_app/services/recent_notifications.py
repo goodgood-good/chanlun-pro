@@ -1,4 +1,4 @@
-"""Read notification receipts with SQL pagination, without dispatching anything."""
+"""使用 SQL 分页读取通知回执，查询过程仅用于展示。"""
 from __future__ import annotations
 
 import base64
@@ -23,7 +23,7 @@ EVENT_FIELDS = frozenset({
     'candidate_updated_at', 'preview_trigger_active', 'invalidation_reason_code', 'invalidation_checked_at',
     'lower_check_state', 'lower_assessment', 'lower_evidence_type',
     'center_sequence',
-    'timeframe_policy', 'operating_role', 'background_30m', 'lower_confirmation_state', 'lower_frequency',
+    'timeframe_policy', 'operating_role', 'confirmation_mode', 'background_30m', 'lower_confirmation_state', 'lower_frequency',
     'preview_repriced','preview_key','confirmed_preview_id',
     'preview_trigger','estimated_area_c','estimate_factor',
     "id", "market", "code", "name", "frequency", "point_type", "signal_type", "stage", "point_status",
@@ -140,7 +140,8 @@ def _public_history(value):
     result = {}
     for frequency in CHART_PERIODS:
         row = value.get(frequency)
-        if not isinstance(row, dict): continue
+        if not isinstance(row, dict):
+            continue
         state = row.get('state')
         if state not in ('target_reached','source_exhausted','pending','unsupported','invalid','source_error','render_error'):
             continue
@@ -166,19 +167,23 @@ def _public_history(value):
 
 
 def _history_state(value):
-    if not value: return 'unknown'
+    if not value:
+        return 'unknown'
     states = {value.get(period, {}).get('state') for period in CHART_PERIODS}
-    if states & {'unsupported','invalid'}: return 'limited'
+    if states & {'unsupported','invalid'}:
+        return 'limited'
     return 'complete' if states <= {'target_reached','source_exhausted'} else 'pending'
 
 
 def _job_history(job):
-    try: return _public_history(json.loads(job.get('history_coverage') or '{}'))
-    except (TypeError, ValueError): return {}
+    try:
+        return _public_history(json.loads(job.get('history_coverage') or '{}'))
+    except (TypeError, ValueError):
+        return {}
 
 
 def _saved_exit_plan(value):
-    """Expose saved risk references, never file locations or proof graphs."""
+    """暴露保存的风险引用，绝不暴露文件位置或证明图表。"""
     if not isinstance(value, dict):
         return None
     plan = {}
@@ -255,13 +260,13 @@ class RecentNotifications:
         self._metadata_at = -math.inf
 
     def _state_metadata(self):
-        # Only retained identity labels are read, at most once per15 seconds.
-        # Sending history/pagination never enumerates all events in Python.
+        # 仅保留身份标签，每15秒最多读取一次。
+        # 发送历史记录/分页从未枚举 Python 中的所有事件。
         with self._lock:
             if self.now() - self._metadata_at < 15:
                 return self._metadata
             try:
-                from chanlun.screening.state_io import read_state_json
+                from chanlun.persistence.state_snapshot import read_state_json
                 state = read_state_json(self.root / "state.json")
                 events, profiles = {}, {}
                 values = [*state.get("signals", {}).values(), *state.get("unverified_signals", {}).values(),
@@ -304,9 +309,11 @@ class RecentNotifications:
                 clauses.append(f"{value('signal_type')}=?")
                 args.append("consolidation_divergence" if options["kind"] == "consolidation" else "holding_risk")
         if options["frequency"] != "all":
-            clauses.append(f"{value('frequency')}=?"); args.append(options["frequency"])
+            clauses.append(f"{value('frequency')}=?")
+            args.append(options["frequency"])
         if options['point_type'] != 'all':
-            clauses.append(f"{value('point_type')}=?"); args.append(options['point_type'])
+            clauses.append(f"{value('point_type')}=?")
+            args.append(options['point_type'])
         if options["scope"] == "holdings":
             if not held:
                 clauses.append("0")
@@ -326,18 +333,20 @@ class RecentNotifications:
         where, args = [f"({DELIVERY_TIME})>=?", f"({DELIVERY_TIME})<=?"], [options["since"], options["as_of"]]
         kind = options["kind"]
         if kind in ("screening", "chart"):
-            where.append("o.kind=?"); args.append(kind)
+            where.append("o.kind=?")
+            args.append(kind)
         elif kind != "all":
             where.append("o.kind='signals'")
         event_filter, event_args = self._event_filter(options, held)
         if event_filter != "1":
             expression = f"EXISTS (SELECT 1 FROM json_each({payload}) j WHERE {event_filter})"
-            # Unstructured screening summaries have no per-symbol payload.
-            # Do not let receipt-wide text satisfy a different signal's filter.
+            # 无符号筛选摘要不含每只标的payload。
+            # 不要让回执范围的文本满足另一个信号的过滤条件。
             if options['q'] and kind in ('all', 'screening') and options['scope'] == options['frequency'] == options['point_type'] == 'all':
                 expression = f"({expression} OR (o.kind='screening' AND lower(o.content) LIKE ? ESCAPE '\\'))"
                 event_args.append(event_args[-1])
-            where.append(expression); args.extend(event_args)
+            where.append(expression)
+            args.extend(event_args)
         source = f"FROM outbox o LEFT JOIN signal_payloads p ON p.outbox_id=o.id WHERE {' AND '.join(where)}"
         status = "CASE WHEN o.status='sent' THEN 'sent' WHEN o.status IN ('pending','retry','sending') THEN 'pending' WHEN o.status IN ('failed','expired','suppressed') THEN o.status ELSE 'unknown' END"
         return source, args, status, payload
@@ -347,8 +356,7 @@ class RecentNotifications:
         with self._read('signal_analytics.sqlite3') as db:
             if db is None:
                 return False if after is not None else [] if not count_only else 0
-            # A connection-local label relation is bounded by retained state;
-            # SQL still filters/orders the full persisted analytical history.
+            # 一个连接本地的标签关系受保留状态限制；SQL仍对完整的持久化分析历史进行过滤和排序。
             db.execute("PRAGMA query_only=OFF")
             db.execute("CREATE TEMP TABLE labels(signal_id TEXT PRIMARY KEY,payload TEXT)")
             db.executemany("INSERT INTO labels VALUES (?,?)", ((key, json.dumps(value, ensure_ascii=False)) for key, value in profiles.items()))
@@ -445,8 +453,7 @@ class RecentNotifications:
                 text += ' ' + LABELS.get(event.get('point_type'), '')
                 return not options['q'] or options['q'].lower() in text.lower()
 
-            # Display the matching member first, without dropping other members
-            # of the same actually sent message from its detail or counts.
+            # 显示匹配成员首先，不删除同一实际发送消息中的其他成员从其详情或计数中。
             events = [e for e in events if matches(e)] + [e for e in events if not matches(e)]
         status = ('sent' if row['status'] == 'sent' else 'pending' if row['status'] in ('pending','retry','sending')
                   else row['status'] if row['status'] in ('failed','expired','suppressed') else 'unknown')
@@ -471,7 +478,7 @@ class RecentNotifications:
         return item
 
     def _image_coverage(self, name):
-        """Coverage belongs to an immutable PNG, never to a mutable job status."""
+        """覆盖率属于一个不可变的PNG，从未属于一个可变的任务状态。"""
         unknown = {'coverage_status': 'unknown', 'periods': [], 'missing_periods': []}
         if not re.fullmatch(r'[a-f0-9]{64}', name or ''):
             return unknown
@@ -541,7 +548,8 @@ class RecentNotifications:
                 groups = db.execute(f"SELECT {status} AS s,COUNT(*) AS n,MAX(o.sent) AS last_sent {source} GROUP BY s", params).fetchall()
                 for group in groups:
                     summary[group['s']] = group['n']
-                    if group['s'] == 'sent': summary['last_sent_at'] = group['last_sent']
+                    if group['s'] == 'sent':
+                        summary['last_sent_at'] = group['last_sent']
                 holding_source, holding_params, _, _ = self._delivery_sql({**options, 'scope':'holdings'}, held)
                 summary['holdings'] = db.execute('SELECT COUNT(*) ' + holding_source, holding_params).fetchone()[0]
                 selected_status = options['status']
@@ -589,7 +597,8 @@ class RecentNotifications:
 
     def _receipt(self, raw_id):
         with self._read('dingtalk_outbox.sqlite3') as db:
-            if db is None: return None
+            if db is None:
+                return None
             row = db.execute('SELECT o.*,p.events FROM outbox o LEFT JOIN signal_payloads p ON p.outbox_id=o.id WHERE o.id=?', (raw_id,)).fetchone()
             return None if row is None else dict(row)
 
@@ -599,9 +608,12 @@ class RecentNotifications:
         events = _events(receipt['events'])
         keys = []
         for event in events:
-            try: key = signal_key(event)
-            except (KeyError, TypeError, ValueError): continue
-            if key not in keys: keys.append(key)
+            try:
+                key = signal_key(event)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if key not in keys:
+                keys.append(key)
         inline, linked = [], {}
         with self._read('dingtalk_outbox.sqlite3') as db:
             if db is not None:
@@ -622,8 +634,7 @@ class RecentNotifications:
                     jobs = {r['id']: dict(r) for r in db.execute(
                         f"SELECT * FROM jobs WHERE id IN ({','.join('?' for _ in keys)})", keys)}
         except (sqlite3.Error, OSError):
-            # Progress is a separate source. Its read failure cannot hide an
-            # actual delivery receipt or an already saved PNG.
+            # 进度是独立的来源。其读取失败不能掩盖实际的回执或已保存的PNG。
             jobs = {key: {'id': key, 'status': 'unavailable', 'error': '图表生成状态暂不可读取'} for key in keys}
         return sources, inline, jobs
 
@@ -674,9 +685,12 @@ class RecentNotifications:
         for index, (name, receipts) in enumerate(images.items()):
             source = owners[receipts[0]]
             source_events = _events(source['events'])
-            try: key = signal_key(source_events[0]) if len(source_events) == 1 else None
-            except (KeyError, TypeError, ValueError): key = None
-            if key: seen_jobs.add(key)
+            try:
+                key = signal_key(source_events[0]) if len(source_events) == 1 else None
+            except (KeyError, TypeError, ValueError):
+                key = None
+            if key:
+                seen_jobs.add(key)
             job = jobs.get(key, {})
             coverage = self._image_coverage(name)
             path = (self.root / 'chart_images' / (name + '.png')).resolve()
@@ -685,7 +699,8 @@ class RecentNotifications:
             label = ('补全图' if role == 'completion' else '首张部分图' if coverage['coverage_status'] == 'partial' else '原始通知图')
             if len(source_events) == 1 and source_events[0].get('code'):
                 label = str(source_events[0]['code']) + ' · ' + label
-            if coverage['periods']: label += ' · ' + ' / '.join(coverage['periods'])
+            if coverage['periods']:
+                label += ' · ' + ' / '.join(coverage['periods'])
             result.append({'frequency': '原始通知图', **coverage, 'label': label, 'role': role,
                            'status': 'ready' if valid else 'expired',
                            'receipt_id': 'd.' + _pack(source['id']), 'delivery_status': _delivery_status(source['status']),
@@ -697,12 +712,17 @@ class RecentNotifications:
                            'error': '' if valid else '保存的图片已过期或不可用',
                            '_hash': name, '_path': path if valid else None})
         for key, job in jobs.items():
-            if key in seen_jobs: continue
+            if key in seen_jobs:
+                continue
             missing = []
-            try: missing = _chart_periods(json.loads(job.get('missing_periods') or '[]')) or []
-            except (TypeError, ValueError): pass
-            try: event = json.loads(job.get('event') or '{}')
-            except (TypeError, ValueError): event = {}
+            try:
+                missing = _chart_periods(json.loads(job.get('missing_periods') or '[]')) or []
+            except (TypeError, ValueError):
+                pass
+            try:
+                event = json.loads(job.get('event') or '{}')
+            except (TypeError, ValueError):
+                event = {}
             code = event.get('code') if isinstance(event, dict) else None
             label = f'{code} · 图表生成状态' if code else '图表生成状态'
             result.append({'frequency': '图表生成状态', 'label': label, 'periods': [],
@@ -721,7 +741,8 @@ class RecentNotifications:
         if identity.startswith('d.'):
             raw_id = _unpack(identity[2:])
             receipt = self._receipt(raw_id)
-            if receipt is None: return None
+            if receipt is None:
+                return None
             result = self._receipt_item(receipt)
             images, related = self._image_records(identity, receipt, with_receipts=True)
             result['images'] = [{k:v for k,v in image.items() if not k.startswith('_')} for image in images]
@@ -737,16 +758,20 @@ class RecentNotifications:
             events, profiles, held = self._state_metadata()
             with self._read('signal_analytics.sqlite3') as db:
                 row = db.execute('SELECT * FROM events WHERE id=? AND external=0',(identity[2:],)).fetchone() if db else None
-            if row is None: return None
-            row = dict(row); payload = {**profiles.get(row['signal_id'],{}), **{k:row[k] for k in ('market','frequency','point_type','signal_type','stage')}}
-            payload['id'] = row['signal_id']; row['payload'] = json.dumps(payload)
+            if row is None:
+                return None
+            row = dict(row)
+            payload = {**profiles.get(row['signal_id'],{}), **{k:row[k] for k in ('market','frequency','point_type','signal_type','stage')}}
+            payload['id'] = row['signal_id']
+            row['payload'] = json.dumps(payload)
             result = self._silent_item(row, events, held)
             result['images'] = []
             result['evidence_lines'] = _evidence_lines(result['signals'])
             result['evidence_lines_title'] = '保存的信号要点'
             result['structural_evidence_complete'] = False
             result['record_notes'] = ['该事件为静默记录，没有实际发送正文。']
-            if not result['metadata_complete']: result['record_notes'].append('历史记录没有保留完整标的信息。')
+            if not result['metadata_complete']:
+                result['record_notes'].append('历史记录没有保留完整标的信息。')
         else:
             raise ValueError('通知标识不合法')
         result['charts'] = self.chart_links(identity, result.get('signals', []),
@@ -779,7 +804,7 @@ class RecentNotifications:
                              (identity[2:],)).fetchone() if db else None
         if row is None:
             return None
-        from chanlun.screening.state_io import read_state_json
+        from chanlun.persistence.state_snapshot import read_state_json
         try:
             state = read_state_json(self.root / 'state.json')
             return next((event for event in state.get('events', []) if event.get('id') == row['signal_id']
@@ -813,11 +838,10 @@ class RecentNotifications:
                 or not re.fullmatch(r'[a-f0-9]{64}', version or '')):
             return None
         receipt = self._receipt(_unpack(identity[2:]))
-        if receipt is None: return None
+        if receipt is None:
+            return None
         images = self._image_records(identity, receipt)
-        # A late image can move an earlier one to another display index. The
-        # content hash remains the authority, but must still belong to this
-        # receipt; a stale URL can never return the new image at its old index.
+        # 晚期图像可能将早期图像移动到另一个显示索引。内容哈希保持权威性，但仍必须属于此回执；一个过期的URL永远无法在旧索引处返回新图像。
         return next((image['_path'] for image in images if image.get('_hash') == version), None)
 
 

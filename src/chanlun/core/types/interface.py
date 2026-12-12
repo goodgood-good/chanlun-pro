@@ -75,7 +75,7 @@ class ICL(metaclass=ABCMeta):
 
     @abstractmethod
     def get_segment_units(self):
-        """Causal native segments, independently of center/level formation."""
+        """因果性原生线段，独立于中枢/级别形成。"""
         pass
 
     @abstractmethod

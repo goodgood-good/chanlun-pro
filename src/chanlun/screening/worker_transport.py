@@ -1,11 +1,20 @@
-"""Small IPC messages referring to authenticated, immutable job-local JSON."""
+"""用经过校验的小消息和文件在工作进程之间传递任务、结果和限时交接请求。"""
+
+from __future__ import annotations
+
 import hashlib
 import json
-from multiprocessing.connection import BUFSIZE
-from pathlib import Path
+import math
 import pickle
 import re
+import time
 import zlib
+from copy import deepcopy
+from multiprocessing.connection import BUFSIZE
+from pathlib import Path
+
+from chanlun.persistence.state_snapshot import read_state_json
+
 
 SCHEMA = 'screening-worker-inputs-v1'
 TIMING_SCOPE = 'screening-period-task-v1'
@@ -14,15 +23,15 @@ MAX_INLINE_BYTES = 64 * 1024
 
 
 def bounded_message(value):
-    # One outstanding message per worker fits comfortably inside the pipe.
-    # Large calendar arrays/results are kept in files, not in this channel.
+    # 每个工作进程中的未处理消息可舒适地放入管道中。
+    # 较大的日历数组和结果通过文件传递，此通道只承载短消息。
     if len(pickle.dumps(value)) > MAX_CONTROL_BYTES:
         raise ValueError('Worker control message exceeds its bounded size')
     return value
 
 
 def _store(directory, prefix, value):
-    from .runner import write_json
+    from chanlun.persistence.state_snapshot import write_json
     directory = Path(directory).resolve()
     raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
     digest = hashlib.sha256(raw).hexdigest()
@@ -89,7 +98,7 @@ def store_reply(task, result, *, prefer_inline=False):
             try:
                 return bounded_message(message)
             except ValueError:
-                pass  # Large replies retain the authenticated file protocol.
+                pass  # 大型回复保留认证文件协议。
     reference = _store(task['run_dir'], f'worker_reply.{ticket}', result)
     return bounded_message({'ticket': ticket, 'result_file': reference})
 
@@ -121,10 +130,9 @@ def read_reply(message, ticket, run_dir):
 
 
 def discard_reply(message, ticket, run_dir):
-    """Best-effort cleanup after acceptance; never undo a valid result.
+    """尽力在接收后进行清理；从不撤销有效结果。
 
-    Recheck directory and bytes before retries, since the file could have been
-    replaced while a scanner/indexer held it. Run retention owns any remainder.
+    在重试之前，请重新检查目录和文件字节数，因为文件可能在某个scanner/indexer持有期间被替换了。运行保留功能可以处理任何剩余的问题。
     """
     try:
         if isinstance(message, dict) and 'result_inline' in message:
@@ -139,3 +147,52 @@ def discard_reply(message, ticket, run_dir):
         return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+HANDOFF_FILE = 'priority_handoff.json'
+HANDOFF_SCHEMA = 'monitor-priority-handoff-v1'
+MAX_GRACE_SECONDS = .25
+
+
+def read_handoff(directory, request, revision):
+    directory = Path(directory)
+    path = directory / HANDOFF_FILE
+    if not path.exists():
+        return None
+    value = read_state_json(path)
+    runtime = request.get('worker_runtime') or {}
+    control = value.get('control') if isinstance(value, dict) else None
+    if (not isinstance(value, dict)
+            or set(value) != {'schema', 'run_id', 'source_revision', 'generation', 'requested_at', 'control'}
+            or value['schema'] != HANDOFF_SCHEMA or value['run_id'] != directory.name
+            or value['run_id'] != request.get('run_id')
+            or value['source_revision'] != revision or runtime.get('source_revision') != revision
+            or not value['generation'] or value['generation'] != runtime.get('generation')
+            or runtime.get('schema') != 'monitor-worker-runtime-v1'
+            or type(value['requested_at']) not in (int, float) or not math.isfinite(value['requested_at'])
+            or not 0 < value['requested_at'] <= time.time()
+            or not isinstance(control, dict) or control.get('enabled') is not True
+            or control.get('schema') != 'monitor-source-prefetch-v1'
+            or control.get('generation') != value['generation']
+            or read_state_json(directory.parent / 'source_prefetch_control.json') != control
+            or read_state_json(directory.parent / 'latest.json') != {'run_id': directory.name}):
+        raise ValueError('Priority handoff does not belong to the current monitor owner')
+    return value
+
+
+def publish_handoff(directory, request, control):
+    from chanlun.persistence.state_snapshot import write_json
+    directory = Path(directory)
+    runtime = request.get('worker_runtime') or {}
+    if (not isinstance(control, dict) or control.get('enabled') is not True
+            or control.get('generation') != runtime.get('generation')
+            or read_state_json(directory.parent / 'source_prefetch_control.json') != control):
+        raise ValueError('Priority handoff control is not durably published')
+    existing = read_handoff(directory, request, runtime.get('source_revision'))
+    if existing is not None:
+        return existing  # 重复轮询不能延长短期宽限期。
+    value = {'schema': HANDOFF_SCHEMA, 'run_id': directory.name,
+             'source_revision': runtime['source_revision'], 'generation': runtime['generation'],
+             'requested_at': time.time(), 'control': deepcopy(control)}
+    write_json(directory / HANDOFF_FILE, value, durable=True)
+    return read_handoff(directory, request, runtime['source_revision'])

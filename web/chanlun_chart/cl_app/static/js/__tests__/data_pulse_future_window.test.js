@@ -2,13 +2,11 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
+const { loadDatafeeds } = require('./udf_test_helpers');
 
 const FIXED_NOW_MS = 1_784_687_664_000;
 
-function loadDatafeeds(requestUrls, fixedNowMs = FIXED_NOW_MS) {
+function loadDatafeedsAt(requestUrls, fixedNowMs = FIXED_NOW_MS) {
   class FixedDate extends Date {
     static now() {
       return fixedNowMs;
@@ -20,8 +18,7 @@ function loadDatafeeds(requestUrls, fixedNowMs = FIXED_NOW_MS) {
     supported_resolutions: ['1'],
     supports_time: false,
   };
-  const sb = {
-    console, Math, JSON, Array, Object, String, Number, Boolean, Promise, Error, Map, Set,
+  return loadDatafeeds({
     Date: FixedDate,
     fetch: (url) => {
       const requestUrl = String(url);
@@ -33,23 +30,12 @@ function loadDatafeeds(requestUrls, fixedNowMs = FIXED_NOW_MS) {
         text: () => Promise.resolve(JSON.stringify(payload)),
       });
     },
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-    setInterval: () => 0,
-    clearInterval: () => {},
-  };
-  sb.globalThis = sb;
-  sb.self = sb;
-  sb.window = sb;
-  vm.createContext(sb);
-  const bundlePath = path.join(__dirname, '..', '..', 'datafeeds', 'udf', 'dist', 'bundle.js');
-  vm.runInContext(fs.readFileSync(bundlePath, 'utf8'), sb, { filename: 'bundle.js' });
-  return sb.Datafeeds;
+  });
 }
 
 test('DataPulse 实时轮询上界应比当前时间多 60 秒以保留在制 K 线', async () => {
   const requestUrls = [];
-  const { UDFCompatibleDatafeed } = loadDatafeeds(requestUrls);
+  const { UDFCompatibleDatafeed } = loadDatafeedsAt(requestUrls);
   const datafeed = new UDFCompatibleDatafeed('http://test-datafeed', 30_000);
   const symbolInfo = { ticker: 'A:SH.688050', name: 'A:SH.688050' };
 
@@ -72,7 +58,7 @@ test('DataPulse 在 A 股闭市、午休和周末不应发出空 history 轮询'
 
   for (const nowMs of closedTimes) {
     const requestUrls = [];
-    const { UDFCompatibleDatafeed } = loadDatafeeds(requestUrls, nowMs);
+    const { UDFCompatibleDatafeed } = loadDatafeedsAt(requestUrls, nowMs);
     const datafeed = new UDFCompatibleDatafeed('http://test-datafeed', 30_000);
     const symbolInfo = {
       exchange: 'a',
@@ -118,7 +104,7 @@ test('DataPulse A 股交易窗口及非 A 股市场继续实时轮询', async ()
 
   for (const [index, testCase] of cases.entries()) {
     const requestUrls = [];
-    const { UDFCompatibleDatafeed } = loadDatafeeds(requestUrls, testCase.nowMs);
+    const { UDFCompatibleDatafeed } = loadDatafeedsAt(requestUrls, testCase.nowMs);
     const datafeed = new UDFCompatibleDatafeed('http://test-datafeed', 30_000);
     const guid = `open-${index}`;
 

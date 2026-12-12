@@ -1,9 +1,11 @@
-"""Verify native completed tails once, then reuse only identical checked input."""
+"""核验原始行情末端确已收盘，只有输入完全一致时才复用核验结果。"""
 
-from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from functools import lru_cache, wraps
+import math
+from copy import deepcopy
+from datetime import timedelta
 import hashlib
 import json
 import os
@@ -14,26 +16,11 @@ from uuid import uuid4
 import pandas as pd
 
 from .cache import input_fingerprint
-from .rules import CN, frame_quality, validate_frame
+from chanlun.screening.markets import CN, frame_quality, validate_frame
 
 
 _root = ContextVar("completed_input_root", default=None)
-_verify = ContextVar("verify_completed_input", default=True)
 SCHEMA = "qmt-verified-completed-input-v1"
-
-
-def _now():
-    return time.time()
-
-
-@contextmanager
-def input_verification(enabled):
-    """Explicit offline replay tools can analyze already frozen inputs."""
-    token = _verify.set(enabled)
-    try:
-        yield
-    finally:
-        _verify.reset(token)
 
 
 def completed_input_scope(function):
@@ -61,6 +48,7 @@ def _contract():
                 "exchange_qmt.py",
                 "qmt_aggregate.py",
                 "qmt_time_contract.py",
+                "qmt_listing.py",
                 "kline_precision.py",
                 "price_basis.py",
             )
@@ -85,7 +73,7 @@ def _key(frame, code, frequency, cutoff):
 
 
 def prepared_content_key(frame, code, frequency, cutoff):
-    """Compare producer and consumer values independently of history length."""
+    """比较生产者和消费者值，与历史长度无关。"""
     day = datetime.fromtimestamp(cutoff, CN).date()
     window = frame.loc[frame.date.dt.tz_convert(CN).dt.date == day].copy(deep=False)
     window.attrs = {
@@ -113,14 +101,14 @@ def _verified(path, key, cutoff):
             and proof["contract"] == _contract()
             and proof["key"] == key
             and proof["cutoff"] == cutoff
-            and cutoff <= proof["checked_at"] <= _now()
+            and cutoff <= proof["checked_at"] <= time.time()
         )
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
 def preparation_needed(cache_root, code, frequency, cutoff):
-    """Only a prefetch hint; the worker still verifies the actual input hash."""
+    """判断是否需要预取回执；消费时再次核对实际行情摘要。"""
     from .markets import storage_symbol
 
     path = (
@@ -137,14 +125,14 @@ def preparation_needed(cache_root, code, frequency, cutoff):
             and proof["schema"] == SCHEMA
             and proof["contract"] == _contract()
             and proof["cutoff"] == cutoff
-            and cutoff <= proof["checked_at"] <= _now()
+            and cutoff <= proof["checked_at"] <= time.time()
         )
     except (OSError, ValueError, KeyError, TypeError):
         return True
 
 
 def _remember(path, frame, code, frequency, cutoff):
-    if path is None or _now() < cutoff:
+    if path is None or time.time() < cutoff:
         return
     raw = json.dumps(
         {
@@ -152,7 +140,7 @@ def _remember(path, frame, code, frequency, cutoff):
             "contract": _contract(),
             "key": _key(frame, code, frequency, cutoff),
             "cutoff": cutoff,
-            "checked_at": _now(),
+            "checked_at": time.time(),
         },
         sort_keys=True,
     )
@@ -177,8 +165,7 @@ def _remember(path, frame, code, frequency, cutoff):
 
 def _eligible(frame, frequency, context):
     return (
-        _verify.get()
-        and frequency in {"1m", "5m", "30m"}
+        frequency in {"5m", "30m"}
         and context.get("market", "a") == "a"
         and frame is not None
         and not frame.empty
@@ -187,7 +174,7 @@ def _eligible(frame, frequency, context):
 
 
 def record_download(frame, code, frequency, context):
-    """Reuse a history request already made by gap/stale-input repair."""
+    """重用 gap/stale-input 已经发起的历史请求进行修复。"""
     if (
         _eligible(frame, frequency, context)
         and not frame_quality(frame, context)["errors"]
@@ -199,11 +186,10 @@ def record_download(frame, code, frequency, context):
 
 
 def verify_completed_input(exchange, frame, code, frequency, context, *, start, end):
-    """Refresh only the cutoff day and retain the complete earlier history.
+    """刷新仅截止日，保留完整前期历史。
 
-    A close label alone cannot prove a cached candle was finalized. Neither
-    zero nor positive volume authorizes an unchecked cached tail. Receipts
-    bind the exact day data, price basis and source implementation.
+    仅凭一个接近的标签并不能证明缓存中的蜡烛图已经最终确定。无论是零交易量还是正交易量，都无法证明缓存中的数据是未经检查的。
+    收据记录了具体的日期、价格基准以及数据来源。
     """
     if (
         not _eligible(frame, frequency, context)
@@ -221,7 +207,7 @@ def verify_completed_input(exchange, frame, code, frequency, context, *, start, 
         and prepared.get("code") == code
         and prepared.get("frequency") == frequency
         and prepared.get("cutoff") == cutoff
-        and cutoff <= prepared.get("checked_at", 0) <= _now()
+        and cutoff <= prepared.get("checked_at", 0) <= time.time()
         and prepared.get("input_key")
         == prepared_content_key(frame, code, frequency, cutoff)
         and not any(
@@ -235,7 +221,7 @@ def verify_completed_input(exchange, frame, code, frequency, context, *, start, 
     closed = datetime.fromtimestamp(cutoff, CN)
     failed = frame.copy()
     failed.attrs["_screening_closing_refresh_error"] = True
-    if _now() < cutoff:
+    if time.time() < cutoff:
         return failed, True
     day = closed.date()
     try:
@@ -309,3 +295,92 @@ def verify_completed_input(exchange, frame, code, frequency, context, *, start, 
         return merged, True
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
         return failed, True
+
+
+def snapshot_provenance(frame):
+    """保持仅限于此回放中可见的K线的衍生证据。"""
+    report = frame.attrs.get('history_repair') or {}
+    if not report.get('filled_bars') or frame.empty:
+        return None
+    cutoff = int(frame.date.iloc[-1].timestamp())
+    bars = [bar for bar in report.get('bars', []) if bar['closed_at'] <= cutoff]
+    if not bars:
+        return None
+    return deepcopy({**{key: report[key] for key in (
+        'method', 'source_frequency', 'aggregation', 'native_equivalence') if key in report},
+        'filled_bars': len(bars), 'bars': bars})
+
+
+def fill_closed_gaps(frame, finer, missing, *, code, frequency):
+    """保持现有K线；从不插值价格或虚构缺失的分钟数据。"""
+    if (frame is None or frame.empty or frequency not in {'5m', '30m'}
+            or not code.startswith(('SH.', 'SZ.', 'BJ.'))):
+        return frame
+    targets = sorted(set(int(stamp) for stamp in missing))
+    if not targets:
+        return frame
+    result = frame.copy()
+    report = {'method': 'complete_local_1m', 'source_frequency': '1m',
+              'aggregation': 'reported_minute_ohlcv', 'native_equivalence': 'not_assumed',
+              'requested_bars': len(targets), 'filled_bars': 0, 'remaining_bars': len(targets), 'bars': []}
+    result.attrs['history_repair'] = report
+    if finer is None or finer.empty:
+        report['reason'] = 'MINUTE_HISTORY_UNAVAILABLE'
+        return result
+    for field in ('price_basis_revision', 'structure_price_quantum'):
+        if not frame.attrs.get(field) or str(frame.attrs[field]) != str(finer.attrs.get(field)):
+            report['reason'] = 'MINUTE_PRICE_BASIS_MISMATCH'
+            return result
+    if ('code' not in finer or set(finer.code) != {code}
+            or finer.date.duplicated().any() or not finer.date.is_monotonic_increasing):
+        report['reason'] = 'MINUTE_IDENTITY_OR_CLOCK_INVALID'
+        return result
+    step = int(frequency[:-1])
+    available = {int(row.date.timestamp()): row for row in finer.itertuples(index=False)}
+    existing = {int(t.timestamp()) for t in frame.date}
+    additions = []
+    for end in targets:
+        if end in existing:
+            continue
+        closed = datetime.fromtimestamp(end, CN)
+        if not frame.date.iloc[0] <= closed <= frame.date.iloc[-1]:
+            continue
+        left = closed - timedelta(minutes=step)
+        # 仅真实对齐交易时段的A股K线可合成。
+        base = 570 if 570 < closed.hour * 60 + closed.minute <= 690 else 780
+        offset = closed.hour * 60 + closed.minute - base
+        if not 0 < offset <= 120 or offset % step or closed.second:
+            continue
+        clocks = list(range(end - step * 60 + 60, end + 1, 60))
+        if (left.hour, left.minute) == (9, 30):
+            clocks.insert(0, end - step * 60)
+        if any(stamp not in available for stamp in clocks):
+            continue
+        rows = [available[stamp] for stamp in clocks]
+        if any(not all(math.isfinite(float(getattr(row, name))) for name in ('open', 'high', 'low', 'close', 'volume'))
+               or row.low <= 0 or row.volume < 0 or not row.low <= min(row.open, row.close) <= max(row.open, row.close) <= row.high
+               for row in rows):
+            continue
+        candle = {'code': code, 'date': closed, 'open': rows[0].open,
+                  'high': max(row.high for row in rows), 'low': min(row.low for row in rows),
+                  'close': rows[-1].close, 'volume': sum(row.volume for row in rows)}
+        if 'amount' in frame:
+            if 'amount' not in finer:
+                continue
+            candle['amount'] = sum(row.amount for row in rows)
+        if set(frame.columns) - set(candle):
+            continue
+        additions.append(candle)
+        source = [[stamp, *(float(getattr(row, name)) for name in ('open', 'high', 'low', 'close', 'volume'))]
+                  for stamp, row in zip(clocks, rows)]
+        report['bars'].append({'closed_at': end, 'source_from': clocks[0], 'source_bars': len(rows),
+                               'source_sha256': hashlib.sha256(json.dumps(source, separators=(',', ':')).encode()).hexdigest()})
+    if additions:
+        attrs = dict(result.attrs)
+        inserted = pd.DataFrame(additions)[frame.columns]
+        inserted['date'] = inserted.date.astype(frame.date.dtype)
+        result = pd.concat([result, inserted], ignore_index=True).sort_values('date').reset_index(drop=True)
+        result.attrs = attrs
+    report.update(filled_bars=len(additions), remaining_bars=len(targets) - len(additions),
+                  reason='COMPLETE' if len(additions) == len(targets) else 'MINUTE_HISTORY_INCOMPLETE')
+    return result

@@ -1,9 +1,7 @@
-"""Canonical closed US bars built only from unique, closed native minutes.
+"""用去重且已收盘的原始分钟行情合成美股 K 线。
 
-Input ``date`` is the native minute's OPEN. Output ``date`` is the bucket's
-CLOSE. No gap is filled, no provider price is repaired, and no bucket crosses
-an XNYS session. Coverage separates a paginated left edge from internal holes
-and the unfinished current bucket; consumers must inspect diagnostics.
+输入``date``是原分钟的OPEN。输出``date``是时间桶的CLOSE。不填充缺口，不修复提供价格，且时间桶不跨越XNYS时段。
+覆盖范围将分页的左边缘与内部空缺及未完成的当前时间桶分开；消费者必须检查诊断信息。
 """
 from __future__ import annotations
 
@@ -29,11 +27,9 @@ def _clock(value):
 
 
 def expected_closed_window_start(frequency, cutoff, count):
-    """First close in the last N expected buckets, independent of source rows.
+    """最后N个预期时间桶内首次关闭，与源数据行无关。
 
-    Select this boundary before diagnosing/aggregating input. Counting only
-    successfully built bars would incorrectly replace a bad current bucket with
-    an older good one. A caller may further narrow it with ``target_from``.
+    在诊断/聚合输入之前选择此边界。仅统计成功构建的K线会错误地用较早的优质桶替换当前桶。调用者可能进一步通过``target_from``缩小范围。
     """
     if frequency not in {'1m','5m','30m'} or type(count) is not int or count < 1:
         raise ValueError('expected window requires a supported frequency and positive count')
@@ -58,19 +54,16 @@ def _expected_window_start(frequency, cutoff_ns, count):
             if available >= remaining:
                 return pd.Timestamp(opening+(available-remaining+1)*step,unit='ns',tz='UTC')
             remaining -= available
-        # The heuristic is only a fetch bound, never a fabricated calendar.
-        # Unusually long historical closures require a larger verified range.
+        # 启发式方法仅是获取的上限，绝非虚构的日历。
+        # 异常长的历史收盘需要更大的验证范围。
         days *= 2
 
 
 def aggregate_closed_us_minutes(raw, frequency, as_of, start=None):
-    """Return ``(frame, coverage)`` without consulting any quote provider.
+    """返回 ``(frame, coverage)`` 不需咨询任何行情提供者。
 
-    ``start`` is an inclusive OUTPUT close-time boundary. Closed input rows
-    preceding it remain available to complete its first bucket. Invalid 1m
-    prices remain visible for the strict validator; higher buckets containing
-    invalid or duplicated minutes are withheld rather than hiding bad inputs
-    behind max/min. Input frames and their metadata are never mutated.
+    ``start`` 是包含型的 OUTPUT 结束时间边界。其前的输入行仍可用于完成其第一个桶。无效的 1m 价格仍对严格验证器可见；
+    包含无效或重复分钟的更高桶被保留而非隐藏不良输入在最大/最小值之后。输入帧及其元数据从不被修改。
     """
     if frequency not in {'1m', '5m', '30m'}:
         raise ValueError('unsupported canonical US frequency')

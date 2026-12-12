@@ -257,8 +257,7 @@ function manager(instanceId = 'chart-manager-1', runtimeOverrides = {}) {
   cm._reconcileRetry = { count: 0, timer: null };
   cm._reconcileGuard = {};
   cm._scheduleVerifyRebuild = () => {};
-  // Reconciliation mechanics are exercised with the opt-in formal layer on;
-  // product defaults are covered by cl_show_config_per_resolution.test.js.
+  // reconciliation机制通过启用正式层进行测试；产品默认值由cl_show_config_per_resolution.test.js覆盖。
   cm.cl_show_config = {
     center_all: true,
   };
@@ -286,6 +285,108 @@ function scopeContext(cm) {
     price_basis_revision: 'raw-test',
   };
 }
+
+for (const sourceEngine of ['archived-segment-structure', 'shared-pen-segments-v1']) {
+test(`source pivots render their own contract and ignore retired overlays: ${sourceEngine}`, () => {
+  const {cm}=manager();
+  const common={structural_level:0,price_basis_revision:'raw-test',available_at:BASE+600,
+    open:false,state:'closed',native_level:1,native_id:'V1-2',tradable:false};
+  const pivot={...common,schema:'chanlun-segment-center',render_kind:'segment_center',
+    center_id:'native-c',render_id:'native-c@1',native:{start:2,end:5,zd:10,zg:12},
+    points:[{time:BASE+100,price:12},{time:BASE+500,price:10}]};
+  const cuts=[20,14,10,12,9,13,8].map((value,i)=>({time:BASE+i*100,value}));
+  if(sourceEngine==='shared-pen-segments-v1') {
+    Object.assign(pivot.native,{core_end:5,startTime:cuts[2].time,endTime:cuts[5].time,
+      formation_rule:'five_role',entry_index:1,establishment_leave_index:5,establishment_end:6});
+  }
+  const walk={...common,schema:'chanlun-segment-walk',render_kind:'segment_walk',
+    trend_id:'native-w',render_id:'native-w@1',native_id:'p1-5',
+    cls:'up',clsName:'向上类盘整',native:{start:1,end:5,cls:'up',clsName:'向上类盘整'},
+    points:[{time:BASE+100,price:10},{time:BASE+500,price:12}]};
+  const value=snapshot({source_engine:sourceEngine,structure_price_quantum:'0.01',
+    native_result:{overlays:{segments:cuts}},levels:[{
+    structural_level:0,native_level:1,origin:'segment_decomposition',centers:[pivot],
+    center_previews:[],points:[],divergences:[],
+  }]});
+  const groups=cm._strictRenderGroups(value,scopeContext(cm));
+  const items=[...groups.values()].flat();
+  assert.equal(items.length,1);
+  const legacyLevel = {...value.levels[0], origin:'chanxi_source',
+    centers:[{...pivot, render_kind:'chanxi_pivot', schema:'chanxi-source-pivot'}],
+    trend_shapes:[{...walk, render_kind:'chanxi_walk', schema:'chanxi-source-walk'}], movement_shapes:[walk]};
+  const legacy = {...value, levels:[legacyLevel],
+    source_engine:sourceEngine === 'archived-segment-structure' ? 'chanxi-source-0.50.0' : sourceEngine};
+  const oldItems = [...cm._strictRenderGroups(legacy,scopeContext(cm)).values()].flat();
+  assert.deepEqual(oldItems.map(x=>[x.render_kind,x.render_id,x.points]),
+    items.map(x=>[x.render_kind,x.render_id,x.points]));
+  assert.equal(Reconcile.logicalKey(pivot),'segment_center:native-c');
+});
+}
+
+test('shared source centers reject a divergent native band, certificate or box',()=>{
+  const {cm}=manager();
+  const cuts=[37.8,34.41,36.17,32.59,36.65,33.92].map((value,i)=>({time:BASE+i*100,value}));
+  const pivot={schema:'chanlun-segment-center',render_kind:'segment_center',structural_level:0,
+    center_id:'line-core',native_id:'V1-1',price_basis_revision:'raw-test',available_at:BASE+600,
+    open:false,native:{start:1,end:4,core_end:4,startTime:cuts[1].time,endTime:cuts[4].time,zd:34.41,zg:36.17,
+      formation_rule:'five_role',entry_index:0,establishment_leave_index:4,establishment_end:5},
+    core:{zd_tick:3441,zg_tick:3617},signal_certificate:{formation_rule:'five_role',
+      establishment_component_count:5,core:{zd_tick:3441,zg_tick:3617}},
+    points:[{time:BASE+100,price:36.17},{time:BASE+400,price:34.41}]};
+  const value=snapshot({source_engine:'shared-pen-segments-v1',structure_price_quantum:'0.01',
+    native_result:{overlays:{segments:cuts}},levels:[{structural_level:0,native_level:1,
+      origin:'segment_decomposition',centers:[pivot],trend_shapes:[],points:[]}]});
+  assert.equal([...cm._strictRenderGroups(value,scopeContext(cm)).values()].flat().length,1);
+  for(const damage of ['native','certificate','box','entry','exit','forming_exit','entry_contact']){
+    const bad=JSON.parse(JSON.stringify(value));const center=bad.levels[0].centers[0];
+    if(damage==='native')center.native.zd=34.12;
+    if(damage==='certificate')center.signal_certificate.core.zd_tick=3412;
+    if(damage==='box')center.points[1].price=34.12;
+    if(damage==='entry')delete center.native.entry_index;
+    if(damage==='exit')bad.native_result.overlays.segments.pop();
+    if(damage==='forming_exit')bad.native_result.overlays.segments[5].provisional=true;
+    if(damage==='entry_contact'){
+      const prices=[74.93,64.18,103.91,81.02,97.37,75.26];
+      bad.native_result.overlays.segments.forEach((cut,i)=>{cut.value=prices[i];});
+      center.native.zd=81.02;center.native.zg=97.37;
+      center.points[0].price=97.37;center.points[1].price=81.02;
+      center.core={zd_tick:8102,zg_tick:9737};
+      center.signal_certificate.core={zd_tick:8102,zg_tick:9737};
+    }
+    assert.throws(()=>cm._strictRenderGroups(bad,scopeContext(cm)),/source center line core/);
+  }
+});
+
+test('local lesson snapshot renders only the current level centers', () => {
+  const {cm,calls}=manager();
+  const value=JSON.parse(fs.readFileSync(path.resolve(__dirname,
+    '../../../../../../tests/fixtures/lesson_structure_snapshot.json'),'utf8'));
+  cm.cl_show_config={center_all:true,center_L0:true,center_L1:true,point_all:true};
+  const context={...scopeContext(cm),interval:value.source_frequency};
+  const groups=cm._strictRenderGroups(value,context);
+  const items=[...groups.values()].flat();
+  const centers=items.filter(x=>x.render_kind==='lesson_center');
+  assert.ok(centers.some(c=>c.structural_level===0 && c.establishment_component_count===3));
+  assert.ok(centers.every(c=>c.structural_level===0));
+  assert.ok(items.every(item=>item.render_kind!=='lesson_walk'));
+  const confirmed=value.levels[0].centers[0];
+  value.levels[0].center_previews=[{...confirmed,render_kind:'lesson_center_preview',
+    preview:true,open:true,render_id:confirmed.render_id+'-preview'}];
+  const withPreview=[...cm._strictRenderGroups(value,context).values()].flat();
+  const logicalKeys=withPreview.map(Reconcile.logicalKey);
+  assert.equal(new Set(logicalKeys).size,logicalKeys.length,
+    'a formal core and its extension preview must not collide');
+  cm._createStrictShape({...confirmed,open:true},'5',[]);
+  assert.equal(calls.create.at(-1).options.overrides.linestyle,0,
+    'an established core stays solid while extending');
+  cm._createStrictShape(value.levels[0].center_previews[0],'5',[]);
+  assert.equal(calls.create.at(-1).options.overrides.linestyle,2);
+  cm._createStrictShape({...confirmed,point_center:true},'5',[]);
+  assert.equal(calls.create.at(-1).options.shape,'trend_line');
+  const invalid=JSON.parse(JSON.stringify(value));
+  invalid.levels[0].centers[0].core_unit_ids.pop();
+  assert.throws(()=>cm._strictRenderGroups(invalid,context),/core contract/);
+});
 
 test('a five-role payload cannot masquerade as a three-core center', () => {
   const {cm}=manager();
@@ -385,28 +486,33 @@ test('retired movement types stay hidden even with a saved display switch', () =
   assert.equal(lines.length,0);
 });
 
-test('a 1m chart uses a separate real 5m snapshot for its higher-period overlay', () => {
+test('higher-period snapshots can contribute points but never centers', () => {
   const {cm}=manager();
   cm._currentDataIdentityKey=()=> 'a:sh.600519|1';
-  cm.cl_show_config={center_all:true,center_period_5m:true,
-    point_all:false,trend_all:false,divergence_all:false};
+  cm.cl_show_config={center_all:true,center_period_5m:true,point_all:false};
   const main=snapshot({source_frequency:'1m',display_frequency:'1m'});
+  const higherPoint={render_kind:'point_confirmed',point_type:'1buy',point_id:'higher-1buy',
+    render_id:'higher-1buy-v1',source_kind:'segment',structural_level:0,
+    price_basis_revision:'raw-test',available_at:BASE+400,
+    points:[{time:BASE+100,price:12}]};
   const higher=snapshot({source_frequency:'5m',display_frequency:'5m',
     source_closed_at:BASE+500,levels:[{structural_level:0,origin:'native_segments',
-      centers:[center(1,{center_id:'higher-center',render_id:'higher-center-v1'})]}]});
+      centers:[center(1,{center_id:'higher-center',render_id:'higher-center-v1'})],
+      points:[higherPoint]}]});
   cm._strictOverlayIdentity='a:sh.600519|1';
   cm._strictOverlaySources=new Map([['5m',{snapshot:higher,loadedAt:Date.now(),
     loading:false,retryTimer:null,nextAttemptAt:0,attempts:0}]]);
   const context={...scopeContext(cm),interval:'1m',sourceTimeIsClose:true};
-  const own=cm._strictRenderGroups(main,context);
-  const overlaid=cm._strictOverlayGroups(main,{context,loadedRange:{barTimes:[BASE+40,BASE+440]}},'1');
-  const drawn=Array.from(overlaid.values()).flat();
-  assert.equal(drawn.length,1);
-  assert.equal(drawn[0].center_label,'5m');
-  assert.equal(drawn[0].source_frequency,'5m');
-  assert.equal(drawn[0].display_frequency,'1m');
-  assert.equal(drawn[0].points[0].time,BASE+40);
-  assert.ok(!own.has(Array.from(overlaid.keys())[0]));
+  const loadedRange={barTimes:[BASE+40,BASE+440]};
+  assert.equal([...cm._strictRenderGroups(main,context).values()].flat().length,1);
+  assert.equal(cm._strictOverlayGroups(main,{context,loadedRange},'1').size,0);
+  cm.cl_show_config.point_all=true;
+  cm.cl_show_config.point_period_5m=true;
+  const points=[...cm._strictOverlayGroups(main,{context,loadedRange},'1').values()].flat();
+  assert.deepEqual(Array.from(points,p=>p.point_id),['higher-1buy']);
+  assert.equal(points[0].source_frequency,'5m');
+  assert.equal(points[0].display_frequency,'1m');
+  assert.equal(points[0].points[0].time,BASE+40);
   assert.throws(() => cm._validateStrictOverlaySnapshot(
     {...higher,source_closed_at:BASE+700},'5m',main),
   /strict_overlay_context_mismatch/);
@@ -435,8 +541,7 @@ test('higher-period request retries a pending build and installs its verified sn
   });
   cm.getCurrentChartIdentity=()=>({symbol:'a:SH.600519',interval:'1'});
   cm._currentDataIdentityKey=()=> 'a:sh.600519|1';
-  cm.cl_show_config={center_all:true,center_period_5m:true,
-    point_all:false,trend_all:false,divergence_all:false};
+  cm.cl_show_config={center_all:true,point_all:true,point_period_5m:true};
   cm._strictStructureSnapshot=main;
   cm._strictOverlayIdentity='a:sh.600519|1';
   const state={snapshot:null,loading:false,retryTimer:null,attempts:0};
@@ -527,7 +632,7 @@ for (const pointType of ['3buy', '3sell']) {
     assert.ok(extension && unrelated);
     assert.ok(calls.create.every(item => item.options.text === ''));
 
-    // Identical geometry must still refresh the tail and owner details.
+    // 相同几何结构仍需刷新尾部和所有者详情。
     draw(owner, [{...preview, preview_status: 'awaiting_completion_confirmation'}], [point]);
     const waiting = calls.create.find(item => item.options.overrides.linestyle === 2
       && /回试待确认/.test(item.options.title));
@@ -582,7 +687,7 @@ test('frozen boundaries are explained without claiming extension or a confirmed 
 });
 
 
-// UI contract fixture only. Production proof-DAG fixtures are tested separately.
+// UI 合约测试用例仅用于UI；DAG 的DAG测试用例单独测试。
 
 
 test('visible range shrink and expand rebuild only the clipped crossing center', () => {
@@ -1124,7 +1229,7 @@ test('requested signal and observation switches remove only their actual chart e
   assert.equal(Array.from(cm._strictContainers.values()).flat().length, 0);
 });
 
-test('recursive center level is drawn only after its own switch is enabled', () => {
+test('legacy settings cannot enable recursive centers', () => {
   const {cm, calls} = manager('chart-manager-higher-center');
   const higher = center(1, {structural_level: 1, source_kind: 'trend_type',
     center_id: 'higher-center', render_id: 'higher-center', formation_rule: 'recursive_three',
@@ -1139,10 +1244,11 @@ test('recursive center level is drawn only after its own switch is enabled', () 
   cm.cl_show_config.center_L1 = true;
   cm._drawStrictStructure(data, '5');
   assert.equal(cm._strictStructureStatus.state, 'ready');
-  assert.equal(calls.create.length, 2);
-  cm.cl_show_config.center_L1 = false;
+  assert.equal(calls.create.length, 1);
+  assert.deepEqual(calls.remove, []);
+  cm.cl_show_config.center_all = false;
   cm._drawStrictStructure(data, '5');
-  assert.deepEqual(calls.remove, [calls.create[1].id]);
+  assert.deepEqual(calls.remove, [calls.create[0].id]);
 });
 
 test('strict failure without a same-context snapshot clears and enters recovery', () => {
@@ -1192,15 +1298,14 @@ test('pending initial structure keeps candles and polls without forcing another 
   assert.equal(requests.length, 2);
   assert.ok(requests.every(url=>url.startsWith('/tv/structure-status?')));
   assert.equal(cm.udf_datafeed._historyProvider._forceRefreshOnce, undefined);
-  // A repeated preview render during the cache reload must not restart it.
+  // 在缓存重新加载过程中，如果多次进行预览渲染，则不应再次启动缓存加载过程。
   const reloadGeneration=cm._dataContextGeneration;
   cm.handleSymbolChange({ticker:'US:AAPL.US'});
   assert.equal(cm._dataContextGeneration,reloadGeneration);
   cm._strictUnavailable('strict_structure_pending');
   assert.equal(resets, 1);
   assert.equal([...timers.values()].filter(t=>t.delay < 5000).length, 0);
-  // If that history response is lost, retry the status read without a forced
-  // calculation. A user context change can still cancel this watchdog.
+  // 如果历史响应丢失，重试状态读取但不强制计算。用户上下文变化仍可能取消此看门狗。
   const [watchId,watch] = [...timers.entries()].find(([_id,t])=>t.delay === 5000);
   timers.delete(watchId);
   await watch.callback();
@@ -1466,4 +1571,17 @@ test('legacy one-price physical center requires five verified closed-contact rol
   roles[4].low_tick = 1100;
   item.runtime_overlap_policy = 'physical_positive_overlap';
   assert.throws(() => sandbox.validateStrictCenterRenderContract(item, 0), /five-role overlap/);
+});
+
+test('冻结的旧图表标记与当前结构共用图层，留存的证据原文不变', () => {
+  const oldCenter = Object.freeze({render_kind:'chanxi_pivot',schema:'chanxi-source-pivot',center_id:'c'});
+  const oldWalk = Object.freeze({render_kind:'chanxi_walk',schema:'chanxi-source-walk',trend_id:'w'});
+  const old = {source_engine:'shared-pen-segments-v1',levels:[{origin:'chanxi_source',centers:[oldCenter],trend_shapes:[oldWalk]}]};
+  const current = Reconcile.normalizeFrozenSnapshot(old);
+  assert.equal(current.levels[0].origin,'segment_decomposition');
+  assert.equal(current.levels[0].centers[0].schema,'chanlun-segment-center');
+  assert.strictEqual(current.levels[0].trend_shapes[0],oldWalk);
+  assert.equal(Reconcile.logicalKey(oldCenter),Reconcile.logicalKey(current.levels[0].centers[0]));
+  assert.equal(old.levels[0].centers[0].render_kind,'chanxi_pivot');
+  assert.strictEqual(Reconcile.normalizeFrozenSnapshot(current), current);
 });

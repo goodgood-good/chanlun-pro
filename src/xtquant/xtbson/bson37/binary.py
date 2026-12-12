@@ -1,45 +1,33 @@
-# Copyright 2009-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 版权所有 © 2009 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
 from typing import TYPE_CHECKING, Any, Tuple, Type, Union
 from uuid import UUID
 
-"""Tools for representing BSON binary data.
-"""
+"""用于表示 BSON 二进制数据的工具。"""
 
 BINARY_SUBTYPE = 0
-"""BSON binary subtype for binary data.
+"""BSON 二进制数据的二进制子类型。
 
-This is the default subtype for binary data.
+这是二进制数据的默认子类型。
 """
 
 FUNCTION_SUBTYPE = 1
-"""BSON binary subtype for functions.
-"""
+"""BSON 二进制子类型用于函数。"""
 
 OLD_BINARY_SUBTYPE = 2
-"""Old BSON binary subtype for binary data.
+"""旧的 BSON 二进制子类型用于二进制数据。
 
-This is the old default subtype, the current
-default is :data:`BINARY_SUBTYPE`.
+这是旧的默认子类型，当前默认是 :data:`BINARY_SUBTYPE`。
 """
 
 OLD_UUID_SUBTYPE = 3
-"""Old BSON binary subtype for a UUID.
+"""旧的 BSON 二进制子类型用于 UUID。
 
 :class:`uuid.UUID` instances will automatically be encoded
-by :mod:`bson` using this subtype when using
+by :mod:`bson` 使用此子类型进行解码时
 :data:`UuidRepresentation.PYTHON_LEGACY`,
 :data:`UuidRepresentation.JAVA_LEGACY`, or
 :data:`UuidRepresentation.CSHARP_LEGACY`.
@@ -48,11 +36,11 @@ by :mod:`bson` using this subtype when using
 """
 
 UUID_SUBTYPE = 4
-"""BSON binary subtype for a UUID.
+"""BSON 用于 UUID 的二进制子类型。
 
-This is the standard BSON binary subtype for UUIDs.
+这是 BSON 的标准二进制子类型用于 UUIDs。
 :class:`uuid.UUID` instances will automatically be encoded
-by :mod:`bson` using this subtype when using
+by :mod:`bson` 使用此子类型进行解码时
 :data:`UuidRepresentation.STANDARD`.
 """
 
@@ -64,96 +52,90 @@ if TYPE_CHECKING:
 
 class UuidRepresentation:
     UNSPECIFIED = 0
-    """An unspecified UUID representation.
+    """未指定的 UUID 表示。
 
-    When configured, :class:`uuid.UUID` instances will **not** be
-    automatically encoded to or decoded from :class:`~bson.binary.Binary`.
-    When encoding a :class:`uuid.UUID` instance, an error will be raised.
-    To encode a :class:`uuid.UUID` instance with this configuration, it must
-    be wrapped in the :class:`~bson.binary.Binary` class by the application
-    code. When decoding a BSON binary field with a UUID subtype, a
+    当配置时，:class:`uuid.UUID` 实例将**不会**自动编码为或解码为:class:`~bson.binary.Binary`。
+    当编码一个 :class:`uuid.UUID` 实例时，将引发错误。
+    为了将:class:`uuid.UUID`实例进行编码，必须由应用代码将其封装在:class:`~bson.binary.Binary`类中。
+    当解码BSON二进制字段且子类型为UUID时，
     :class:`~bson.binary.Binary` instance will be returned instead of a
     :class:`uuid.UUID` instance.
 
-    See :ref:`unspecified-representation-details` for details.
+    见 :ref:`unspecified-representation-details` 以获取详细信息。
 
     .. versionadded:: 3.11
     """
 
     STANDARD = UUID_SUBTYPE
-    """The standard UUID representation.
+    """标准 UUID 表示。
 
     :class:`uuid.UUID` instances will automatically be encoded to
-    and decoded from . binary, using RFC-4122 byte order with
-    binary subtype :data:`UUID_SUBTYPE`.
+    并从二进制中解码，使用 RFC-4122 字节序，二进制子类型为 :data:`UUID_SUBTYPE`。
 
-    See :ref:`standard-representation-details` for details.
+    见 :ref:`standard-representation-details` 以获取详细信息。
 
     .. versionadded:: 3.11
     """
 
     PYTHON_LEGACY = OLD_UUID_SUBTYPE
-    """The Python legacy UUID representation.
+    """Python 旧版 UUID 表示方式。
 
     :class:`uuid.UUID` instances will automatically be encoded to
-    and decoded from . binary, using RFC-4122 byte order with
-    binary subtype :data:`OLD_UUID_SUBTYPE`.
+    并从二进制中解码，使用 RFC-4122 字节序，二进制子类型为 :data:`OLD_UUID_SUBTYPE`。
 
-    See :ref:`python-legacy-representation-details` for details.
+    见 :ref:`python-legacy-representation-details` 以获取详情。
 
     .. versionadded:: 3.11
     """
 
     JAVA_LEGACY = 5
-    """The Java legacy UUID representation.
+    """Java 传统 UUID 表示。
 
     :class:`uuid.UUID` instances will automatically be encoded to
-    and decoded from . binary subtype :data:`OLD_UUID_SUBTYPE`,
-    using the Java driver's legacy byte order.
+    并从 :data:`OLD_UUID_SUBTYPE` 类型的二进制子类型解码，使用 Java 驱动的旧字节顺序。
 
-    See :ref:`java-legacy-representation-details` for details.
+    见 :ref:`java-legacy-representation-details` 以获取详细信息。
 
     .. versionadded:: 3.11
     """
 
     CSHARP_LEGACY = 6
-    """The C#/.net legacy UUID representation.
+    """C#/.net 旧版 UUID 表示方式。
 
     :class:`uuid.UUID` instances will automatically be encoded to
-    and decoded from . binary subtype :data:`OLD_UUID_SUBTYPE`,
-    using the C# driver's legacy byte order.
+    并从 :data:`OLD_UUID_SUBTYPE` 类型的二进制子类型解码，使用 C# 驱动程序的旧字节顺序。
 
-    See :ref:`csharp-legacy-representation-details` for details.
+    见 :ref:`csharp-legacy-representation-details` 以获取详细信息。
 
     .. versionadded:: 3.11
     """
 
 
 STANDARD = UuidRepresentation.STANDARD
-"""An alias for :data:`UuidRepresentation.STANDARD`.
+""":data:`UuidRepresentation.STANDARD`=:data:`UuidRepresentation.STANDARD` 的别名。
 
 .. versionadded:: 3.0
 """
 
 PYTHON_LEGACY = UuidRepresentation.PYTHON_LEGACY
-"""An alias for :data:`UuidRepresentation.PYTHON_LEGACY`.
+""":data:`UuidRepresentation.PYTHON_LEGACY`=:data:`UuidRepresentation.PYTHON_LEGACY` 的别名。
 
 .. versionadded:: 3.0
 """
 
 JAVA_LEGACY = UuidRepresentation.JAVA_LEGACY
-"""An alias for :data:`UuidRepresentation.JAVA_LEGACY`.
+""":data:`UuidRepresentation.JAVA_LEGACY`=:data:`UuidRepresentation.JAVA_LEGACY` 的别名。
 
 .. versionchanged:: 3.6
-   BSON binary subtype 4 is decoded using RFC-4122 byte order.
+   BSON binary subtype 4 是使用 RFC-4122 字节序进行解码的。
 .. versionadded:: 2.3
 """
 
 CSHARP_LEGACY = UuidRepresentation.CSHARP_LEGACY
-"""An alias for :data:`UuidRepresentation.CSHARP_LEGACY`.
+""":data:`UuidRepresentation.CSHARP_LEGACY`=:data:`UuidRepresentation.CSHARP_LEGACY` 的别名。
 
 .. versionchanged:: 3.6
-   BSON binary subtype 4 is decoded using RFC-4122 byte order.
+   BSON binary subtype 4 是使用 RFC-4122 字节序进行解码的。
 .. versionadded:: 2.3
 """
 
@@ -174,45 +156,40 @@ UUID_REPRESENTATION_NAMES = {
 }
 
 MD5_SUBTYPE = 5
-"""BSON binary subtype for an MD5 hash.
-"""
+"""BSON 用于 MD5 哈希的二进制子类型。"""
 
 COLUMN_SUBTYPE = 7
-"""BSON binary subtype for columns.
+"""BSON 二进制子类型用于列。
 
 .. versionadded:: 4.0
 """
 
 USER_DEFINED_SUBTYPE = 128
-"""BSON binary subtype for any user defined structure.
-"""
+"""BSON 二进制子类型，用于任何用户定义的结构。"""
 
 
 class Binary(bytes):
-    """Representation of BSON binary data.
+    """BSON二进制数据的表示。
 
-    This is necessary because we want to represent Python strings as
-    the BSON string type. We need to wrap binary data so we can tell
-    the difference between what should be considered binary data and
-    what should be considered a string when we encode to BSON.
+    这需要做到是因为我们希望将Python字符串表示为BSON字符串类型。我们需要对二进制数据进行封装，
+    以便在编码为BSON时能够区分哪些数据应被视为二进制数据，哪些应被视为字符串。
 
-    Raises TypeError if `data` is not an instance of :class:`bytes`
-    (:class:`str` in python 2) or `subtype` is not an instance of
-    :class:`int`. Raises ValueError if `subtype` is not in [0, 256).
+    如果`data`不是:class:`bytes`的实例（在Python中即为:class:`str`不在2范围内），
+    或者`subtype`不是:class:`int`的实例，则触发TypeError。如果`subtype`不在[0, 256]范围内，
+    则触发ValueError。
 
     .. note::
-      In python 3 instances of Binary with subtype 0 will be decoded
-      directly to :class:`bytes`.
+      Python 中 3 类型的 Binary 实例，其子类型为 0 时，将直接解码为 :class:`bytes`。
 
     :Parameters:
-      - `data`: the binary data to represent. Can be any bytes-like type
-        that implements the buffer protocol.
-      - `subtype` (optional): the `binary subtype
+      - `data`: 要表示的二进制数据。可以是任何字节类型。
+        that 实现了缓冲区协议。
+      - `subtype` (可选): `binary subtype`
         <https://bsonspec.org/spec.html>`_
-        to use
+        使用
 
     .. versionchanged:: 3.9
-      Support any bytes-like type that implements the buffer protocol.
+      支持任何实现缓冲协议的字节类型。
     """
 
     _type_marker = 5
@@ -227,7 +204,7 @@ class Binary(bytes):
             raise TypeError("subtype must be an instance of int")
         if subtype >= 256 or subtype < 0:
             raise ValueError("subtype must be contained in [0, 256)")
-        # Support any type that implements the buffer protocol.
+        # 支持任何实现缓冲协议的数据类型。
         self = bytes.__new__(cls, memoryview(data).tobytes())
         self.__subtype = subtype
         return self
@@ -236,22 +213,19 @@ class Binary(bytes):
     def from_uuid(
         cls: Type["Binary"], uuid: UUID, uuid_representation: int = UuidRepresentation.STANDARD
     ) -> "Binary":
-        """Create a BSON Binary object from a Python UUID.
+        """创建一个 BSON 二进制对象从一个 Python UUID。
 
-        Creates a :class:`~bson.binary.Binary` object from a
-        :class:`uuid.UUID` instance. Assumes that the native
-        :class:`uuid.UUID` instance uses the byte-order implied by the
-        provided ``uuid_representation``.
+        从:class:`uuid.UUID`实例中创建一个:class:`~bson.binary.Binary`对象。
+        假设当前的:class:`uuid.UUID`实例使用由``uuid_representation``所指定的字节序。
 
-        Raises :exc:`TypeError` if `uuid` is not an instance of
-        :class:`~uuid.UUID`.
+        如果`uuid`不是:class:`~uuid.UUID`的实例，则触发:exc:`TypeError`的调用。
 
         :Parameters:
-          - `uuid`: A :class:`uuid.UUID` instance.
-          - `uuid_representation`: A member of
-            :class:`~bson.binary.UuidRepresentation`. Default:
+          - `uuid`: 一个 :class:`uuid.UUID` 实例。
+          - `uuid_representation`: 一个成员的 BSON 表示。
+            :class:`~bson.binary.UuidRepresentation`。默认设置：
             :const:`~bson.binary.UuidRepresentation.STANDARD`.
-            See :ref:`handling-uuid-data-example` for details.
+            见 :ref:`handling-uuid-data-example` 以获取详情。
 
         .. versionadded:: 3.11
         """
@@ -282,26 +256,24 @@ class Binary(bytes):
         elif uuid_representation == UuidRepresentation.CSHARP_LEGACY:
             payload = uuid.bytes_le
         else:
-            # uuid_representation == UuidRepresentation.STANDARD
+            # 此处为 UUID 的标准表示形式。
             subtype = UUID_SUBTYPE
             payload = uuid.bytes
 
         return cls(payload, subtype)
 
     def as_uuid(self, uuid_representation: int = UuidRepresentation.STANDARD) -> UUID:
-        """Create a Python UUID from this BSON Binary object.
+        """从这个 BSON 二进制对象创建一个 Python UUID。
 
-        Decodes this binary object as a native :class:`uuid.UUID` instance
-        with the provided ``uuid_representation``.
+        将此二进制对象解码为提供的 ``uuid_representation`` 所指定的 :class:`uuid.UUID` 实例。
 
-        Raises :exc:`ValueError` if this :class:`~bson.binary.Binary` instance
-        does not contain a UUID.
+        引发 :exc:`ValueError` 如果此 :class:`~bson.binary.Binary` 实例不包含 UUID。
 
         :Parameters:
-          - `uuid_representation`: A member of
-            :class:`~bson.binary.UuidRepresentation`. Default:
+          - `uuid_representation`: 一个成员的 BSON 表示。
+            :class:`~bson.binary.UuidRepresentation`。默认设置：
             :const:`~bson.binary.UuidRepresentation.STANDARD`.
-            See :ref:`handling-uuid-data-example` for details.
+            见 :ref:`handling-uuid-data-example` 以获取详情。
 
         .. versionadded:: 3.11
         """
@@ -325,7 +297,7 @@ class Binary(bytes):
             if self.subtype == OLD_UUID_SUBTYPE:
                 return UUID(bytes_le=self)
         else:
-            # uuid_representation == UuidRepresentation.STANDARD
+            # 此处为 UUID 的标准表示形式。
             if self.subtype == UUID_SUBTYPE:
                 return UUID(bytes=self)
 
@@ -336,11 +308,11 @@ class Binary(bytes):
 
     @property
     def subtype(self) -> int:
-        """Subtype of this binary data."""
+        """二进制数据的子类型。"""
         return self.__subtype
 
     def __getnewargs__(self) -> Tuple[bytes, int]:  # type: ignore[override]
-        # Work around http://bugs.python.org/issue7382
+        # 绕过 http://bugs.python.org/issue7382
         data = super(Binary, self).__getnewargs__()[0]
         if not isinstance(data, bytes):
             data = data.encode("latin-1")
@@ -349,9 +321,8 @@ class Binary(bytes):
     def __eq__(self, other: Any) -> bool:
         if isinstance(other, Binary):
             return (self.__subtype, bytes(self)) == (other.subtype, bytes(other))
-        # We don't return NotImplemented here because if we did then
-        # Binary("foo") == "foo" would return True, since Binary is a
-        # subclass of str...
+        # 我们不返回 NotImplemented 这里是因为如果返回的话则
+        # Binary("foo") == "foo" 会返回 True，因为Binary是str的子类……
         return False
 
     def __hash__(self) -> int:

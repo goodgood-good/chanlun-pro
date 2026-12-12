@@ -2,7 +2,9 @@
 """本周期缠论运行时：K 线、分型、笔、线段、MACD 与线段中枢。"""
 
 from __future__ import annotations
-from collections import OrderedDict
+
+from chanlun.core import STRUCTURE_ENGINE
+from copy import copy, deepcopy
 from bisect import bisect_right
 
 import datetime
@@ -10,6 +12,7 @@ import threading
 from functools import wraps
 from typing import Any, List, Union
 
+import numpy as np
 import pandas as pd
 
 from chanlun.core.bi_calculator import BiCalculator
@@ -21,11 +24,7 @@ from chanlun.core.macd_htf import (
     CausalPartialHigherMACDCalculator,
     level_plus_one,
 )
-from chanlun.core.strict_structure.base_profile import (
-    strict_base_config,
-    strict_base_config_revision,
-)
-from chanlun.core.strict_structure.errors import StrictStructureContractError
+from chanlun.core import STRUCTURE_REVISION, strict_base_config, strict_base_config_revision
 from chanlun.core.types import BI, CLKline, FX, ICL, Kline, XD
 from chanlun.core.xd_calculator import XdCalculator
 
@@ -35,21 +34,6 @@ def _strict_runtime_locked(method):
     def wrapper(self, *args, **kwargs):
         with self._strict_evidence_lock:
             return method(self, *args, **kwargs)
-
-    return wrapper
-
-
-def _strict_contract_boundary(method):
-    """只在严格证据构建边界内转换通用不变量异常。"""
-
-    @wraps(method)
-    def wrapper(self, *args, **kwargs):
-        try:
-            return method(self, *args, **kwargs)
-        except StrictStructureContractError:
-            raise
-        except (ValueError, TypeError) as exc:
-            raise StrictStructureContractError(str(exc)) from exc
 
     return wrapper
 
@@ -96,14 +80,17 @@ def _production_config(config: dict | None) -> dict[str, object]:
 
 
 class CL(ICL):
-    """以唯一严格证据为权威的生产缠论状态。"""
+    """图表、选股和监听共同使用的本周期缠论计算。"""
 
-    _PICKLE_SCHEMA = "chanlun-analysis-cl-v15"
+    _PICKLE_SCHEMA = "chanlun-structure-cl-v1"
+    source_engine_id = STRUCTURE_ENGINE
+    source_engine = STRUCTURE_REVISION
     _PICKLE_STATE_FIELDS = frozenset(
         {
             "code",
             "frequency",
             "config",
+            "_source_frame_attrs",
             "start_datetime",
             "market",
             "kline_processor",
@@ -139,6 +126,7 @@ class CL(ICL):
         self.code = code
         self.frequency = frequency
         self.config = _production_config(config)
+        self._source_frame_attrs = {}
         self.start_datetime = start_datetime
         self.market = market.strip().lower()
 
@@ -156,7 +144,6 @@ class CL(ICL):
             int, CausalPartialHigherMACDCalculator
         ] = {}
         self._strict_structure_memo: dict[object, object] = {}
-        self._strict_center_prefix_cache = OrderedDict()
         self._strict_unit_registry = None
         self._strict_price_quantum_value = None
         self._strict_evidence_lock = threading.RLock()
@@ -164,9 +151,11 @@ class CL(ICL):
     def __getstate__(self):
         state = dict(self.__dict__)
         state.pop("_strict_evidence_lock", None)
-        state.pop("_strict_center_prefix_cache", None)
         if set(state) != self._PICKLE_STATE_FIELDS:
             raise ValueError("strict CL pickle state is invalid")
+        # 派生的结构和指标从行情重建，几何错误仍须阻止无效输入发布。
+        memo = self._strict_structure_memo
+        state["_strict_structure_memo"] = {"geometry_error": memo["geometry_error"]} if "geometry_error" in memo else {}
         return {"_pickle_schema": self._PICKLE_SCHEMA, **state}
 
     def __setstate__(self, state: dict):
@@ -182,13 +171,12 @@ class CL(ICL):
         # __init__ 不参与反序列化，因此必须在恢复前重新校验固定配置。
         current["config"] = _production_config(current["config"])
         self.__dict__.update(current)
-        self._strict_center_prefix_cache = OrderedDict()
         self._strict_evidence_lock = threading.RLock()
 
     @_strict_runtime_locked
     def process_klines(self, klines: pd.DataFrame, *, last_bar_closed: bool = False):
         """行情快照/增量入口；默认末根仍在形成，历史修订显式重建全部依赖。"""
-        klines = self._without_auction(klines)
+        klines = self._validated_frame(klines)
         replacement = self._history_replacement(klines)
         if replacement is not None:
             replacement.attrs.update(klines.attrs)
@@ -225,7 +213,7 @@ class CL(ICL):
         滑窗或任意旧事实变化，必须丢弃本实例而不能使用此入口。
         """
 
-        src_klines = self.kline_processor.process_kline(self._without_auction(klines))
+        src_klines = self.kline_processor.process_kline(self._validated_frame(klines))
         return self._process_src_klines(
             src_klines,
             validated_incremental_prefix=True,
@@ -234,32 +222,48 @@ class CL(ICL):
         )
 
     @_strict_runtime_locked
-    def process_kline_values(self, date, open_, high, low, close, volume=0.0, *, bar_closed: bool = False):
-        stamp = pd.Timestamp(date) if date is not None else None
-        if stamp is not None and self.market == "a":
-            local = stamp.tz_convert("Asia/Shanghai") if stamp.tzinfo is not None else stamp
-            if local.hour == 9 and local.minute == 25:
-                return self
-        existing = self.kline_processor.klines
-        if stamp is not None and existing and (
-            stamp < existing[-1].date or
-            self._stroke_closed_through is not None and stamp <= self._stroke_closed_through
-        ):
-            return self.process_klines(pd.DataFrame([dict(
-                date=stamp, open=open_, high=high, low=low, close=close, volume=volume,
-            )]), last_bar_closed=bar_closed)
-        src_klines = self.kline_processor.process_kline_values(
-            date, open_, high, low, close, volume
+    def process_kline_values(
+        self, date, open_, high, low, close, volume=0.0, *, bar_closed=False
+    ):
+        return self.process_klines(
+            pd.DataFrame(
+                [
+                    dict(
+                        date=pd.Timestamp(date),
+                        open=open_,
+                        high=high,
+                        low=low,
+                        close=close,
+                        volume=volume,
+                    )
+                ]
+            ),
+            last_bar_closed=bar_closed,
         )
-        return self._process_src_klines(src_klines, last_bar_closed=bar_closed)
 
-    def _without_auction(self, frame):
-        if frame is None or frame.empty or self.market != "a":
-            return frame
-        dates = pd.to_datetime(frame.date)
-        local = dates.dt.tz_convert("Asia/Shanghai") if dates.dt.tz is not None else dates
-        mask = (local.dt.hour == 9) & (local.dt.minute == 25)
-        return frame.loc[~mask] if mask.any() else frame
+    def _validated_frame(self, frame):
+        # 使用行情源给出的完整 OHLC 和可知时刻，保留集合竞价及周期标签。
+        if frame is not None and not frame.empty:
+            dates = pd.DatetimeIndex(frame["date"])
+            if dates.tz is None or dates.hasnans:
+                raise ValueError(
+                    "source bar timestamps must be timezone-aware and non-null"
+                )
+            values = frame[["open", "high", "low", "close"]].to_numpy(dtype=float)
+            if not np.isfinite(values).all():
+                raise ValueError("source input OHLC must be finite")
+            self._source_frame_attrs = {
+                name: deepcopy(frame.attrs[name])
+                for name in ('source_time_contract', 'source_auxiliary_events') if name in frame.attrs
+            }
+            if isinstance(self._source_frame_attrs.get('source_auxiliary_events'), list):
+                supplied = {int(date.timestamp()) for date in dates}
+                self._source_frame_attrs['source_auxiliary_events'] = [
+                    event for event in self._source_frame_attrs['source_auxiliary_events']
+                    if isinstance(event, dict) and type(event.get('time')) is int and event['time'] in supplied
+                ]
+            self._source_frame_attrs["bar_time_label"] = frame.attrs.get("bar_time_label", "end")
+        return frame
 
     def _history_replacement(self, frame):
         """不可信全量/重叠输入先核对历史；已认证的实时入口跳过此O(N)检查。
@@ -287,7 +291,7 @@ class CL(ICL):
         if not mask.any():
             return None
         # 使用同一输入规范化器比较，避免字符串数字、NaN填充等造成假修订。
-        incoming = KlineDataProcessor(self.start_datetime)
+        incoming = type(self.kline_processor)(self.start_datetime)
         incoming.process_kline(frame.loc[mask])
         by_date = {pd.Timestamp(k.date): k for k in existing}
         changed = False
@@ -307,7 +311,7 @@ class CL(ICL):
         ).sort_values('date').reset_index(drop=True)
 
     def _bar_close_offset(self, frame):
-        """Preserve source coordinates while recording actual minute closes."""
+        """保留源坐标的同时记录实际分钟收盘价。"""
         from chanlun.exchange.kline_completion import frequency_to_minutes
 
         label = frame.attrs.get("bar_time_label", "end")
@@ -335,9 +339,7 @@ class CL(ICL):
                          if previous_closed is not None else 0)
                 stop = len(all_klines) if last_bar_closed else len(all_klines) - 1
                 if last_bar_closed and bar_close_offset == datetime.timedelta():
-                    # Timestamp + zero preserves the same instant. Plain
-                    # datetime arithmetic has different fold semantics, so
-                    # retain its original addition path even at zero offset.
+                    # Timestamp + zero preserves same instant. 平常日期时间运算有不同折叠语义，因此即使在零偏移时也保留原加法路径。
                     for k in all_klines[start:stop]:
                         closed_at = k.date
                         self._stroke_close_times[closed_at] = (
@@ -354,11 +356,22 @@ class CL(ICL):
         if not src_klines and previous_closed == self._stroke_closed_through:
             return self
         self.macd_calculator.process_macd(self.kline_processor.klines)
-        self._compute_strict_htf_macd(
-            validated_incremental_prefix=validated_incremental_prefix,
-        )
+        self._strict_structure_memo.clear()
+        try:
+            self._compute_strict_htf_macd(validated_incremental_prefix=validated_incremental_prefix)
+        except (ValueError, TypeError, ArithmeticError, IndexError) as exc:
+            self._strict_htf_macd_by_level = {}
+            self._strict_htf_macd_calculators.clear()
+            self._strict_structure_memo['indicator_error'] = str(exc)
+        try:
+            self._update_geometry()
+        except (ValueError, TypeError, ArithmeticError, IndexError) as exc:
+            self._strict_structure_memo["geometry_error"] = f"{type(exc).__name__}: {exc}"
+        return self
+
+    def _update_geometry(self):
+        """依次更新包含关系、笔及由同一笔序列生成的线段。"""
         self.cl_kline_processor.process_cl_klines(self.kline_processor.klines)
-        previous_confirmed = tuple(self.bi_calculator.confirmed_bis)
         self.bi_calculator.calculate(
             self.cl_kline_processor.cl_klines,
             source_revision=self.cl_kline_processor.structure_revision,
@@ -368,16 +381,6 @@ class CL(ICL):
         )
         self.xd_calculator.calculate(self.bi_calculator.contiguous_bis)
         self.stroke_observations.calculate(self.bi_calculator.stroke_components)
-        current_confirmed = self.bi_calculator.confirmed_bis
-        if len(current_confirmed) < len(previous_confirmed) or any(
-            old is not new for old, new in zip(previous_confirmed, current_confirmed)
-        ):
-            # 端点或证据被重做时，依赖旧来源的中枢前缀缓存失效。
-            # 正常追加承接笔保留既有对象，不触发这条历史修订路径。
-            # 确认登记保留；重新选择的物理证据使用不同版本的单元 ID。
-            self._strict_center_prefix_cache.clear()
-        self._strict_structure_memo.clear()
-        return self
 
     def _compute_strict_htf_macd(
         self,
@@ -434,8 +437,9 @@ class CL(ICL):
     def get_config(self) -> dict:
         return dict(self.config)
 
+    @_strict_runtime_locked
     def get_src_klines(self) -> List[Kline]:
-        return list(self.kline_processor.klines)
+        return [copy(bar) for bar in self.kline_processor.klines]
 
     def get_klines(self) -> List[Any]:
         return self.get_cl_klines()
@@ -447,33 +451,39 @@ class CL(ICL):
         return self.macd_calculator.get_results()
 
     def get_fxs(self) -> List[FX]:
-        return list(self.bi_calculator.fxs)
+        return [] if "geometry_error" in self._strict_structure_memo else list(self.bi_calculator.fxs)
 
     def get_bis(self) -> List[BI]:
         """当前连续笔链，包含完成前缀与尚可重选的尾部。"""
-        return list(self.bi_calculator.bis)
+        return [] if "geometry_error" in self._strict_structure_memo else list(self.bi_calculator.bis)
 
     def get_contiguous_bis(self) -> List[BI]:
         return self.bi_calculator.contiguous_bis
 
     def get_stroke_construction_state(self):
+        if "geometry_error" in self._strict_structure_memo:
+            return {"status": "unavailable", "geometry_error": self._strict_structure_memo["geometry_error"],
+                    "unresolved_regions": []}
         result = self.bi_calculator.construction_state()
         result["conditional_segment_count"] = sum(len(x.segments) for x in self.stroke_observations.observations)
         return result
 
+    @_strict_runtime_locked
     def get_xds(self) -> List[XD]:
-        return list(self.xd_calculator.xds)
+        return deepcopy(self.xd_calculator.xds)
 
+    @_strict_runtime_locked
     def get_chart_xds(self) -> List[XD]:
-        """图表几何包含各待接续范围；信号仍使用 get_xds 的连续证据。"""
-        return self.get_xds() + [
+        """图表可显示待接续范围；正式信号只使用已确认的连续线段。"""
+        return deepcopy(list(self.xd_calculator.xds) + [
             xd for observation in self.stroke_observations.observations for xd in observation.segments
-        ]
+        ])
 
     @_strict_runtime_locked
     def get_segment_construction_state(self):
-        """Expose the unassigned tail without inventing a segment endpoint."""
-        lines = self.get_xds()
+        """暴露未分配的尾部而不创建线段端点。"""
+        # 已持有证据锁，下面只从线段和原始 K 线提取标量。
+        lines = self.xd_calculator.xds
         pens = self.get_contiguous_bis()
         tail = self.xd_calculator.tail_state
         confirmed = [line for line in lines if line.is_done()]
@@ -490,7 +500,7 @@ class CL(ICL):
         remaining = pens[tail.start_index:]
         first = remaining[0]
         start_time = first.start.k.date
-        source = [bar for bar in self.get_src_klines() if bar.date >= start_time]
+        source = [bar for bar in self.kline_processor.klines if bar.date >= start_time]
         if not source:
             return result
         reason = tail.projection_reason or tail.reason
@@ -510,21 +520,8 @@ class CL(ICL):
         })
         return result
 
-    @_strict_runtime_locked
-    def get_conditional_centers(self):
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("conditional_centers")
-        if cached is None:
-            cached = self.stroke_observations.centers(
-                price_quantum=self._strict_price_quantum(), as_of=self._strict_as_of(),
-                price_basis_revision=self._strict_price_basis_revision(),
-                market_scope=(self.market, self.code, self.frequency),
-            )
-            self._strict_structure_memo["conditional_centers"] = cached
-        return cached
-
     def _strict_as_of(self):
-        values = self.get_src_klines()
+        values = self.kline_processor.klines
         if not values:
             raise ValueError("strict structure requires source klines")
         last = values[-1].date
@@ -557,7 +554,7 @@ class CL(ICL):
         return value
 
     def _strict_registry(self):
-        from chanlun.core.strict_structure.unit_adapter import UnitLockRegistry
+        from chanlun.core.segment_evidence import UnitLockRegistry
 
         price_basis_revision = self._strict_price_basis_revision()
         if self._strict_unit_registry is None:
@@ -584,170 +581,30 @@ class CL(ICL):
             raise ValueError("strict_config_revision must be a non-empty string")
         return value
 
-    @_strict_runtime_locked
-    @_strict_contract_boundary
     def get_segment_units(self):
-        """Return causal segment units even before a structural level exists."""
-        from chanlun.core.strict_structure.models import SourceKind
-        from chanlun.core.strict_structure.unit_adapter import adapt_lines
+        return self.structure_analysis().units
 
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("segment_units")
-        if cached is not None:
-            return cached
-        units = adapt_lines(
-            self.get_xds(), 0, SourceKind.SEGMENT,
-            self._strict_price_quantum(), self._strict_as_of(),
-            self._strict_registry(), constituent_lines=self.get_contiguous_bis(),
-        )
-        self._strict_structure_memo["segment_units"] = units
-        return units
-
-    @_strict_runtime_locked
-    @_strict_contract_boundary
     def get_native_centers(self):
-        """Calculate centers from the segments of this chart's own interval."""
-        from chanlun.core.strict_structure.native_center_view import calculate_native_center_views
-
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("native_centers")
-        if cached is not None:
-            return cached
-        units = self.get_segment_units()
-        result = calculate_native_center_views(units, 0)
-        self._strict_structure_memo["native_centers"] = result
-        return result
+        return deepcopy(self.structure_analysis().center_result)
 
     @_strict_runtime_locked
-    def get_strict_structure_levels(self):
-        from chanlun.core.strict_structure.level_catalog import recursive_level_labels
-        from chanlun.core.strict_structure.recursive_engine import StrictRecursiveEngine
-        from chanlun.core.strict_structure.strength import MacdStrengthProvider
-
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("formal")
-        if cached is not None:
-            return cached
-        price_basis_revision = self._strict_price_basis_revision()
-        units = self.get_segment_units()
-        labels = recursive_level_labels(self.get_frequency())
-        engine = StrictRecursiveEngine(max_levels=len(labels))
-        # 保持只覆写 ``max_levels`` 的研究/测试适配器兼容；缓存是运行时加速附件，
-        # 不属于递归引擎的策略构造参数。
-        engine.center_prefix_cache = self._strict_center_prefix_cache
-        result = engine.calculate(
-            units,
-            price_basis_revision=price_basis_revision,
-            strength=MacdStrengthProvider(self),
-        )
-        self._strict_structure_memo["formal"] = result
-        return result
+    def structure_strength(self):
+        """同一行情修订内，点位、盘整背驰和低周期笔共用同一份原始 MACD。"""
+        from chanlun.core.macd_htf import MacdStrengthProvider
+        if "strength" not in self._strict_structure_memo:
+            self._strict_structure_memo["strength"] = MacdStrengthProvider(self, source_bars=self.kline_processor.klines)
+        return self._strict_structure_memo["strength"]
 
     @_strict_runtime_locked
-    @_strict_contract_boundary
-    def get_stroke_observation_units(self):
-        """Return the exact adapted pen source used by non-trading centers."""
-        from chanlun.core.strict_structure.models import SourceKind
-        from chanlun.core.strict_structure.unit_adapter import adapt_lines
-
+    def structure_analysis(self):
+        """在同一行情修订内共用中枢和确认时钟。"""
+        from chanlun.core.structure_analysis import StructureAnalysis
         self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("stroke_observation_units")
-        if cached is not None:
-            return cached
-        self._strict_price_basis_revision()
-        units = adapt_lines(
-            self.get_contiguous_bis(),
-            0,
-            SourceKind.STROKE_OBSERVATION,
-            self._strict_price_quantum(),
-            self._strict_as_of(),
-            self._strict_registry(),
-        )
-        self._strict_structure_memo["stroke_observation_units"] = units
-        return units
-
-    @_strict_runtime_locked
-    def get_stroke_observation_centers(self):
-        from chanlun.core.strict_structure.center_machine import calculate_centers
-        from chanlun.core.strict_structure.models import SourceKind
-
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("stroke_observation")
-        if cached is not None:
-            return cached
-        units = self.get_stroke_observation_units()
-        result = calculate_centers(units, 0, SourceKind.STROKE_OBSERVATION)
-        self._strict_structure_memo["stroke_observation"] = result
-        return result
-
-    def _strict_evidence_assembler(self):
-        from chanlun.core.strict_structure.evidence_assembler import (
-            StrictEvidenceAssembler,
-        )
-        from chanlun.core.strict_structure.strength import MacdStrengthProvider
-
-        cached = self._strict_structure_memo.get("evidence_assembler")
-        if cached is not None:
-            return cached
-        assembler = StrictEvidenceAssembler(
-            symbol=self.get_code(),
-            source_frequency=self.get_frequency(),
-            source_closed_at=self._strict_as_of(),
-            price_basis_revision=self._strict_price_basis_revision(),
-            structure_price_quantum=self._strict_price_quantum(),
-            strict_config_revision=self._strict_config_revision(),
-            structure=self.get_strict_structure_levels(),
-            strength=MacdStrengthProvider(self),
-            projection_cache=self._strict_center_prefix_cache,
-        )
-        self._strict_structure_memo["evidence_assembler"] = assembler
-        return assembler
-
-    @_strict_runtime_locked
-    def get_strict_points(self):
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("confirmed_points")
-        if cached is not None:
-            return cached
-        result = self._strict_evidence_assembler().confirmed_points()
-        self._strict_structure_memo["confirmed_points"] = result
-        return result
-
-    @_strict_runtime_locked
-    def get_strict_approaching_points(self):
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("approaching_points")
-        if cached is not None:
-            return cached
-        result = self._strict_evidence_assembler().approaching_points()
-        self._strict_structure_memo["approaching_points"] = result
-        return result
-
-    @_strict_runtime_locked
-    def get_strict_divergences(self):
-        self._validate_strict_structure_metadata()
-        cached = self._strict_structure_memo.get("divergences")
-        if cached is not None:
-            return cached
-        result = self._strict_evidence_assembler().divergences()
-        self._strict_structure_memo["divergences"] = result
-        return result
-
-    @_strict_runtime_locked
-    @_strict_contract_boundary
-    def get_strict_evidence(self):
-        self._validate_strict_structure_metadata()
-        strict_config_revision = self._strict_config_revision()
-        cached = self._strict_structure_memo.get("evidence")
-        if cached is not None:
-            if cached.strict_config_revision != strict_config_revision:
-                raise ValueError("strict config revision changed within CL lifecycle")
-            return cached
-        result = self._strict_evidence_assembler().evidence(
-            stroke_center_observations=self.get_stroke_observation_centers(),
-        )
-        self._strict_structure_memo["evidence"] = result
-        return result
+        if "geometry_error" in self._strict_structure_memo:
+            raise ValueError("segment geometry is unavailable: " + self._strict_structure_memo["geometry_error"])
+        if "structure" not in self._strict_structure_memo:
+            self._strict_structure_memo["structure"] = StructureAnalysis(self, source_bars=self.kline_processor.klines)
+        return self._strict_structure_memo["structure"]
 
     @_strict_runtime_locked
     def release_strict_evidence_cache(self) -> None:

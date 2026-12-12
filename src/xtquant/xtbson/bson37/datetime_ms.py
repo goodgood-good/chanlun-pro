@@ -1,18 +1,9 @@
-# Copyright 2022-present MongoDB, Inc.
-#
-# Licensed under the Apache License, Version 2.0 (the "License"); you
-# may not use this file except in compliance with the License.  You
-# may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-# implied.  See the License for the specific language governing
-# permissions and limitations under the License.
+# 版权所有 © 2022 至今 MongoDB, Inc.
+# 本文件按 Apache 许可证 2.0 版授权。使用和再分发须遵守该许可证。
+# 除适用法律或书面约定另有要求，软件按现状提供，无明示或默示担保。
+# 许可条件与限制见项目根目录的 LICENSE 和 THIRD_PARTY_NOTICES.txt。
 
-"""Tools for representing the BSON datetime type.
+"""用于表示 BSON 日期时间类型的工具。
 
 .. versionadded:: 4.3
 """
@@ -30,28 +21,24 @@ EPOCH_NAIVE = datetime.datetime.utcfromtimestamp(0)
 
 
 class DatetimeMS:
-    """Represents a BSON UTC datetime."""
+    """表示一个 BSON UTC 日期时间。"""
 
     __slots__ = ("_value",)
 
     def __init__(self, value: Union[int, datetime.datetime]):
-        """Represents a BSON UTC datetime.
+        """表示一个 BSON UTC 日期时间。
 
-        BSON UTC datetimes are defined as an int64 of milliseconds since the
-        Unix epoch. The principal use of DatetimeMS is to represent
-        datetimes outside the range of the Python builtin
-        :class:`~datetime.datetime` class when
-        encoding/decoding BSON.
+        BSON和UTC表示的时间戳是以毫秒为单位，从Unix纪元开始计算。
+        DatetimeMS的主要用途是在使用Python内置类:class:`~datetime.datetime`时，表示超出其范围的时间戳。
+        而encoding/decoding和BSON则用于指定其他用途。
 
-        To decode UTC datetimes as a ``DatetimeMS``, `datetime_conversion` in
-        :class:`~bson.CodecOptions` must be set to 'datetime_ms' or
-        'datetime_auto'. See :ref:`handling-out-of-range-datetimes` for
-        details.
+        要将UTC这些时间戳解码为``DatetimeMS``格式，
+        则:class:`~bson.CodecOptions`中的`datetime_conversion`必须设置为'datetime_ms'或'datetime_auto'。
+        详情请参考:ref:`handling-out-of-range-datetimes`。
 
         :Parameters:
-          - `value`: An instance of :class:`datetime.datetime` to be
-            represented as milliseconds since the Unix epoch, or int of
-            milliseconds since the Unix epoch.
+          - `value`: 一个 :class:`datetime.datetime` 实例用于
+            表示自 Unix 时间戳起的毫秒数，或整数形式的自 Unix 时间戳起的毫秒数。
         """
         if isinstance(value, int):
             if not (-(2**63) <= value <= 2**63 - 1):
@@ -93,13 +80,12 @@ class DatetimeMS:
     _type_marker = 9
 
     def as_datetime(self, codec_options: CodecOptions = DEFAULT_CODEC_OPTIONS) -> datetime.datetime:
-        """Create a Python :class:`~datetime.datetime` from this DatetimeMS object.
+        """创建一个 Python :class:`~datetime.datetime` 从这个 DatetimeMS 对象。
 
         :Parameters:
-          - `codec_options`: A CodecOptions instance for specifying how the
-            resulting DatetimeMS object will be formatted using ``tz_aware``
-            and ``tz_info``. Defaults to
-            :const:`~bson.codec_options.DEFAULT_CODEC_OPTIONS`.
+          - `codec_options`: 一个 CodecOptions 实例，用于指定如何解码 BSON 数据。
+            最终生成的DatetimeMS对象将使用``tz_aware``和``tz_info``进行格式化。
+            默认值为:const:`~bson.codec_options.DEFAULT_CODEC_OPTIONS`。
         """
         return cast(datetime.datetime, _millis_to_datetime(self._value, codec_options))
 
@@ -107,9 +93,8 @@ class DatetimeMS:
         return self._value
 
 
-# Inclusive and exclusive min and max for timezones.
-# Timezones are hashed by their offset, which is a timedelta
-# and therefore there are more than 24 possible timezones.
+# 包容性及排除性的时间区最小最大值。
+# 时区是根据偏移量进行哈希处理的，而偏移量是一个时间差，因此可能存在超过 24 个时区。
 @functools.lru_cache(maxsize=None)
 def _min_datetime_ms(tz=datetime.timezone.utc):
     return _datetime_to_millis(datetime.datetime.min.replace(tzinfo=tz))
@@ -121,7 +106,7 @@ def _max_datetime_ms(tz=datetime.timezone.utc):
 
 
 def _millis_to_datetime(millis: int, opts: CodecOptions) -> Union[datetime.datetime, DatetimeMS]:
-    """Convert milliseconds since epoch UTC to datetime."""
+    """将自纪元以来的毫秒数 UTC 转换为日期时间。"""
     if (
         opts.datetime_conversion == DatetimeConversion.DATETIME
         or opts.datetime_conversion == DatetimeConversion.DATETIME_CLAMP
@@ -152,7 +137,7 @@ def _millis_to_datetime(millis: int, opts: CodecOptions) -> Union[datetime.datet
 
 
 def _datetime_to_millis(dtm: datetime.datetime) -> int:
-    """Convert datetime to milliseconds since epoch UTC."""
+    """将日期时间转换为自纪元以来的毫秒数 UTC。"""
     if dtm.utcoffset() is not None:
         dtm = dtm - dtm.utcoffset()  # type: ignore
     return int(calendar.timegm(dtm.timetuple()) * 1000 + dtm.microsecond // 1000)

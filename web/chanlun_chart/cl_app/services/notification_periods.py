@@ -1,10 +1,10 @@
-"""Additional chart periods, bounded by the delivered signal's market clock."""
+"""附加图表周期的行情范围以已投递信号的市场时刻为上限。"""
 from datetime import datetime
 from pathlib import Path
 
 
 class HistoryUnavailable(ValueError):
-    """History cannot be represented as verified display context."""
+    """历史无法作为已验证的显示上下文进行表示。"""
     def __init__(self, coverage):
         self.coverage = coverage
         self.next_retry = coverage.get('next_retry', 2)
@@ -12,18 +12,18 @@ class HistoryUnavailable(ValueError):
 
 
 class HistoryPending(HistoryUnavailable):
-    """A normal bounded preparation slice, not a failed chart attempt."""
+    """一个正常的有上限的准备切片，不是失败的图表尝试。"""
 
 
 class HistorySourceError(HistoryUnavailable):
-    """An actual provider/storage failure, separate from pagination progress."""
+    """一个实际的提供者/存储故障，与分页进度分开。"""
 
 
 def context_evidence(event, runs_root, frequency, primary_attrs):
     import pandas as pd
     from chanlun.screening.evidence import evidence_paths
     from chanlun.screening.markets import market_context
-    from chanlun.screening.rules import CN, frame_quality, trading_context
+    from chanlun.screening.markets import CN, frame_quality, trading_context
     from chanlun.screening.runner import fetch_frame, snapshot_for
 
     observed = datetime.fromtimestamp(event['source_closed_at'], CN)
@@ -75,7 +75,7 @@ def _history_scope(event, frequency, primary_attrs):
 
 def _history_context(event, frequency):
     from chanlun.screening.markets import market_context
-    from chanlun.screening.rules import CN, trading_context
+    from chanlun.screening.markets import CN, trading_context
     observed = datetime.fromtimestamp(event['source_closed_at'], CN)
     context = (trading_context(observed, frequency, 5, 20) if event['market'] == 'a'
                else market_context(event['market'], event['code'], observed, frequency))
@@ -85,10 +85,10 @@ def _history_context(event, frequency):
 
 
 def _background_frame(frame, context, event, frequency):
-    """Validate the entire actual history, including dates before 730 days."""
+    """验证完整的实际历史，包括在 730 天之前的日期。"""
     import pandas as pd
     from chanlun.screening.markets import _session_mask
-    from chanlun.screening.rules import frame_quality
+    from chanlun.screening.markets import frame_quality
     context = dict(context)
     if event['market'] in {'us','currency_spot'}:
         import exchange_calendars as xcals
@@ -123,12 +123,12 @@ def _background_frame(frame, context, event, frequency):
 
 
 def _background_snapshot(frame, event, frequency):
-    """Independent structures/indicators for display, never a new alert source."""
+    """独立结构/指标用于显示，绝非新的警报源。"""
     from copy import deepcopy
     from chanlun.screening.runner import snapshot_for
     snapshot = deepcopy(snapshot_for(frame, event['code'], frequency))
     snapshot.update(display_scope='notification_background',formal_point_issued=False,tradable=False)
-    # Preserve geometry `points` on centers: those are box corners, not signals.
+    # 保持中枢`points`的几何形态：这些是盒子的角落，不是信号。
     for level in snapshot.get('levels',[]):
         level['points'] = []
         level['divergences'] = []
@@ -142,11 +142,10 @@ def _background_snapshot(frame, event, frequency):
 def background_evidence(event, runs_root, frequency, primary_attrs, *, anchor_frame=None,
                         fetch=True, max_pages=4, timeout_seconds=20, page_source=None,
                         previous_coverage=None):
-    """Prepare independent long history, without changing delivered evidence.
+    """单独准备较长时段的背景行情，保留已投递证据的原貌。
 
-    ``fetch=False`` never asks a provider for history. Normal bounded progress
-    raises HistoryPending and must not consume the chart queue's failure budget.
-    Only one frequency should receive fetch=True in a notification worker slice.
+    ``fetch=False`` 时不会向行情源请求历史数据。受配额限制、尚在正常推进的任务用 HistoryPending 表示，
+    不消耗图表队列的失败次数。通知工作进程的每个执行片段最多只给一个周期设置 fetch=True。
     """
     import hashlib
     from chanlun.persistence.file_lock import interprocess_file_lock, InterprocessLockTimeout
@@ -165,8 +164,7 @@ def background_evidence(event, runs_root, frequency, primary_attrs, *, anchor_fr
             if anchor is None:
                 old_scope = (previous_coverage or {}).get('scope')
                 if anchor_frame is None and old_scope and old_scope != scope:
-                    # Reader upgrades invalidate derived results. The original
-                    # raw anchor remains useful after transient runs are pruned.
+                    # 读者升级会使衍生结果失效。原始原始锚点在临时运行被修剪后仍具用处。
                     old = HistoryArchive(Path(runs_root).parent/'notification_history', old_scope)
                     anchor_frame, _, _, _ = old.read()
                 if anchor_frame is None:
@@ -212,8 +210,8 @@ def background_evidence(event, runs_root, frequency, primary_attrs, *, anchor_fr
             if page_source is not None and event['market'] in {'us','currency_spot'}:
                 options['page_source'] = page_source
             if event['market']=='us' and primary_attrs.get('price_basis_provider')=='longbridge':
-                # These are separate, explicitly labelled background panels.
-                # The original signal/context frames and pixels stay frozen.
+                # 这些是独立的、明确标注的背景面板。
+                # 原信号/上下文帧和像素保持冻结。
                 options['allow_source_revisions'] = True
             result = prepare(event, frequency, primary_attrs, **options)
             coverage = {**base, **result.coverage, 'scope':scope}

@@ -41,6 +41,39 @@ test('uncovered instruments and limited chart history stay distinct from process
   assert.match(app.get('dingtalk-detail').textContent,/失败 0 张 · 历史范围受限 13 张/);
 });
 
+test('pool source totals explain overlap and the active buy window independently of pagination',async()=>{
+  const data=payload();
+  Object.assign(data.seed,{count:297,screening_count:267,screening_recheck_count:1,incremental_count:2,
+    manual_count:30,source_overlap_count:1,holding_count:5,nonholding_a_count:276,nonholding_a_stock_count:275,
+    nonholding_buy_count:11,recent_nonholding_buy_count:0});
+  const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
+  const summary=app.get('pool-source').textContent;
+  assert.match(summary,/选股候选 267 个（含本批新增 2 个）/);
+  assert.match(summary,/两个来源重合 1 个，去重共 297 个标的，其中持仓 5 只/);
+  assert.match(summary,/A 股市场非持仓标的 276 个，其中目录内股票 275 只.*有效买点的 11 只，确认未满 30 分钟的 0 只/);
+});
+
+test('an active buy-only pool distinguishes its automatic members from manual holdings',async()=>{
+  const data=payload();
+  Object.assign(data.seed,{count:41,screening_count:11,manual_count:30,automatic_buy_pool:true,
+    source_overlap_count:0,holding_count:5,a_stock_count:21});
+  data.pool_markets={a:23,us:17,currency_spot:1};
+  const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
+  const summary=app.get('pool-source').textContent;
+  assert.match(summary,/已确认买点标的 11 个，人工自选与持仓合计 30 个，去重共 41 个标的/);
+  assert.match(summary,/A 股市场 23 个标的（目录内股票 21 只）/);
+});
+
+test('discovery coverage is distinct from the actual live pool count',async()=>{
+  const data=payload();
+  data.intraday_discovery={phase:'scanning',outside:5200,checked_today:500,checked_recent:270,
+    batch_completed:17,batch_total:128,as_of:1795058400};
+  const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
+  assert.match(app.get('intraday-discovery-summary').textContent,/池外 5200 只，今日已核验 500 只，最近 30 分钟内已核验 270 只/);
+  assert.match(app.get('intraday-discovery-summary').textContent,/17\/128/);
+  assert.equal(String(app.get('pool-count').textContent),'125');
+});
+
 test('a price-basis retirement explains the data revision in event history',async()=>{
   const data=payload();data.events=[{...data.events[0],stage:'left',exit_reasons:['PRICE_BASIS_CHANGED']}];
   const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
@@ -104,42 +137,21 @@ test('remote pages are not sliced twice and full totals and layout links survive
   assert.equal(url.searchParams.get('signals_q'),'目标');assert.equal(url.searchParams.get('signals_page'),'1');
 });
 
-test('minute scope shows full membership and separates scheduled background checks',async()=>{
-  const data=payload();
-  data.monitor_frequencies=['1m','5m','30m'];
-  data.minute_scope={frequency:'1m',foreground:84,background:41,interval_seconds:300,total:125};
-  data.coverage={...data.coverage,ready:80,scheduled:41};
-  data.seed.symbols[0].minute_monitoring='background';
-  data.seed.symbols[0].coverage_state='scheduled';
-  data.seed.symbols[1].minute_monitoring='realtime';
+for(const periods of [['5m'],['30m'],['5m','30m']])test('监听显示所选周期 '+periods.join('/'),async()=>{
+  const data=payload();data.monitor_frequencies=periods;
   const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
-  assert.equal(app.get('pool-count').textContent,125);
-  assert.equal(app.get('minute-scope-summary').hidden,false);
-  assert.match(app.get('minute-scope-summary').textContent,/每分钟监听 84 只 · 每5分钟巡检 41 只/);
-  assert.match(app.get('pool-source').textContent,/巡检未到期 41 只/);
-  assert.match(app.get('live-detail').textContent,/1m 后台队列每5分钟巡检/);
-  assert.ok(app.get('pool').children[0].children.some(child=>child.textContent.includes('1m 每5分钟巡检')));
-  assert.ok(app.get('pool').children[1].children.some(child=>child.textContent.includes('1m 每分钟监听')));
-});
-
-test('minute scope is hidden when the minute period is disabled',async()=>{
-  const data=payload();data.monitor_frequencies=['5m','30m'];
-  data.minute_scope={foreground:125,background:0};
-  const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
-  assert.equal(app.get('minute-scope-summary').hidden,true);
-  assert.equal(app.get('minute-scope-summary').textContent,'');
+  assert.ok(app.get('live-detail').textContent.includes('监听周期：'+periods.join('、')));
+  assert.doesNotMatch(app.get('live-detail').textContent,/1m/);
 });
 
 test('queue diagnostics distinguish waiting tasks, current batch and shared allocation ceilings',async()=>{
   const data=payload();
-  data.scheduling={waiting:{hot:20,critical:8,cold:3},in_flight:{hot:4,critical:2,cold:1},
+  data.scheduling={waiting:{critical:8},in_flight:{critical:2},
     planned_at:1790000000,allocation:{monitor_capacity:12,screening_capacity:4,limit:16}};
   const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
   const detail=app.get('live-queue-detail');
   assert.equal(detail.hidden,false);
-  assert.match(detail.textContent,/实时1m：等待 20 项，本批剩余 4 项/);
-  assert.match(detail.textContent,/5m／30m：等待 8 项，本批剩余 2 项/);
-  assert.match(detail.textContent,/1m巡检：等待 3 项，本批剩余 1 项/);
+  assert.match(detail.textContent,/周期检查：等待 8 项，本批剩余 2 项/);
   assert.match(detail.textContent,/分配上限：监听 12、选股 4 个进程，共享总额度 16/);
   assert.match(detail.textContent,/不代表同时实占/);
 });

@@ -1,9 +1,9 @@
-------------------------------------------------------------
+-- ----------------------------------------------------------
 -- 统计函数
 -- 由脚本引擎预先定义，如果有性能问题，可用C++改写
--- @author zhangjin
+-- @author 张进
 -- @since 2012-9-18
------------------------------------------------------------
+-- ---------------------------------------------------------
 
 --判别调用
 function poisson(v1,v2,v3,timetag,formula)
@@ -185,7 +185,7 @@ function c_skew()
     end
     return skew_func
 end
---ftest
+-- ftest 公式
 function c_ftest()
     local cache1 = FormulaDataCacheDouble(cacheDoubleNum)
     local cache2 = FormulaDataCacheDouble(cacheDoubleNum)
@@ -299,7 +299,6 @@ end
 
 function c_avedev()
     local cache = FormulaDataCacheDouble(cacheDoubleNum)
-    --print("hello")
     function avedev_func(value, N, timetag, __formula)
         local ret = avedev(value, cache, N, timetag, __formula)
         return ret
@@ -309,7 +308,6 @@ end
 
 function c_devsq()
     local cache = FormulaDataCacheDouble(cacheDoubleNum)
-    --print("hello")
     function devsq_func(value, N, timetag, __formula)
         local ret = devsq(value, cache, N, timetag, __formula)
         return ret

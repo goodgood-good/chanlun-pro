@@ -27,7 +27,7 @@ keyword = {
 	{key = "goto", value = 1},
 	{key = "exit", value = 1},
 	{key = "global", value = 1},
-	--color --
+	-- color -- 颜色
 	{key = "colorblack", value = 1},
 	{key = "colorblue",  value = 1},
 	{key = "colorbrown", value = 1},
@@ -45,7 +45,7 @@ keyword = {
 	{key = "colorlired", value = 1},
 	{key = "colorlicyan", value = 1},
 
-	--only in lua--
+	-- 仅在Lua中有效——
 	{key = "return", value = 1},
 	{key = "nil", value = 1},
 	{key = "local", value = 1},
@@ -88,64 +88,48 @@ period = {
 	{name = "default", time = -1, 			cycindex = -1, 	stkindex = -1},
 }
 
---[[------------------------------------------------------------------
-					系统预定义的公式
-					参数类型说明：
-						0	普通参数
-						10  普通参数-数字类型
-						20  普通参数-布尔类型
-						1	引用参数，需要解析为函数
-						2	颜色描述符
-						3	线型描述符
-						100 不定长
-					函数类型(type)说明：
-						0	行情函数
-						1	数学函数
-						2	逻辑函数
-						3	控制函数
-						4	引用函数
-						5	统计函数
-						6	绘图函数
-						7	时间函数
-						8	常数函数
-						9	字符串函数
-						10	交易系统
-						11	指标函数
-						12  动态行情
-						13  系统函数
-						14  扩展数据函数
-						15  组合模型参数设置
-						16  组合模型运行函数
-						17  财务数据函数
-						18  分级基金数据函数
-						100	用户自定义
-					函数附加参数类型 (epType) 说明：
-						0	不附加参数
-						1	只附加timetag一个参数
-						2	附加timetag和formula两个参数
-						3	只附加formula一个参数
-					返回值类型说明：
-						0	double
-						1	int
-						2	bool
-						3	string
-						4	vector<double>
-						5	vector<int>
-						6	vector<bool>
-						7	vector<string>
-						100 void
-						200 uncertain
-						1001 LuaStruct-ChildResult
-						1002 LuaStruct-StockHoldingInfo
-						1003 LuaStruct-CPositionDetail
-						1004 LuaStruct-CDealDetail
-						1005 LuaStruct-COrderDetail
-						1006 LuaStruct-paramResult
-						1007 LuaStruct-StockGroup
-						1008 LuaStruct-priceVolumeData
-                        1009 LuaStruct-OrderSignal
-						
---------------------------------------------------------------------]]
+--[[
+------------------------------------------------------------------
+                                        系统预定义的公式
+                                        参数类型说明：
+                                                0       普通参数
+                                                10  普通参数-数字类型
+                                                20  普通参数-布尔类型
+                                                1       引用参数，需要解析为函数
+                                                2       颜色描述符
+                                                3       线型描述符
+                                                100 不定长
+                                        函数类型(type)说明：
+                                                0       行情函数
+                                                1       数学函数
+                                                2       逻辑函数
+                                                3       控制函数
+                                                4       引用函数
+                                                5       统计函数
+                                                6       绘图函数
+                                                7       时间函数
+                                                8       常数函数
+                                                9       字符串函数
+                                                10      交易系统
+                                                11      指标函数
+                                                12  动态行情
+                                                13  系统函数
+                                                14  扩展数据函数
+                                                15  组合模型参数设置
+                                                16  组合模型运行函数
+                                                17  财务数据函数
+                                                18  分级基金数据函数
+                                                100     用户自定义
+                                        函数附加参数类型 (epType) 说明：
+                                                0       不附加参数
+                                                1       只附加timetag一个参数
+                                                2       附加timetag和formula两个参数
+                                                3       只附加formula一个参数
+                                        返回值类型说明：
+                                                0 双精度型 1 整数型 2 布尔型 3 字符串型 4 向量双精度型 5 向量整数型 6 向量布尔型 7 向量字符串型 100 void 类型 200 不确定类型 1001 LuaStruct-ChildResult 1002 LuaStruct-StockHoldingInfo 1003 LuaStruct-CPositionDetail 1004 LuaStruct-CDealDetail 1005 LuaStruct-COrderDetail 1006 LuaStruct-paramResult 1007 LuaStruct-StockGroup 1008 LuaStruct-priceVolumeData 1009 LuaStruct-OrderSignal
+
+--------------------------------------------------------------------
+]]
 formula = {
 	-------------------------type = 0, 行情函数---------------------------------
 	{name = "open",		argus = {},			 ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
@@ -182,9 +166,7 @@ formula = {
 	{name = "ovol", 	argus = {},			 ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
 	{name = "oamount", 	argus = {},			 ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
 	{name = "osettleprice", argus = {},	     ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
-	--{name = "opena", 	argus = {},			 ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
 	{name = "openint", 	argus = {},			 ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
-	--{name = "openv", 	argus = {},			 ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
 	{name = "qt", 		argus = {},			 ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
 	{name = "callstock",argus = {0,0,0,0},	 ret = 0,    type = 0,   epType = 2,   leastParam = 2},
 	{name = "callstock2",argus = {0,0,0,0},	 ret = 0,    type = 100,   epType = 2,   leastParam = 4},
@@ -300,8 +282,6 @@ formula = {
 	{name = "stkindi", 	argus = {0,0,10,10,10,10},	 ret = 0,	 type = 4,   epType = 0,   leastParam = 4},
 	{name = "backset",  argus = {20,10},	     ret = 0,	 type = 4,   epType = 2,   leastParam = 2},
 	{name = "backsetx",  argus = {20,10,0},	     ret = 0,	 type = 4,   epType = 2,   leastParam = 3},
-	--{name = "fliterx",  argus = {1,0},	     ret = 0,	 type = 4,   epType = 2,   leastParam = 2}, -- problems
-	--{name = "setval",  argus = {1,0},	     ret = 0,	 type = 4,   epType = 2,   leastParam = 2}, -- problems
 	{name = "setrefxnum",  	argus = {0},	     ret = 100,	 type = 4,   epType = 2,   leastParam = 1},
     {name = "barsnext", argus = {20}, ret = 1, type = 4, epType = 2, leastParam = 1},
     {name = "dopen", argus = {}, ret = 0, type = 4, epType = 2, leastParam = 0},
@@ -315,14 +295,10 @@ formula = {
 	-------------------------type = 6, 绘图函数---------------------------------
 	{name = "kline",	argus = {10,10,10,10,0}, ret = 100,	 type = 6,   epType = 0,   leastParam = 5},
 	{name = "drawtext",	argus = {20,10,0,2,0}, ret = 100,	 type = 6,   epType = 0,   leastParam = 3},
-	--{name = "drawtextex",argus = {20,10,10,10,0,2}, ret = 100, type = 6,   epType = 0,   leastParam = 5},
 	{name = "barsset",	argus = {20,10,10,10}, 	 ret = 100,	 type = 6,   epType = 0,   leastParam = 4},
-	--{name = "drawarc",  argus = {20,10,20,10,0,0,2,0,3}, ret = 100, type = 6, epType = 0, leastParam = 6},
 	{name = "drawbmp",	argus = {20,10,0,0},   ret = 100,	 type = 6,   epType = 0,   leastParam = 3},
 	{name = "drawline", argus = {20,10,20,10,0,2,0,3}, ret = 100, type = 6, epType = 0, leastParam = 5},
 	{name = "vertline", argus = {20,10,10,2,4,3},ret = 100, type = 6,   epType = 0,   leastParam = 1},
-	--{name = "stickline",argus = {20,10,10,0,0,2},ret = 100, type = 6,   epType = 0,   leastParam = 5},
-	--{name = "partline", argus = {20,10,2,0,3}, ret = 100,	 type = 6,   epType = 0,   leastParam = 2},
 	{name = "colorrgb", argus = {10,10,10},	 ret = 1,	 type = 6,   epType = 0,   leastParam = 3},
 	{name = "drawnumber",argus= {20,10,10,10,2,0},ret =100,  type = 6,   epType = 0,   leastParam = 4},
 	{name = "drawicon", argus = {20,10,0,0},	 ret = 100,  type = 6,	 epType = 0,   leastParam = 3},
@@ -424,9 +400,6 @@ formula = {
     {name = "findblocklist", argus = {0}, ret = 1007, type = 9, epType = 3, leastParam = 1},
     {name = "stockcode",argus = {},		 ret = 3,	 type = 9,   epType = 2,   leastParam = 0},
     {name = "stgname",argus = {},		 ret = 3,	 type = 9,   epType = 2,   leastParam = 0},
-	--------------------to do fomula-----------------------
-	--{name = "enginecode",argus = {},		 ret = 3,	 type = 9,   epType = 2,   leastParam = 0},
-	--{name = "username", argus = {},			 ret = 3,	 type = 9,   epType = 2,   leastParam = 0},
 	{name = "inblock", 	argus = {0},		 ret = 1,	 type = 9,   epType = 2,   leastParam = 1},
 	{name = "inblock2", 	argus = {0,0},		 ret = 1,	 type = 9,   epType = 2,   leastParam = 1},
 	{name = "get_external_data_single_number", 	argus = {0,0,0},		 ret = 0,	 type = 9,   epType = 0,   leastParam = 3},
@@ -457,8 +430,6 @@ formula = {
 	{name = "pearson",  argus ={10,10,10},      ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
 	{name = "rsq",		argus ={10,10,10},      ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
 	{name = "intercept",argus ={10,10,10},  	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "harmean",  argus ={10,10}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--{name = "geomean",  argus ={10,10}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
 	{name = "kurt",		argus ={10,10},  		 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
 	{name = "weibull",	argus ={0,0,0,20},    ret = 0,	 type = 5,   epType = 2,   leastParam = 4},
 	{name = "binomdist",argus = {0,0,0,20}, 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 4},
@@ -481,42 +452,13 @@ formula = {
 	{name = "slope",	argus ={0,0},      ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
 	{name = "forcast",	argus ={0,0}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
 	{name = "drl",		argus ={0,0}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--{name = "slope20",	argus ={0,0},      ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--{name = "slope21",	argus ={0,0},      ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--{name = "slope22",	argus ={0,0},      ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
 	{name = "forcast2",	argus ={0,0}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
 	{name = "drl2",		argus ={0,0}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
 	{name = "nolot",	argus ={0,10}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--------------------------to do formula -------------------------------------
-	--{name = "finv",		argus ={0,0,0}, 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "beta",		argus = {0},	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 1},
-	--{name = "betadist",	argus = {0,0,0,0,0}, ret = 0,	 type = 5,   epType = 2,   leastParam = 5},
-	--{name = "betainf",	argus = {0,0,0,0,0}, ret = 0,	 type = 5,   epType = 2,   leastParam = 5},
-	--{name = "chidist",	argus = {0,0}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--{name = "chiinv",	argus = {0,0}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--{name = "confidence",argus ={0,0,0}, 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "fdist",	argus ={0,0,0}, 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "gammadist",argus ={0,0,0,0}, 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 4},
-	--{name = "gammainv", argus ={0,0,0}, 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "gammainv", argus ={0}, 	 	 ret = 0,	 type = 5,   epType = 2,   leastParam = 1},
-	--{name = "loginv",	argus ={0,0,0},  	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "lognormdist",argus ={0,0,0},  	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "normdist", argus ={0,0,0,0},    ret = 0,	 type = 5,   epType = 2,   leastParam = 4},
-	--{name = "norminv",  argus ={0,0,0},      ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "normsdist",argus ={0},      	 ret = 0,	 type = 5,   epType = 2,   leastParam = 1},
-	--{name = "normsinv", argus ={0},      	 ret = 0,	 type = 5,   epType = 2,   leastParam = 1},
-	--{name = "tdist",	argus ={0,0,0},      ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "alike",	argus = {1,1,0},	 ret = 0,	 type = 5,   epType = 2,   leastParam = 3},
-	--{name = "tinv",		argus ={0,0},      	 ret = 0,	 type = 5,   epType = 2,   leastParam = 2},
-	--{name = "ttest",	argus ={1,1,0,0},    ret = 0,	 type = 5,   epType = 2,   leastParam = 4},
-	--{name = "ztest",	argus ={1,0,0,0},    ret = 0,	 type = 5,   epType = 2,   leastParam = 4},
-	--{name = "prob",     argus ={0,0,0,0,0}, ret = 0,	 type = 5,   epType = 2,   leastParam = 5},
 
 	-------------------------type = 10, 交易系统--------------------------------
 	{name = "order", argus = {0,0,0,0},	 ret = 100,	 type = 10,  epType = 2,   leastParam = 2},
-	-- {name = "passorder", argus = {0,0,0,0,0,10,0,10,0,0},	 ret = 1,	 type = 10,  epType = 2,   leastParam = 7},
 	{name = "passorder", argus = {0,0,0,0,0,0,0,0,0,0,0},	 ret = 100,	 type = 10,  epType = 2,   leastParam = 11},
-	--{name = "trade", 	argus = {0,0}, 		 ret = 100,	 type = 10,  epType = 2,   leastParam = 1},
 	{name = "hedgestocktrade", 	argus = {0,0}, 		 ret = 100,	 type = 10,  epType = 2,   leastParam = 1},
 	{name = "sleep", 	argus = {0}, 		 ret = 100,	 type = 10,  epType = 0,   leastParam = 1},
 	{name = "holding",	argus = {0,0,0,0},	 ret = 1,	 type = 10,  epType = 3,   leastParam = 4},
@@ -529,10 +471,8 @@ formula = {
 	{name = "accounttype",	argus = {},		 ret = 3,	 type = 10,	 epType = 3,   leastParam = 0},
 	{name = "taccount",		argus = {0,0},		 ret = 0,	 type = 10,	 epType = 3,   leastParam = 2},
 	{name = "cancel",	argus = {0,0,0},		 ret = 100,	 type = 10,  epType = 3,   leastParam = 3},
-	--{name = "writeorder", argus = {0,0},		ret = 100,	type = 10,	epType = 2, leastParam = 2},
 	{name = "positionadjust", argus = {0,0,0}, ret = 3,   type = 10,  epType = 0, leastParam = 3},
 	{name = "marketvalue", argus = {0,0},		ret = 0,	type = 10,	epType = 3, leastParam = 2},
-	--{name = "run",		   argus = {},			ret = 100,	type = 10, epType = 0, leastParam = 0},
 	{name = "loadbasket",	argus = {0,0,0},	 ret = 1,	 type = 10,  epType = 3,   leastParam = 3},
 	{name = "stopprice",	argus = {10,0,0},		ret = 0,	type = 10,	epType = 3, leastParam = 1},
 	{name = "contractmultiplier", argus = {0},	     ret = 1,	 type = 10,  epType = 3,   leastParam = 1},
@@ -552,7 +492,6 @@ formula = {
 	{name = "dynainfo", argus = {0,0,0},     ret = 0,	 type = 12,	 epType = 3,   leastParam = 1},
 	{name = "markettime",	argus = {0},     ret = 0,	 type = 12,   epType = 3,   leastParam = 0},
 	{name = "orderdirection",	argus = {},     ret = 1,	 type = 2,   epType = 2,   leastParam = 0},
-	--{name = "dbidvol", argus = {0},     ret = 0,	 type = 12,	 epType = 3,   leastParam = 1},
 	{name = "blockrank",    argus = {0,0,0},    ret = 0,    type = 12,  epType = 2, leastParam = 3},
 	-------------------------type = 13, 系统函数--------------------------------
 	{name = "printout", argus = {100},         ret = 100,	 type = 13,	 epType = 2, leastParam = 1},
@@ -568,7 +507,6 @@ formula = {
 	{name = "isless",  argus = {0,0},		   ret = 2,		 type = 13,  epType = 0, leastParam = 2},
 	{name = "islessequal",  argus = {0,0},	   ret = 2,		 type = 13,  epType = 0, leastParam = 2},
 	{name = "isvalid", argus = {0},			   ret = 2,		 type = 13,  epType = 0, leastParam = 1},
-    --{name = "nosorted", argus = {0},			   ret = 2,		 type = 13,  epType = 0, leastParam = 1},
 	{name = "setdrtype", argus = {0},		   ret = 100,	 type = 13,	 epType = 0, leastParam = 1},
 	{name = "exist1", argus = {0,0},		   ret = 2,	 type = 13,	 epType = 0, leastParam = 2},
 	{name = "existrange", argus = {0,0,0},		   ret = 2,	 type = 13,	 epType = 0, leastParam = 3},
@@ -651,9 +589,6 @@ formula = {
  	{name = "getstockdatabyid", argus = {0,0,0}, ret = 0,	 type = 16,   epType = 2,   leastParam = 3},
  	{name = "setwriteholdings", argus = {0}, ret = 0,	 type = 16,   epType = 2,   leastParam = 1},
 		-------------------------type = 0, 金融数据库函数--------------------------------
-	--{name = "fdbfinancedata",    argus = {10,10},  ret = 0,	 type = 17,   epType = 2,   leastParam = 2},
-	--{name = "fdbfindata",    argus = {0,0,10,10},  ret = 0,	 type = 17,   epType = 2,   leastParam = 4},
-	--{name = "fdbldbdatabyst",    argus = {0,0},  ret = 0,	 type = 17,   epType = 2,   leastParam = 2},
 
 	-------------------------type = 0, 投资组合相关函数---------------------------------
 	{name = "marketprice", argus = {}, ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
@@ -663,26 +598,11 @@ formula = {
 	{name = "marketvol", argus = {}, ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
 	{name = "algovol", argus = {}, ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
 	{name = "initprice", argus = {}, ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
-	-------------------------type = 17, 财务数据相关函数---------------------------------
-	--{name = "", argus = {}, ret = 0,	 type = 0,   epType = 2,   leastParam = 0},
+	-- -----------------------type = 17, 财务数据相关函数---------------------------------
 		-------------------------type = 18, 分级基金数据相关函数---------------------------------
 	{name = "strufund",    argus = {0, 0, 10},  ret = 0,	 type = 18,   epType = 2,   leastParam = 1},
-	--{name = "gradedfund",  argus = {0, 0, 10},  ret = 0,	 type = 18,   epType = 2,   leastParam = 1},
 	
 		-------------------------type = 19, Sap相关函数---------------------------------
-	--{name = "mongodata",    argus = {0},  ret = 3,	 type = 19,   epType = 2,   leastParam = 1},
-	--{name = "mongodata",    argus = {0, 0},  ret = 3,	 type = 19,   epType = 2,   leastParam = 1},
-	--{name = "mongodata",    argus = {0, 0, 0},  ret = 3,	 type = 19,   epType = 2,   leastParam = 1},
-	--{name = "statistic",    argus = {0, 0, 0, 10},  ret = 1,	 type = 19,   epType = 3,   leastParam = 1},
-	--{name = "statistic",    argus = {0, 0, 0, 0, 10},  ret = 1,	 type = 19,   epType = 3,   leastParam = 1},
-	--{name = "getmongoids",    argus = {0},  ret = 7,	 type = 19,   epType = 3,   leastParam = 1},
-	--{name = "getmongoids",    argus = {0, 0},  ret = 7,	 type = 19,   epType = 3,   leastParam = 1},
-	--{name = "mongodatabyid",    argus = {0, 0, 0},  ret = 3,	 type = 19,   epType = 3,   leastParam = 1},
-	--{name = "mongodatabyid",    argus = {0, 0, 0, 0},  ret = 3,	 type = 19,   epType = 3,   leastParam = 1},
-	--{name = "getdouvector",    argus = {},  ret = 4,	 type = 19,   epType = 0,   leastParam = 0},
-	--{name = "getintvector",    argus = {},  ret = 5,	 type = 19,   epType = 0,   leastParam = 0},
-	--{name = "getboovector",    argus = {},  ret = 6,	 type = 19,   epType = 0,   leastParam = 0},
-	--{name = "getstrvector",    argus = {},  ret = 7,	 type = 19,   epType = 0,   leastParam = 0},
 	
 	    -------------------------type = 20, 通达信相关函数过后来加的函数-----------------------------------
 	{name = "fromopen",     argus={},           ret = 1,    type = 20,   epType = 2,   leastParam = 0},
@@ -783,9 +703,6 @@ formula = {
 }
 
 index = {
-	--{name = "kdj",		argus = {0, 0, 0}, ret = {"k", "d", "j"}, type = 3,    leastParam = 3},
-	--{name = "sjyy",		argus = {}, 	   ret = {"close1", "open1", "close2", "up1", "ma5"}, type = 3,  leastParam = 0},
-	--{name = "",			argus = {}, ret = {}, type = 0,   leastParam = 0},
 }
 
 --[[
@@ -806,8 +723,8 @@ stocktype = {
 	{name = "vtgclose", index = "gclose"},
 	{name = "vtestimatedprice", index = "estimatedprice"},
 
-	{name = "vtadvance", 	index = ""}, --imposible...
-	{name = "vtdecline", 	index = ""}, --imposible...
+	{name = "vtadvance", 	index = ""}, -- 不可能……
+	{name = "vtdecline", 	index = ""}, -- 不可能……
 
 	{name = "iopvopen", 	index = "iopvopen"},
 	{name = "iopvo", 		index = "iopvopen"},
@@ -856,9 +773,7 @@ marketData  = {
 	{name = "askvol",		meta = 3000, field = "g"},
 	{name = "bidprice",		meta = 3000, field = "d"},
 	{name = "bidvol",		meta = 3000, field = "e"},
-	--{name = "opena",	meta = 3001, field = "a"},
 	{name = "openint",	meta = 3001, field = "7"},
-	--{name = "openv",	meta = 3001, field = "c"},
 	{name = "tickopen",		meta = 3000, field = "8"},
 	{name = "ticklast",		meta = 3000, field = "0"},
 	{name = "tickhigh",		meta = 3000, field = "9"},
@@ -870,8 +785,8 @@ marketData  = {
 	{name = "tickpe",			meta = 3000, field = "6"},
 	{name = "transaction", meta = 3000, field = "5"},
 	{name = "ticktransaction", meta = 3000, field = "5"},
-	{name = "qt",		meta = 3000, field = "qt"}, --parser is using field, but what info is really request, written in formula::registerRequest
-	{name = "callstock",    meta = 0, field = ""}, --for ease. tmp. jch
+	{name = "qt",		meta = 3000, field = "qt"}, -- parser 使用字段，但真正请求的信息，写在公式::registerRequest
+	{name = "callstock",    meta = 0, field = ""}, -- 为了便于操作。临时文件。jch
 	{name = "marketprice",	meta = 1111, field = "0"},
 	{name = "marketavgprice", meta = 1111, field = "1"},
 	{name = "algoprice",	meta = 1111, field = "2"},
@@ -929,7 +844,6 @@ drawtype = {
 	{name = "vtdash",		shape = 18}, --垂直线：虚线
 	{name = "vertline",		shape = 19},
 	{name = "barset",		shape = 20},
-	--{name = "drawarc",		shape = 21},
 	{name = "drawbkbmp",	shape = 22},
 	{name = "drawbmp",		shape = 23},
 	{name = "drawellipse",	shape = 24},
@@ -939,12 +853,9 @@ drawtype = {
 	{name = "drawnumber",	shape = 28},
 	{name = "drawrect",		shape = 29},
 	{name = "drawsl",		shape = 30},
-	--{name = "drawtextex",	shape = 31},
 	{name = "explain",		shape = 32},
 	{name = "fillrgn",		shape = 33},
-	--{name = "partline",		shape = 34},
 	{name = "polyline",		shape = 35},
-	--{name = "stickline",	shape = 36},
 	{name = "indexBool",	shape = 37}, --bool型的指标线
 	{name = "noaxis",		shape = 38},
 	{name = "nodraw", 		shape = 39},
@@ -958,7 +869,6 @@ drawtype = {
 	{name = "drawarrow"  ,  shape = 48},
 	{name = "drawrectangle",shape = 49},
 
-	--{name = "precision0",	shape = 20}, --todo
 	{name = "", shape = 0},
 }
 
@@ -990,9 +900,10 @@ color = {
 ----------------------------------------------------------------]]
 --[[
 defaultColor = {
-	0xff0000, 0xff00ff, 0x808080,0x008000, 0x808000, 0x800080, 0xc0c0c0, 0x008080
+        0xff0000, 0xff00ff, 0x808080,0x008000, 0x808000, 0x800080, 0xc0c0c0, 0x008080
 }
---]]
+--
+]]
 defaultColor = {
 	0xffffff, 0x00ffff, 0xff00ff,0x00ff00, 0xff0000, 0x0080ff, 0xff8000, 0x008000, 0x800080, 0xffff00
 }
@@ -1045,8 +956,7 @@ ClosureFormula = {
 	{formula = "sar",	closure = "c_sar", closureIndex = 1,everyPeriod = true},
 	{formula = "sarturn", closure = "c_sarturn", closureIndex = 2,everyPeriod = true},
 	{formula = "order", closure = "c_order", closureIndex = 0,everyPeriod = false},
-	-- {formula = "passorder", closure = "c_passorder", closureIndex = 0,everyPeriod = false},
-	--{formula = "trade", closure = "c_trade", closureIndex = 0, everyPeriod = false},
+	-- {公式 = "passorder", 闭包 = "c_passorder", closureIndex = 0, everyPeriod = false}, {公式 = "trade", 闭包 = "c_trade", closureIndex = 0, everyPeriod = false},
 	{formula = "hedgestocktrade", closure = "c_hedgestocktrade", closureIndex = 0, everyPeriod = false},
 	{formula = "avedev", closure = "c_avedev", closureIndex = 2,everyPeriod = true},
 	{formula = "relate", closure = "c_relate", closureIndex = 2,everyPeriod = true},
@@ -1062,8 +972,7 @@ ClosureFormula = {
 	{formula = "pearson", closure = "c_pearson", closureIndex = 2,everyPeriod = true},
 	{formula = "rsq", closure = "c_rsq", closureIndex = 2,everyPeriod = true},
 	{formula = "intercept", closure = "c_intercept", closureIndex = 2,everyPeriod = true},
-	--{formula = "harmean", closure = "c_harmean", closureIndex = 2,everyPeriod = true},
-	--{formula = "geomean", closure = "c_geomean", closureIndex = 2,everyPeriod = true},
+	-- {formula = "harmean", closure = "c_harmean", closureIndex = 2, everyPeriod = 真}, {formula = "geomean", closure = "c_geomean", closureIndex = 2, everyPeriod = 真}
 	{formula = "kurt", closure = "c_kurt", closureIndex = 2,everyPeriod = true},
 	{formula = "ftest", closure = "c_ftest", closureIndex = 2,everyPeriod = true},
 	{formula = "skew", closure = "c_skew", closureIndex = 2,everyPeriod = true},
@@ -1077,9 +986,7 @@ ClosureFormula = {
 	{formula = "slope", closure = "c_slope", closureIndex = 2,everyPeriod = true},
 	{formula = "forcast", closure = "c_forecast", closureIndex = 2,everyPeriod = true},
 	{formula = "drl", closure = "c_drl", closureIndex = 2,everyPeriod = true},
-	--{formula = "slope20", closure = "c_slope20", closureIndex = 2,everyPeriod = true},
-	--{formula = "slope21", closure = "c_slope21", closureIndex = 2,everyPeriod = true},
-	--{formula = "slope22", closure = "c_slope22", closureIndex = 2,everyPeriod = true},
+	-- {formula = "slope20", closure = "c_slope20", closureIndex = 2, everyPeriod = 真}, {formula = "slope21", closure = "c_slope21", closureIndex = 2, everyPeriod = 真}, {formula = "slope22", closure = "c_slope22", closureIndex = 2, everyPeriod = 真}
 	{formula = "forcast2", closure = "c_forecast2", closureIndex = 2,everyPeriod = true},
 	{formula = "drl2", closure = "c_drl2", closureIndex = 2,everyPeriod = true},
 	{formula = "const", closure = "c_const", closureIndex = 0,everyPeriod = false},

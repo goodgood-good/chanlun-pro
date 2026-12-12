@@ -44,10 +44,10 @@
       target.addEventListener(type,handler,settings);
       listeners.push(()=>target.removeEventListener(type,handler,settings));
     };
-    const notify=()=>{try{options.onResize?.();}catch(_){/* autosize remains active */}};
+    const notify=()=>{try{options.onResize?.();}catch(_){/* autosize 保持激活状态 */}};
     const persist=key=>{
       const values=read();values[layout]={...values[layout],[key]:ratios[key]};
-      try{options.write?.(values);}catch(_){/* resizing works with unavailable storage */}
+      try{options.write?.(values);}catch(_){/* 调整大小的操作无法在可用的存储设备上完成。 */}
     };
     const dimension=split=>{
       const rect=split.node.getBoundingClientRect(),handle=split.handle.getBoundingClientRect();
@@ -66,7 +66,7 @@
     }
     function resize(){
       if(destroyed)return;
-      // Apply outer rows before the nested columns so all measurements are current.
+      // 在嵌套列之前先应用外层行，这样所有数据都会保持最新状态。
       for(const split of [...splits].reverse())apply(split);
     }
     const coordinate=(event,split)=>split.axis==='x'?event.clientX:event.clientY;

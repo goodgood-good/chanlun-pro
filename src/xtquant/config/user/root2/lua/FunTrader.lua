@@ -1,9 +1,9 @@
-------------------------------------------------------------
+-- ----------------------------------------------------------
 -- 程序化交易函数
 -- 由脚本引擎预先定义，如果有性能问题，可用C++改写
--- @author zhangjin
+-- @author 张进
 -- @since 2012-10-18
------------------------------------------------------------
+-- ---------------------------------------------------------
 function c_order()
     local history = FormulaDataCacheDouble(0, 0);
     local lastBasket = ''
@@ -19,7 +19,7 @@ end
 
 function c_passorder()
     local history = FormulaDataCacheDouble(0, 0);
-    --orderCode:basketName or stockID
+    -- orderCode:basketName 或 stockID
     function passorder(opType, orderType, accountid, orderCode, prType, price, volume, quickTrade, strategyName, userOrderId, timetag, formula)
         --由于luabind的限制不能处理超过10个参数，这里把accountid和strategyName合并在一起，到了C++里再拆分 
         accidAndstrName = accountid.."#"..strategyName.."#"..tostring(quickTrade).."#"..userOrderId

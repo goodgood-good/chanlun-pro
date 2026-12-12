@@ -1,9 +1,7 @@
-"""Scoped acknowledgement for an experimental exclusive native download session.
+"""按会话核对实验性独占原生下载的确认回执。
 
-The deadline covers the RPC, callback acknowledgement and progress delivery.
-Python cannot interrupt a blocking native RPC (including stop); the owning
-preparation process supplies the outer cancellation boundary. An expired call
-must never be accepted even if its final acknowledgement eventually arrives.
+截止时间涵盖 RPC、回调回执及进度交付。
+Python 不能中断一个阻塞的原生 RPC（包括停止）；拥有者准备进程提供外层取消边界。过期的调用必须绝不能被接受，即使其最终回执最终到达。
 """
 
 import threading
@@ -74,8 +72,7 @@ def download(
                 changed.clear()
             if error is not None:
                 raise error
-            # Pipe.send and other caller code must never run on the SDK's
-            # callback thread or while holding the callback state lock.
+            # Pipe.send 和其他调用代码必须 never 在 SDK 的回调线程上运行或在持有回调状态锁时运行。
             if progress is not None and latest is not None and latest != delivered:
                 progress(*latest)
                 delivered = latest

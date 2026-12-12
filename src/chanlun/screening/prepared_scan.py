@@ -1,4 +1,4 @@
-"""Bounded preparation/analysis pipeline with one reusable calculation pool."""
+"""行情准备和分析共用一个可复用的计算池，并限制在途任务数。"""
 from collections import deque
 from copy import deepcopy
 from pathlib import Path
@@ -15,6 +15,7 @@ def pipelined_scan(stocks, settings, contexts, run_dir, workers, revision, *, re
     prepare = prepare or prepare_inputs
     if scan is not None and worker_pool is not None:
         raise ValueError('A pipeline accepts one calculation pool')
+    stream_foreground = scan is None and worker_pool is None and settings.get('scope') in {'all_a', 'all_a_watchlist'}
     scan = scan or (worker_pool.scan if worker_pool is not None else bounded_scan)
     ready = Queue(maxsize=8)
     stopped, finished = Event(), Event()
@@ -26,7 +27,7 @@ def pipelined_scan(stocks, settings, contexts, run_dir, workers, revision, *, re
     began = time.monotonic()
 
     def enqueue(items):
-        # Published inputs are immutable even while later batches add proofs.
+        # 已发布输入在后续批次添加证明时仍不可变。
         for offset in range(0, len(items), 100):
             batch = deepcopy(items[offset:offset + 100])
             while not stopped.is_set():
@@ -78,17 +79,24 @@ def pipelined_scan(stocks, settings, contexts, run_dir, workers, revision, *, re
     required = {identity(stock) for stock in stocks}
     if len(required) != len(stocks):
         raise ValueError('Screening tasks must be unique before preparation')
+    if stream_foreground and request.get('incremental_periods') is True:
+        # 保存原始任务及顺序以便恢复。行情就绪的分组另存引用供工作进程领取。
+        from .worker_transport import store_job
+        store_job(stocks, settings, contexts, run_dir, revision, request)
     submitted = set()
     producer = Thread(target=produce, name='ScreeningInputPreparation', daemon=True)
     producer.start()
     deferred = deque()
     def ready_source():
         publish()
-        if errors:raise errors[0]
+        if errors:
+            raise errors[0]
         arrivals=[]
         while True:
-            try:group=ready.get_nowait()
-            except Empty:break
+            try:
+                group=ready.get_nowait()
+            except Empty:
+                break
             for stock in group:
                 key=identity(stock)
                 if key not in required or key in submitted:
@@ -101,17 +109,22 @@ def pipelined_scan(stocks, settings, contexts, run_dir, workers, revision, *, re
         return arrivals,done
     try:
         from .worker_pool import ReusableWorkerPool
-        if isinstance(worker_pool,ReusableWorkerPool):
-            stream=worker_pool.scan(stocks,settings,contexts,run_dir,workers,revision,
-                timeout_seconds=30 if request.get('deadline_at') is not None else 180,
+        if stream_foreground or isinstance(worker_pool, ReusableWorkerPool):
+            # 两者均在新输入到达时填补空闲槽位。前景入口在池失败时恢复未提交的工作。
+            stream=scan(stocks,settings,contexts,run_dir,workers,revision,
+                timeout_seconds=30 if request.get('deadline_at') is not None and not request.get('intraday_discovery') else 180,
                 capacity_callback=capacity_callback,request=request,ready_source=ready_source,
-                stop_source=stop_for_priority)
+                **({} if stream_foreground else {'stop_source': stop_for_priority}))
             try:
                 for result in stream:
                     publish()
-                    if errors:raise errors[0]
+                    if errors:
+                        raise errors[0]
                     yield result
-            finally:stream.close()
+                if errors:
+                    raise errors[0]
+            finally:
+                stream.close()
             return
         while True:
             publish()
@@ -133,8 +146,7 @@ def pipelined_scan(stocks, settings, contexts, run_dir, workers, revision, *, re
                         break
                     yield None, []
                     continue
-            # Merge prepared batches to avoid a worker restart or a small-batch
-            # barrier for every native request. Memory remains bounded.
+            # 将准备好的批次数据合并在一起，从而避免每次处理一个本地请求时都需要重新启动 worker 或面临小批量处理的限制。内存使用量仍然受到限制。
             while len(deferred) < 512:
                 try:
                     deferred.extend(ready.get_nowait())
@@ -170,8 +182,7 @@ def pipelined_scan(stocks, settings, contexts, run_dir, workers, revision, *, re
             if worker_pool is not None:
                 worker_pool.closed = True
             raise RuntimeError('Input preparation did not stop after cancellation')
-        # The producer may fail after the last calculation yield. Do not let a
-        # stopped flag or an already-closed generator hide teardown failure.
+        # 生产者可能在最后一次计算后失败。不要让停止标志或已关闭的生成器隐藏拆卸失败。
         preparation = getattr(worker_pool, 'preparation_worker', None)
         if errors and (priority_stopped or getattr(preparation, 'closed', False)):
             if worker_pool is not None:
