@@ -3,34 +3,50 @@ from __future__ import annotations
 
 from concurrent.futures import Future
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
 import threading
 
+from chanlun.persistence.state_snapshot import decode_json
 from chanlun.screening.evidence import evidence_paths
 
 
-LISTS = ("selected", "observations", "historical_confirmed", "consolidation_alerts", "verified_periods",
+LISTS = ("selected", "observations", "historical_confirmed", "historical_recheck_periods",
+         "consolidation_alerts", "verified_periods",
          "lower_point_witnesses", "recent_rejections", "processed_symbols", "processed_periods",
          "empty_result_symbols", "errors", "evaluation_warnings", "source_rejections", "source_pending")
 COUNTS = ("semantic_exclusion_count", "lifetime_exclusion_count", "selection_policy_exclusion_count")
 
 
-def record_lines(directory, completed, after=0, offset=0):
-    path = Path(directory) / "results.jsonl"
-    if not path.exists():
+def record_lines(directory, completed, after=0, offset=0, *, cursor=None):
+    """只读进度文件已确认的范围，忽略追加时尚未写完的 UTF-8 行。"""
+    if completed is not None and completed <= after:
         return
-    with path.open("rb") as stream:
+    try:
+        stream = (Path(directory) / "results.jsonl").open("rb")
+    except FileNotFoundError:
+        return
+    with stream:
+        if cursor is not None:
+            # 在已打开的句柄上核对版本。只缓存一个连续批次的边界，不保留行内容。
+            stat = os.fstat(stream.fileno())
+            version = (directory, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            last = cursor.get("position")
+            if stat.st_ino and last and last[:2] == (version, after):
+                offset = last[2]
         stream.seek(offset)
-        for index, line in enumerate(stream, start=after if offset else 0):
-            if completed is not None and index >= completed:
-                break
-            if index < after:
-                continue
+        start = after if offset else 0
+        stop = None if completed is None else completed - start
+        through = after
+        for index, line in enumerate(islice(stream, after - start, stop), start=after):
             if not line.endswith(b"\n"):
-                break
+                return
             yield index, line
+            through = index + 1
+        if cursor is not None and through == completed:
+            cursor["position"] = (version, through, stream.tell())
 
 
 def _file_state(path):
@@ -84,7 +100,7 @@ def _guard(directory, base, through):
         digest.update(line)
         size += len(line)
         actual = index + 1
-        item = json.loads(line)
+        item = decode_json(line)
         for row in item["rows"]:
             manifests = [(row['frequency'], row.get('evidence', {}))]
             if row.get("confirmation_evidence"):
@@ -96,7 +112,10 @@ def _guard(directory, base, through):
                     touched[str(path)] = None
     if actual != through:
         raise ValueError("已完成进度对应的结果尚未完整写入，请稍后刷新")
-    files.update(_file_states(touched))
+    for path, state in _file_states(touched).items():
+        if path in files and files[path] != state:
+            raise ValueError("校验期间已有结果或证据发生变化，请稍后刷新")
+        files[path] = state
     return {"digest": digest, "size": size, "files": files, "through": through}
 
 
@@ -105,9 +124,17 @@ def _unchanged(directory, guard):
         return True
     try:
         if guard["size"]:
+            digest = hashlib.sha256()
+            remaining = guard["size"]
             with (Path(directory) / "results.jsonl").open("rb") as stream:
-                if hashlib.sha256(stream.read(guard["size"])).digest() != guard["digest"].digest():
-                    return False
+                while remaining:
+                    block = stream.read(min(remaining, 512 * 1024))
+                    if not block:
+                        return False
+                    digest.update(block)
+                    remaining -= len(block)
+            if digest.digest() != guard["digest"].digest():
+                return False
         return _file_states(guard["files"]) == guard["files"]
     except OSError:
         return False
@@ -133,7 +160,7 @@ def _merge(previous, chunk):
 
 
 class ProgressiveResults:
-    """一个有上限的读取器；从未验证的前缀中追加。"""
+    """在已核验的结果前缀上分批追加，每次发布前复核整个前缀。"""
     batch_size = 64
 
     def __init__(self, read):
@@ -171,8 +198,8 @@ class ProgressiveResults:
                 chunk = self.read(directory, {**state, "completed": through},
                                   after_completed=guard["through"] if guard else 0,
                                   record_offset=guard["size"] if guard else 0)
-                if (chunk.get("results_through") != through or not _unchanged(directory, guard)
-                        or not _unchanged(directory, before)):
+                # 新摘要延续旧摘要并保留所有旧文件状态，一次复核同时覆盖新旧两部分。
+                if chunk.get("results_through") != through or not _unchanged(directory, before):
                     raise ValueError("校验期间已有结果或证据发生变化，请稍后刷新")
                 previous, guard = _merge(previous, chunk), before
                 with self.lock:

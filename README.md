@@ -66,9 +66,15 @@ QMT、长桥、盈立和富途等行情源需要相应客户端或凭证。可�
 
 自动任务启用后，默认在交易日北京时间 11:35 和 15:10 筛选 A 股及人工关注组，实际范围和时刻以页面保存的设置为准。
 
-图表、选股和监听使用同一套线段和中枢取价规则。可按计算顺序核对[笔的取舍](src/chanlun/core/stroke_resolver.py)、[线段的构建](src/chanlun/core/xd_calculator.py)、[一、二类点的转折与回试及三类点的离开与返回](src/chanlun/core/points.py)和[退出参考价](src/chanlun/cl_utils/point_exits.py)。
+### 缓存与恢复
+
+图表磁盘缓存按完整键的 SHA-256 摘要命名，区分大小写、标点和带冒号的合约代码。升级后首次打开旧图会重新计算，无需手动清空缓存。历史接口和通知历史共用的压缩响应缓存最多保留 160 条、64 MiB。
+
+监听状态分别原子写入 `state.json` 和 `state.backup.json`。主文件损坏时，系统尝试保留损坏副本，并用通过校验的备份恢复。若主文件缺失、只有备份，恢复后自动任务和推送均暂停，可在「自动任务」核对并重新启用。两个已有副本都无法读取时，系统保留文件并报错。
 
 ### 计算链路
+
+图表、选股和监听使用同一套线段和中枢取价规则。可按计算顺序核对[笔的取舍](src/chanlun/core/stroke_resolver.py)、[线段的构建](src/chanlun/core/xd_calculator.py)、[一、二类点的转折与回试及三类点的离开与返回](src/chanlun/core/points.py)和[退出参考价](src/chanlun/cl_utils/point_exits.py)。
 
 图表、选股和监听都经 `build_strict_chart_cd` 创建同一个 [CL](src/chanlun/core/cl.py)，再由 [图表快照](src/chanlun/cl_utils/strict_chart.py) 输出结构。盘中更新和历史回放使用相同的笔、线段及确认规则。
 
@@ -92,7 +98,11 @@ node --test $chartTests.FullName
 poetry run ruff check check_env.py src web tests ops
 ```
 
-Python 离线用例覆盖行情适配、选股缓存版本和静态资源预压缩。前端的图表和选股回归使用 `tests/fixtures/` 中的固定样本。
+Python 离线用例覆盖行情适配、增量计算、选股证据、跨市场自选、登录和部署脚本。前端图表和选股回归使用 `tests/fixtures/` 中的固定样本。
+
+用 `poetry run python ops/benchmark_offline.py` 复测 14 个离线场景。脚本使用固定合成行情、临时文件和 SQLite 数据库，逐项预热后输出采样次数和耗时中位数（毫秒）。其中图表 HTTP 编码只测响应生成，目录查询使用已准备好的索引，分批读取使用已写完的文件。各项不含外部行情下载、浏览器绘制或真实通知投递。
+
+在相同环境下交替运行两个版本，比较同名场景。加 `--core-only` 可只运行原有的 8 项，覆盖完整计算、逐根回放、首屏预览、日线窗口、监听分页、批量写库和包含关系处理。
 
 修改 TradingView 数据传输层后，在 `web/chanlun_chart/datafeed` 下执行 `npm install` 和 `npm run build`，并同步提交生成的 `cl_app/static/datafeeds/udf/dist/bundle.js`。详见[行情适配器构建说明](web/chanlun_chart/datafeed/README.md)。
 

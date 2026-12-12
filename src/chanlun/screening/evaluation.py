@@ -48,19 +48,6 @@ SEMANTIC_REASON_LABELS = {
 }
 
 
-def frame_time_metadata(frame):
-    """复制仅记录的合约；修剪继承的事件到实际行。"""
-    metadata = {}
-    if 'source_time_contract' in frame.attrs:
-        metadata['source_time_contract'] = deepcopy(frame.attrs['source_time_contract'])
-    if 'source_auxiliary_events' in frame.attrs:
-        events = frame.attrs['source_auxiliary_events']
-        stamps = {int(stamp.timestamp()) for stamp in frame.date} if events else set()
-        metadata['source_auxiliary_events'] = [deepcopy(event) for event in events
-            if isinstance(event, dict) and type(event.get('time')) is int and event['time'] in stamps]
-    return metadata
-
-
 def recent_source_semantics(snapshot, context, point_types):
     """仅保留此选择窗口的源准入决定。
 

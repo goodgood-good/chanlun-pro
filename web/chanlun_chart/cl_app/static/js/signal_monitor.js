@@ -221,10 +221,12 @@
     notificationPager();
     $('notifications-empty').hidden=rows.length>0;
     $('notifications-empty').textContent=$('notifications-status').value==='suppressed'?'暂无符合条件的静默记录。':'暂无匹配的实际通知记录；信号变化可在“实时信号与持仓”查看。';
-    const signature=JSON.stringify([notificationQuery(),rows,inbox.selectedId]);
+    // 切换选中项只需同步 aria-pressed，轮询返回相同内容时保留原按钮和焦点。
+    const signature=JSON.stringify(rows);
     if(signature!==inbox.listVersion){
-      inbox.listVersion=signature;
-      $('notifications-list').replaceChildren(...rows.map(row=>{
+      const list=$('notifications-list');
+      const focused=Array.from(list.children).find(button=>button===document.activeElement)?.dataset.notificationId;
+      list.replaceChildren(...rows.map(row=>{
         const button=node('button',undefined,'notification-row');button.type='button';
         button.dataset.notificationId=row.id;
         button.setAttribute('aria-pressed',String(row.id===inbox.selectedId));
@@ -246,6 +248,8 @@
         button.addEventListener('click',()=>void selectNotification(row,true));
         return button;
       }));
+      inbox.listVersion=signature;
+      if(focused)Array.from(list.children).find(button=>button.dataset.notificationId===focused)?.focus({preventScroll:true});
     }
     notificationSelectionNote();
     if(!inbox.selectedId&&inbox.autoSelect&&rows.length)void selectNotification(rows[0]);

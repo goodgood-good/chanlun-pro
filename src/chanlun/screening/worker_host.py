@@ -19,6 +19,7 @@ HOST_LOCK = 'worker_host.lock'
 DISPATCH_LOCK = 'worker_dispatch.lock'
 STOP_FILE = 'worker_stop.json'
 IDLE_SECONDS = 35 * 60
+IDLE_REVISION_SECONDS = 5
 
 
 def read_optional(path):
@@ -64,6 +65,7 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
             process_birth = identity['birth']
             pool = pool_factory(revision)
             last_work = time.monotonic()
+            next_revision_check = last_work + IDLE_REVISION_SECONDS
             last_budget = None
             next_reclaim = last_work
             last_heartbeat = 0.0
@@ -84,21 +86,30 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
                 publish('idle', force=True)
                 while True:
                     keep = None
+                    # 空闲检查不占用分发锁。接单时仍须在锁内即时核验，不能依赖上次轮询。
+                    retired = False
+                    if time.monotonic() >= next_revision_check:
+                        retired = revision_reader() != revision
+                        next_revision_check = time.monotonic() + IDLE_REVISION_SECONDS
                     if last_budget and pool.slots and time.monotonic() >= next_reclaim:
                         keep = idle_worker_limit(last_budget)
                         next_reclaim = time.monotonic() + 1
                     with interprocess_file_lock(root/DISPATCH_LOCK, timeout_seconds=15):
+                        if retired or read_optional(root/STOP_FILE) is not None:
+                            publish('stopping', force=True)
+                            break
                         candidate = pending_run(root)
-                        request_runtime = (candidate[1].get('worker_runtime', {}) if candidate else {})
-                        stop = read_optional(root/STOP_FILE)
-                        retired = revision_reader() != revision or (
-                            candidate is not None and request_runtime != {
-                                'schema': SCHEMA, 'generation': generation, 'source_revision': revision})
-                        if (retired or stop is not None
-                                or candidate is None and time.monotonic()-last_work >= idle_seconds):
+                        if candidate is None and time.monotonic() - last_work >= idle_seconds:
                             publish('stopping', force=True)
                             break
                         if candidate is not None:
+                            directory, request = candidate
+                            if request.get('worker_runtime') != {
+                                'schema': SCHEMA, 'generation': generation, 'source_revision': revision,
+                            } or revision_reader() != revision:
+                                publish('stopping', force=True)
+                                break
+                            next_revision_check = time.monotonic() + IDLE_REVISION_SECONDS
                             if pool.busy:
                                 raise RuntimeError('Monitor coordinator still owns an active worker batch')
                             if pool.closed:
@@ -106,7 +117,6 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
                                 # 在替换之前，先收获所有之前的子节点。
                                 pool.close()
                                 pool = pool_factory(revision)
-                            directory, request = candidate
                             # 调度器在释放此同一锁之前发布所有者。准备好的主机是唯一的写入者。
                             initial = read_optional(directory/'status.json')
                             write_json(directory/'status.json', {**initial, 'worker_pid': os.getpid(),
@@ -119,15 +129,14 @@ def serve(root, generation, *, idle_seconds=IDLE_SECONDS, poll_seconds=0.5,
                         publish('idle')
                         time.sleep(poll_seconds)
                         continue
-                    directory, _ = candidate
                     run(directory, worker_pool=pool, pinned_revision=revision,
-                        heartbeat=lambda: publish('running', directory.name))
+                        heartbeat=lambda run_id=directory.name: publish('running', run_id))
                     last_work = time.monotonic()
                     publish('idle', force=True)
                     from .source_prefetch import run_idle_prefetch
-                    run_idle_prefetch(root, directory, candidate[1], pool, revision, generation,
+                    run_idle_prefetch(root, directory, request, pool, revision, generation,
                                       revision_reader=revision_reader)
-                    last_budget = candidate[1].get('compute_budget')
+                    last_budget = request.get('compute_budget')
                     next_reclaim = last_work + 2
             finally:
                 try:

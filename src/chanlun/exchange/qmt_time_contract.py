@@ -41,7 +41,7 @@ def attach_qmt_source_time_metadata(frame, frequency):
     events = []
     if frequency == '1m' and 'date' in frame and isinstance(frame.date.dtype, pd.DatetimeTZDtype):
         local = frame.date.dt.tz_convert(_SHANGHAI)
-        mask = local.dt.strftime('%H:%M:%S').isin(('09:25:00', '09:30:00'))
+        mask = local.dt.hour.eq(9) & local.dt.minute.isin((25, 30)) & local.dt.second.eq(0)
         mask &= local.dt.microsecond.eq(0) & local.dt.nanosecond.eq(0)
         events = [{'time': int(stamp.timestamp()), 'kind': 'opening_auction', 'continuous_bar': False}
                   for stamp in local[mask]]

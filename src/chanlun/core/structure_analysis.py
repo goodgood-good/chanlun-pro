@@ -8,6 +8,8 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+from itertools import pairwise
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from chanlun.core.centers import CORE_CONTRACT, validate_segment_core_pivots, validate_unit_sequence
@@ -46,28 +48,32 @@ class MarketClock:
                 first.tzinfo, "zone", None
             )
             zone = ZoneInfo(name) if name else first.tzinfo
-        observed = {}
-        result = cls(zone, observed)
+        clock = cls(zone)
         for date in dates:
-            if date.tzinfo is None or date.utcoffset() is None:
-                raise ValueError("source bar timestamps must be timezone-aware")
-            stamp = result.encode(date)
-            previous = observed.get(stamp)
-            if previous is not None and previous.timestamp() != date.timestamp():
-                raise ValueError(
-                    "distinct instants collide in the original wall-clock encoding"
-                )
-            # preserve 折线/折级的同时保持标准表示形式。
-            # IDs哈希值等于ISO的日期时间。因此，UTC以及市场区域输入参数绝不能导致同一基础K线产生不同的标识。
-            observed[stamp] = date.astimezone(zone)
-        return result
+            clock.observe(date)
+        return clock
+
+    def observe(self, date) -> int:
+        """登记实际时刻，拒绝夏令时回拨后指向不同瞬间的同一墙钟秒。"""
+        if date.tzinfo is None or date.utcoffset() is None:
+            raise ValueError("source bar timestamps must be timezone-aware")
+        wall = date.astimezone(self.zone)
+        stamp = self._wall_seconds(wall)
+        previous = self.observed.get(stamp)
+        if previous is not None and previous.timestamp() != date.timestamp():
+            raise ValueError("distinct instants collide in the original wall-clock encoding")
+        self.observed[stamp] = wall
+        return stamp
+
+    @staticmethod
+    def _wall_seconds(wall):
+        return int(wall.replace(tzinfo=timezone.utc).timestamp())
 
     def aware(self, date):
         return date.replace(tzinfo=self.zone) if date.tzinfo is None else date
 
     def encode(self, date) -> int:
-        wall = self.aware(date).astimezone(self.zone)
-        return int(wall.replace(tzinfo=timezone.utc).timestamp())
+        return self._wall_seconds(self.aware(date).astimezone(self.zone))
 
     def decode(self, seconds: int):
         if seconds in self.observed:
@@ -92,7 +98,7 @@ def input_digest(cd, bars, clock):
     records = []
     previous = None
     for bar in bars:
-        stamp = clock.encode(bar.date)
+        stamp = clock.observe(bar.date)
         if previous is not None and stamp <= previous:
             raise ValueError("bar times must increase in the market clock")
         if not all(math.isfinite(v) for v in (bar.o, bar.h, bar.l, bar.c)):
@@ -106,16 +112,11 @@ def input_digest(cd, bars, clock):
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-@dataclass(frozen=True, slots=True)
-class SegmentEndpoint:
+class SegmentEndpoint(NamedTuple):
     time: int
     value: float
-    decision_time: int
     direction: int
-
-
-def endpoint_key(point):
-    return point.time, point.value, point.direction, point.decision_time
+    decision_time: int
 
 
 def native_pivot_body_key(pivot, cuts):
@@ -142,34 +143,23 @@ class StructureClocks:
     visible_pivot_member_clocks: dict = field(default_factory=dict)
 
     def observe(self, points, cuts, pivots, observed_at):
-        visible = {}
+        visible, members, bodies = {}, {}, {}
         for pivot in pivots:
-            core = points[pivot['start']:pivot['start'] + 4]
-            if len(core) != 4:
-                continue
-            key = (tuple(endpoint_key(p) for p in core), pivot['zd'], pivot['zg'])
-            visible[key] = self.visible_pivot_clocks.get(key, observed_at)
-        # 范围的改变会保持原有的身份不变，但移除某个核心元素后，再选择同一个核心元素时，就会开始一个新的可见阶段。
-        self.visible_pivot_clocks = visible
-        members = {}
-        for pivot in pivots:
-            core = tuple(endpoint_key(p) for p in points[pivot['start']:pivot['start'] + 4])
+            start, end = pivot['start'], pivot['end']
+            core = tuple(points[start:start + 4])
             core_key = core, pivot['zd'], pivot['zg']
-            # 接下来的离开单位已被本地震荡策略拥有，尽管它是一个待处理的离开。
-            # 将同一个单位提升为更高级别的单位时，切勿重置其时钟。永远不要借用后来出现的其他中枢来替代原来的中枢。
-            end = min(pivot['end'] + 1, len(points) - 1)
-            for a, b in zip(points[pivot['start']:end], points[pivot['start'] + 1:end + 1]):
-                key = core_key, endpoint_key(a), endpoint_key(b)
+            visible[core_key] = self.visible_pivot_clocks.get(core_key, observed_at)
+            # 连同紧随主体的待确认离开段登记。中枢扩展不能重置已有成员的确认时间。
+            for a, b in pairwise(points[start:end + 2]):
+                key = core_key, a, b
                 members[key] = self.visible_pivot_member_clocks.get(key, observed_at)
-        # 扩展选定的实体不会重新发现未更改的成员。
-        self.visible_pivot_member_clocks = members
-
-        bodies = {}
-        for pivot in pivots:
             shape = native_pivot_body_key(pivot, cuts)
-            members = tuple(endpoint_key(p) for p in points[pivot['start']:pivot['end'] + 1])
-            identity = shape, members
+            identity = shape, tuple(points[start:end + 1])
             bodies[identity] = self.visible_pivot_body_clocks.get(identity, observed_at)
+
+        # 消失后再出现的核心、成员或主体应重新计时。
+        self.visible_pivot_clocks = visible
+        self.visible_pivot_member_clocks = members
         self.visible_pivot_body_clocks = bodies
 
     def pivot_availability_times(self):
@@ -218,9 +208,9 @@ def _scan_segments(units, clock, quantum, bar_count):
         direction = 1 if unit.direction == 'up' else -1
         if not points:
             points.append(SegmentEndpoint(clock.encode(unit.market_start),
-                float(Decimal(unit.start_tick) * quantum), known, -direction))
+                float(Decimal(unit.start_tick) * quantum), -direction, known))
             cuts.append(dict(time=points[0].time, value=points[0].value, birth_time=known, provisional=False))
-        point = SegmentEndpoint(clock.encode(unit.market_end), float(Decimal(unit.end_tick) * quantum), known, direction)
+        point = SegmentEndpoint(clock.encode(unit.market_end), float(Decimal(unit.end_tick) * quantum), direction, known)
         points.append(point)
         cuts.append(dict(time=point.time, value=point.value, birth_time=known, provisional=False))
         scanner.append_locked(unit)
@@ -254,7 +244,8 @@ class StructureAnalysis:
 
     def __init__(self, cd, *, source_bars=None):
         bars = cd.get_src_klines() if source_bars is None else source_bars
-        self.clock = MarketClock.for_market(cd.market, (bar.date for bar in bars))
+        # 未列出的市场用首根的时区，完整时钟在核验行情摘要时同步登记。
+        self.clock = MarketClock.for_market(cd.market, (bars[0].date,) if bars else ())
         self.quantum = cd._strict_price_quantum()
         self.price_basis_revision = cd._strict_price_basis_revision()
         self.symbol = cd.get_code()

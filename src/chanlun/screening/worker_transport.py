@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import pickle
 import re
@@ -13,7 +12,7 @@ from copy import deepcopy
 from multiprocessing.connection import BUFSIZE
 from pathlib import Path
 
-from chanlun.persistence.state_snapshot import read_state_json
+from chanlun.persistence.state_snapshot import decode_json, json_bytes, read_state_json, write_json, write_snapshot_bytes
 
 
 SCHEMA = 'screening-worker-inputs-v1'
@@ -30,20 +29,18 @@ def bounded_message(value):
     return value
 
 
-def _store(directory, prefix, value):
-    from chanlun.persistence.state_snapshot import write_json
+def _store(directory, prefix, raw):
     directory = Path(directory).resolve()
-    raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
     digest = hashlib.sha256(raw).hexdigest()
     path = directory/f'{prefix}.{digest}.json'
     if not path.exists():
-        write_json(path, value)
+        write_snapshot_bytes(path, raw)
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError('Immutable worker transport file changed')
     return {'file': str(path), 'sha256': digest}
 
 
-def _read(reference, directory, prefix):
+def _verified_bytes(reference, directory, prefix):
     digest = reference.get('sha256')
     if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
         raise ValueError('Invalid worker transport digest')
@@ -54,14 +51,19 @@ def _read(reference, directory, prefix):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError('Worker transport checksum mismatch')
-    return json.loads(raw), path
+    return raw, path
+
+
+def _read(reference, directory, prefix):
+    raw, path = _verified_bytes(reference, directory, prefix)
+    return decode_json(raw), path
 
 
 def store_job(stocks, settings, contexts, run_dir, revision, request):
     directory = str(Path(run_dir).resolve())
-    return _store(directory, 'worker_inputs', {'schema': SCHEMA, 'run_dir': directory,
-                  'revision': revision, 'stocks': stocks, 'settings': settings,
-                  'contexts': contexts, 'request': request})
+    raw = json_bytes({"schema": SCHEMA, "run_dir": directory, "revision": revision, "stocks": stocks,
+                      "settings": settings, "contexts": contexts, "request": request})
+    return _store(directory, 'worker_inputs', raw)
 
 
 class JobInputReader:
@@ -89,17 +91,17 @@ def store_reply(task, result, *, prefer_inline=False):
     ticket = task['ticket']
     if not re.fullmatch(r'[a-f0-9]{32}_\d+', ticket):
         raise ValueError('Invalid worker reply ticket')
-    if prefer_inline:
-        raw = json.dumps(result, ensure_ascii=False, allow_nan=False).encode('utf-8')
-        if len(raw) <= MAX_INLINE_BYTES:
-            message = {'ticket':ticket, 'result_inline':{
-                'schema':'screening-inline-result-v1', 'bytes':len(raw),
-                'sha256':hashlib.sha256(raw).hexdigest(), 'data':zlib.compress(raw, level=1)}}
-            try:
-                return bounded_message(message)
-            except ValueError:
-                pass  # 大型回复保留认证文件协议。
-    reference = _store(task['run_dir'], f'worker_reply.{ticket}', result)
+    raw = json_bytes(result)
+    if prefer_inline and len(raw) <= MAX_INLINE_BYTES:
+        message = {"ticket": ticket, "result_inline": {
+            "schema": "screening-inline-result-v1", "bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(), "data": zlib.compress(raw, level=1),
+        }}
+        try:
+            return bounded_message(message)
+        except ValueError:
+            pass  # 压缩后仍超过控制消息上限，改用同一份字节落盘。
+    reference = _store(task["run_dir"], f"worker_reply.{ticket}", raw)
     return bounded_message({'ticket': ticket, 'result_file': reference})
 
 
@@ -122,7 +124,7 @@ def read_reply(message, ticket, run_dir):
             if (len(raw) != value['bytes'] or not decoder.eof or decoder.unconsumed_tail or decoder.unused_data
                     or hashlib.sha256(raw).hexdigest() != value['sha256']):
                 raise ValueError('Inline worker response checksum mismatch')
-            return json.loads(raw)
+            return decode_json(raw)
         except (zlib.error, UnicodeError) as exc:
             raise ValueError('Damaged inline worker response') from exc
     value, _ = _read(message['result_file'], run_dir, f'worker_reply.{ticket}')
@@ -140,7 +142,7 @@ def discard_reply(message, ticket, run_dir):
             return True
         if not isinstance(message, dict) or message.get('ticket') != ticket:
             return False
-        _, path = _read(message['result_file'], run_dir, f'worker_reply.{ticket}')
+        _, path = _verified_bytes(message['result_file'], run_dir, f'worker_reply.{ticket}')
         path.unlink(missing_ok=True)
         return True
     except FileNotFoundError:
@@ -181,7 +183,6 @@ def read_handoff(directory, request, revision):
 
 
 def publish_handoff(directory, request, control):
-    from chanlun.persistence.state_snapshot import write_json
     directory = Path(directory)
     runtime = request.get('worker_runtime') or {}
     if (not isinstance(control, dict) or control.get('enabled') is not True

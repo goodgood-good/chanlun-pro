@@ -411,15 +411,32 @@ def _turn_context(context, end, *, scanner=None):
     if context.canonical_units is None or not 3 <= end <= len(context.units):
         raise ValueError('independent turn requires canonical completed material')
     cuts = context.raw['overlays']['segments'][:end + 1]
-    units = context.units[:end]
-    canonical = context.canonical_units[:end]
-    _, pivots = segment_center_pivots(canonical, cuts, context.quantum, scanner=scanner)
+    _, pivots = segment_center_pivots(context.canonical_units[:end], cuts, context.quantum, scanner=scanner)
+    return _prefix_context(context, end, cuts, pivots)
+
+
+def _turn_prefixes(context, first):
+    """逐一生成与单独回放相同的转折证据，避免为每个前缀重复转换端点价格。"""
+    from chanlun.core.center_scan import iter_segment_center_pivots
+
+    if first > len(context.units):
+        return
+    material = context.canonical_units
+    if material is None or len(material) != len(context.units) or first < 3:
+        raise ValueError('independent turn requires canonical completed material')
+    cuts = context.raw['overlays']['segments']
+    for end, prefix, pivots in iter_segment_center_pivots(material, cuts, context.quantum, first):
+        yield end, _prefix_context(context, end, prefix, pivots)
+
+
+def _prefix_context(context, end, cuts, pivots):
     by_id = {p['id']: p for p in pivots}
     shape_fields = ('start', 'end', 'zd', 'zg', 'formation_policy', 'core_end')
     centers = {key: by_id[p['id']] for key, p in context.centers.items()
                if p['id'] in by_id and all(by_id[p['id']].get(f) == p.get(f) for f in shape_fields)}
     raw = {'overlays': {'segments': cuts, 'levels': [{'level': 1, 'pivots': pivots}]}}
-    return replace(context, raw=raw, units=units, centers=centers, canonical_units=canonical)
+    return replace(context, raw=raw, units=context.units[:end], centers=centers,
+                   canonical_units=context.canonical_units[:end])
 
 
 def _retest_anchor_time(context, unit, side):

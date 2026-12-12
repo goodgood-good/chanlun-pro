@@ -33,40 +33,17 @@ class KlineDataProcessor:
         return value if math.isfinite(value) else 0.0
 
     def process_kline(self, klines_df: pd.DataFrame) -> List[Kline]:
-        """
-        接收DataFrame并更新内部的K线数据列表。
-        这是该类唯一的公共入口点。
-
-        此函数现在可以高效处理“全量”或“增量”的 klines_df。
-
-        参数
-            klines_df (pd.DataFrame): 包含新K线数据的DataFrame。
-
-        返回值
-            List[Kline]: 返回增量更新或新增的K线数据列表。
-        """
+        """预处理行情帧，返回新增和更新的 K 线。"""
         if klines_df is None or klines_df.empty:
             LogUtil.warning("输入的K线数据为空，不进行处理。")
             return []
-
-        # _preprocess 会利用 self.klines 把传入的 klines_df 剪切到尾段
-        processed_df = self._preprocess(klines_df)
-
-        if processed_df.empty:
-            # 预处理后发现没有新数据
+        processed = self._preprocess(klines_df)
+        if processed.empty:
             return []
-
-        if not processed_df.empty:
-             start_date = processed_df['date'].iloc[0]
-             end_date = processed_df['date'].iloc[-1]
-             LogUtil.debug(lambda:f"KlineProcessor: 预处理后保留 {len(processed_df)} 条数据。范围: {start_date} -> {end_date}")
-
-        new_klines = self._convert(processed_df)
-
-        increment_klines = self._update_internal_klines(new_klines)
-        if increment_klines:
-            LogUtil.debug(lambda:f"KlineProcessor: 实际产生增量K线 {len(increment_klines)} 条。Last Date: {self.klines[-1].date}")
-        return increment_klines
+        increment = self._update_internal_klines(self._convert(processed))
+        if increment:
+            LogUtil.debug(lambda: f"KlineProcessor: 增量 {len(increment)} 条，末根 {increment[-1].date}")
+        return increment
 
     def process_kline_values(
         self,
@@ -186,10 +163,9 @@ class KlineDataProcessor:
         if 'date' in klines.columns and not pd.api.types.is_datetime64_any_dtype(klines['date']):
             klines['date'] = pd.to_datetime(klines['date'])
 
-        numeric_cols = ['high', 'low', 'open', 'close', 'volume']
-        for col in numeric_cols:
-            if col in klines.columns:
-                klines[col] = pd.to_numeric(klines[col], errors='coerce')
+        for col in ("high", "low", "open", "close", "volume"):
+            if col in klines and not pd.api.types.is_numeric_dtype(klines[col]):
+                klines[col] = pd.to_numeric(klines[col], errors="coerce")
 
         if not klines['date'].is_monotonic_increasing:
             klines = klines.sort_values('date').reset_index(drop=True)
@@ -204,33 +180,12 @@ class KlineDataProcessor:
         return klines
 
     def _convert(self, df: pd.DataFrame) -> List[Kline]:
-        """将DataFrame转换为Kline对象列表。index 暂置 0，由 _update_internal_klines 修正。
-
-        用 itertuples(C 实现)替代 to_dict('records')(per-row dict + maybe_box_native
-        逐值装箱):batch 摄入约 -33%(12072 bar 28→19ms,占 prep ~47% 的最大单项)。
-        列名 date/high/low/open/close/volume 均为合法标识符,itertuples 属性访问安全;
-        volume 可选列由 has_volume 预判,date/OHLC 类型与 to_dict 路径一致(golden 守护)。
-        """
-        klines = []
-        has_volume = 'volume' in df.columns
-        # §2.1 根因防护:OHLC 列若含 NaN/Inf 会经 float() 进 Kline 并污染下游
-        # (MACD 增量永久 NaN 中毒 / 笔段比较异常)。仅在确有非有限值时 copy:
-        # 先把 Inf 统一视为缺失,仅按同列上一有效值填充；仍缺失时用本 bar 任一有限
-        # OHLC 兜底。最终仍无法补齐的全坏行直接丢弃；干净数据只做向量有限性检查。
-        _ohlc_cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
+        """价格缺失时只用已知值补齐，不从未来的 K 线取价。"""
+        _ohlc_cols = ["open", "high", "low", "close"]
         numeric_ohlc = df[_ohlc_cols]
-        if any(
-            not pd.api.types.is_numeric_dtype(numeric_ohlc[col])
-            for col in _ohlc_cols
-        ):
-            numeric_ohlc = numeric_ohlc.apply(pd.to_numeric, errors="coerce")
-        has_nonfinite = _ohlc_cols and not bool(
-            np.isfinite(
-                numeric_ohlc.to_numpy(
-                    dtype=float, copy=False, na_value=float("nan")
-                )
-            ).all()
-        )
+        has_nonfinite = not np.isfinite(
+            numeric_ohlc.to_numpy(dtype=float, copy=False, na_value=float("nan"))
+        ).all()
         if has_nonfinite:
             df = df.copy()
             sanitized = numeric_ohlc.replace(
@@ -263,77 +218,28 @@ class KlineDataProcessor:
             if df.empty:
                 return []
             df[_ohlc_cols] = sanitized
-        for row in df.itertuples(index=False):
-            # volume 可能不存在 / 为 None / 经 to_numeric coerce 成 NaN。
-            # NaN 是 truthy，不能用 `or 0.0` 兜底（nan or 0.0 求值为 nan），
-            # 否则 NaN 会进入 Kline.a 并经 cl_kline 合并 a=k1.a+k2.a 扩散。
-            _vol = getattr(row, 'volume', None) if has_volume else None
-            vol = self._finite_volume(_vol)
-            open_, high = float(row.open), float(row.high)
-            low, close = float(row.low), float(row.close)
-            kline = Kline(
-                index=0,  # 占位符，将在 _update_internal_klines 中被修正
-                date=row.date,
-                h=high,
-                l=low,
-                o=open_,
-                c=close,
-                a=vol,
+        return [
+            Kline(
+                index=0, date=row.date, h=float(row.high), l=float(row.low),
+                o=float(row.open), c=float(row.close),
+                a=self._finite_volume(getattr(row, "volume", None)),
             )
-            klines.append(kline)
-        return klines
+            for row in df.itertuples(index=False)
+        ]
 
     def _update_internal_klines(self, new_klines: List[Kline]) -> List[Kline]:
-        """
-        执行K线数据的核心增量更新逻辑。
-
-        注意：此函数现在假定传入的 new_klines 已经是 "预剪切" 过的，
-        即 new_klines[0].date >= self.klines[-1].date (如果 self.klines 不为空)。
-
-        返回值
-            List[Kline]: 返回增量更新或新增的K线数据列表。
-        """
+        """预处理后只可能覆盖末根或直接追加，索引始终与列表下标一致。"""
         if not new_klines:
             return []
-
-        if not self.klines:
-            # --- 首次加载 ---
-            # 这是唯一需要全量设置索引的地方
-            for i, k in enumerate(new_klines):
-                k.index = i
-            self.klines = new_klines
-            return self.klines
-
-        # --- 增量更新逻辑 ---
-        last_date = self.klines[-1].date
-        last_index = self.klines[-1].index
-
-        if new_klines[0].date == last_date:
-            # --- 更新最后一根K线 ---
-            update_kline = new_klines[0]
-            update_kline.index = last_index
-            self.klines[-1] = update_kline
-
-            # --- 追加剩余的新K线 ---
-            klines_to_append = new_klines[1:]
-            for i, k in enumerate(klines_to_append):
-                k.index = last_index + 1 + i
-            self.klines.extend(klines_to_append)
-
-            # 增量数据 = [被更新的K线] + [被追加的K线]
-            increment_klines = new_klines
-
-        elif new_klines[0].date > last_date:
-            # --- 直接追加所有 new_klines ---
-            klines_to_append = new_klines
-            for i, k in enumerate(klines_to_append):
-                k.index = last_index + 1 + i
-            self.klines.extend(klines_to_append)
-
-            increment_klines = new_klines
-
-        else:
-            # _preprocess 已过滤早于 last_date 的数据，走到此处说明上游逻辑有误
-            LogUtil.error(f"K线更新逻辑错误：传入的K线日期 {new_klines[0].date} 早于内部最新日期 {last_date}")
-            raise Exception(f"K线更新逻辑错误：传入的K线日期 {new_klines[0].date} 早于内部最新日期 {last_date}")
-        return increment_klines
+        start = len(self.klines)
+        if self.klines:
+            last = self.klines[-1].date
+            first = new_klines[0].date
+            if first < last:
+                raise ValueError(f"K线更新逻辑错误：传入的K线日期 {first} 早于内部最新日期 {last}")
+            if first == last:
+                start -= 1
+        for index, kline in enumerate(new_klines, start):
+            kline.index = index
+        self.klines[start:] = new_klines
+        return new_klines

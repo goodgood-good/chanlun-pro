@@ -107,8 +107,6 @@ def _snapshot_from_runtime(frame, code, frequency, runtime, *, include_consolida
         raise ValueError(f"chart evidence unavailable: {chart.get('strict_structure_error')}")
     snapshot = chart["strict_structure"]
     snapshot["source_started_at"] = int(frame.date.iloc[0].timestamp())
-    from .evaluation import frame_time_metadata
-    snapshot.update(frame_time_metadata(frame))
     from .closing_bar import snapshot_provenance
     repair = snapshot_provenance(frame)
     if repair:
@@ -428,7 +426,7 @@ def scan_symbol(stock, settings, contexts, run_dir, *, cache_root=None, revision
             frame = (fetch_frame(code, frequency, context) if _frozen_frames is None
                      else _frozen_frames[frequency].copy(deep=False))
             if frame is not None and 'source_auxiliary_events' in getattr(frame, 'attrs', {}):
-                from .evaluation import frame_time_metadata
+                from chanlun.exchange.kline_completion import frame_time_metadata
                 metadata = frame_time_metadata(frame)
                 if metadata['source_auxiliary_events'] != frame.attrs['source_auxiliary_events']:
                     frame = frame.copy(deep=False)
@@ -459,11 +457,11 @@ def scan_symbol(stock, settings, contexts, run_dir, *, cache_root=None, revision
             discovery = settings.get('_discovery_read_only') is True
             fingerprint = input_fingerprint(frame, code, frequency)
             row["input_fingerprint"] = fingerprint
-            use_cache = cache_path is not None and (
-                not discovery or not force_rebuild and published_input_matches(cache_path, fingerprint))
-            key = calculation_key(fingerprint, contract_revision) if use_cache else None
-            cached = None if key is None or force_rebuild else read_calculation(
-                cache_path, key, code=code, frequency=frequency, cutoff=row["source_closed_at"],
+            lookup = (cache_path is not None and not force_rebuild
+                      and published_input_matches(cache_path, fingerprint, allow_unknown=not discovery))
+            key = calculation_key(fingerprint, contract_revision) if lookup or (cache_path is not None and not discovery) else None
+            cached = None if not lookup else read_calculation(
+                cache_path, key, code=code, frequency=frequency, cutoff=row["source_closed_at"], fingerprint=fingerprint,
                 price_basis=frame.attrs.get("price_basis_revision"), market=stock.get("market", "a"),
             )
             if (cached is not None and contract_revision!=calculation_revision

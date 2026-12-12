@@ -28,6 +28,9 @@ class SseHub:
         满载时只清理没有 client 的异常残留；若所有循环都活跃则拒绝新 key，绝不
         驱逐在线用户。另按 key 和客户端身份限制连接数，避免单个会话耗尽资源。
         """
+        sub = self._subs.get(cache_key)
+        if sub is not None and client in sub["clients"]:
+            return True
         identity = client_id if client_id is not None else id(client)
         identity_count = sum(
             1
@@ -39,7 +42,6 @@ class SseHub:
             LogUtil.warning("[sse_hub] client connection limit reached")
             return False
 
-        sub = self._subs.get(cache_key)
         if sub is None:
             while len(self._subs) >= self.max_loops:
                 # 仅清理异常路径遗留的空循环；活跃循环不可淘汰。
@@ -66,8 +68,6 @@ class SseHub:
                 "client_ids": {client: identity},
                 "loop": loop,
             }
-            return True
-        if client in sub["clients"]:
             return True
         if len(sub["clients"]) >= self.max_clients_per_key:
             LogUtil.warning("[sse_hub] per-key client limit reached")
@@ -96,6 +96,11 @@ class SseHub:
     def clients_of(self, cache_key) -> set:
         sub = self._subs.get(cache_key)
         return set(sub["clients"]) if sub else set()
+
+    def loop_for(self, cache_key):
+        """一个键可以在旧计算结束前被重新订阅，以循环对象区分两次订阅。"""
+        sub = self._subs.get(cache_key)
+        return sub["loop"] if sub else None
 
     def active_keys(self) -> list:
         return list(self._subs.keys())

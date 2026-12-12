@@ -6,7 +6,7 @@ import math
 import time
 from chanlun.screening import NOTIFICATION_LIFETIME
 from .screening_pool_recovery import BUY_POOL_POLICY, confirmed_pool_buy, symbol_key
-from .monitor_scope import independent_monitor_periods
+from .monitor_scope import MonitorPeriods
 
 LABELS = {
     "1buy": "一买",
@@ -266,11 +266,12 @@ def paged_state(raw, options, revision, source_current, *, expected_cutoffs=None
             key = f"{issue.get('market', 'a')}:{issue.get('code')}"
             contract_errors.setdefault(key, []).append((issue.get('frequency'), reasons))
     pool = []
+    schedule = MonitorPeriods(raw)
     for symbol in symbols:
         key = f"{symbol.get('market', 'a')}:{symbol['code']}"
 
         periods = []
-        enabled_periods = independent_monitor_periods(raw, key)
+        enabled_periods = schedule.enabled(key)
         for frequency in enabled_periods:
             value = freshness(symbol.get('market','a'),symbol['code'],frequency)
             periods.append(value)

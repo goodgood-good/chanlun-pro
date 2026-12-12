@@ -2737,9 +2737,7 @@ class ChartManager {
             // 显式页面生命周期清理可防止这些幽灵消耗账户的实时流配额。
             this._pageHideHandler = event => this._handlePageHide(event);
             this._pageShowHandler = () => {
-                if (!this._disposed) {
-                    this._openSseStream();
-                }
+                if (!this._disposed && (!this._sse || this._sse.readyState === 2)) this._openSseStream();
             };
             window.addEventListener('pagehide', this._pageHideHandler);
             window.addEventListener('pageshow', this._pageShowHandler);
@@ -2749,6 +2747,7 @@ class ChartManager {
         // (覆盖 SSE 半开静默/被中间层缓冲转 fallback/不推帧等帧驱动检测的盲区)。失速则触发一次
         // resetData(带防抖退避 + 交易时段门控, 收盘/周末不误闪)。
         this._watchdogTimer = setInterval(() => {
+            if (this._disposed || document.visibilityState === 'hidden' || window.navigator?.onLine === false) return;
             try {
                 if (typeof window === 'undefined' || !window.SseGap || !this.widget) return;
                 let si = null;
@@ -6787,22 +6786,25 @@ class ChartManager {
     // DataPulseProvider 轮询(getBars 增量, 拉后端最新 K线+缠论), 频率远快于默认 30s。
     _startSseFallback() {
         if (this._disposed || document.visibilityState === 'hidden') return;
-        if (this._sseFallbackInterval) return;
+        if (this._sseFallbackInterval != null) return;
         const dpp = this.udf_datafeed && this.udf_datafeed._dataPulseProvider;
         if (!dpp || typeof dpp._updateData !== 'function') return;
-        this._sseFallbackInterval = setInterval(() => {
-            if (document.visibilityState === 'hidden') {
+        const timer = setInterval(() => {
+            if (this._sseFallbackInterval !== timer) return;
+            if (this._disposed || document.visibilityState === 'hidden') {
                 this._clearSseFallback();
                 return;
             }
+            if (window.navigator?.onLine === false) return;
             try { dpp._updateData(); } catch (e) { /* 忽略 */ }
         }, 6000);
+        this._sseFallbackInterval = timer;
     }
 
     // 清理 SSE 健康哨兵 + fallback 快轮询定时器。
     _clearSseFallback() {
-        if (this._sseHealthTimer) { clearTimeout(this._sseHealthTimer); this._sseHealthTimer = null; }
-        if (this._sseFallbackInterval) { clearInterval(this._sseFallbackInterval); this._sseFallbackInterval = null; }
+        if (this._sseHealthTimer != null) { clearTimeout(this._sseHealthTimer); this._sseHealthTimer = null; }
+        if (this._sseFallbackInterval != null) { clearInterval(this._sseFallbackInterval); this._sseFallbackInterval = null; }
     }
 
     // 取 TV 画布当前渲染到的末根秒数(从 bars_result 末根, 与 onmessage/看门狗同源)。
@@ -6881,8 +6883,19 @@ class ChartManager {
         } catch (e) { clog('[SSE] _doReset 异常', e); return false; }
     }
 
+    _watchSseRecovery(es) {
+        // 同一次断线只计时一次，后续错误不能一直推迟备用轮询。
+        if (this._sseHealthTimer != null || this._sseFallbackInterval != null) return;
+        const timer = setTimeout(() => {
+            if (this._sse !== es || this._sseHealthTimer !== timer) return;
+            this._sseHealthTimer = null;
+            this._startSseFallback();
+        }, 12000);
+        this._sseHealthTimer = timer;
+    }
+
     _openSseStream() {
-        if (document.visibilityState === 'hidden') {
+        if (this._disposed || document.visibilityState === 'hidden') {
             this._closeSseStream();
             return;
         }
@@ -6908,19 +6921,23 @@ class ChartManager {
         let es = null;
         try {
             es = new EventSource(url);
-        } catch (e) { console.warn('[SSE] 创建失败', e); return; }
+        } catch (e) {
+            console.warn('[SSE] 创建失败', e);
+            this._startSseFallback();
+            return;
+        }
         this._sse = es;
         this._sseConnectionId = connectionId;
-        this._sseGotData = false;
         es.addEventListener('chanlun', (ev) => {
-            if (this._sse !== es) return;
-            // 首个数据帧到达 → SSE 通道确实通(未被中间层缓冲) → 取消 fallback 快轮询。
-            if (!this._sseGotData) {
-                this._sseGotData = true;
-                this._clearSseFallback();
-                clog('[SSE] 数据帧到达, 通道健康, 取消 fallback 快轮询');
-            }
+            if (this._sse !== es || this._disposed || document.visibilityState === 'hidden') return;
             try {
+                const data = JSON.parse(ev.data);
+                if (data?.s !== 'ok' || !Array.isArray(data.t) || !data.t.length
+                    || !Array.isArray(data.c) || data.c.length !== data.t.length) {
+                    this._watchSseRecovery(es);
+                    return;
+                }
+                this._clearSseFallback();
                 // 断流时长门槛(M-3): es.onerror 记录的断开若 ≥30s 视为真断档 → 置位重连补齐;
                 // 弱网瞬断秒回则忽略, 避免频繁无条件 resetData 闪烁。navigator 'online' 另路直接置位。
                 if (this._disconnectedSinceMs != null) {
@@ -6928,7 +6945,6 @@ class ChartManager {
                     this._disconnectedSinceMs = null;
                     if (_downMs >= 30000) this._needResetOnNextData = true;
                 }
-                const data = JSON.parse(ev.data);
                 const resKey = String(symbol).toLowerCase() + String(resolution).toLowerCase();
                 const hp = this.udf_datafeed && this.udf_datafeed._historyProvider;
                 const _viewLatestBeforeUpdate = this._getViewLatestSec(resKey, resolution);
@@ -6988,7 +7004,10 @@ class ChartManager {
                         _replayFromSec === null ? undefined : _replayFromSec,
                     );
                 }
-            } catch (e) { console.warn('[SSE] 处理推送失败', e); }
+            } catch (e) {
+                this._watchSseRecovery(es);
+                console.warn('[SSE] 处理推送失败', e);
+            }
         });
         es.onerror = () => {
             if (this._sse !== es) return;
@@ -6996,16 +7015,10 @@ class ChartManager {
             // 弱网瞬断秒回(<阈值)忽略, 避免频繁无条件 resetData 闪烁; 真断档(≥阈值)才置位 reconnect-reset。
             // navigator 'online'(可靠的真断网恢复信号)另路直接置位, 不受此门槛限制。
             if (this._disconnectedSinceMs == null) this._disconnectedSinceMs = Date.now();
-            clog('[SSE] 连接错误, 浏览器将自动重连');
+            this._watchSseRecovery(es);
+            clog('[SSE] 连接错误, 等待重连');
         };
-        // SSE 健康哨兵：连上后 12s 仍未收到任何数据帧 → 判定被中间层 vhost 缓冲 →
-        // 启动 6s fallback 快轮询兜底实时；后续收到帧会自动取消(见 addEventListener)。
-        this._sseHealthTimer = setTimeout(() => {
-            if (this._sse === es && !this._sseGotData) {
-                clog('[SSE] 12s 未收到数据帧(疑被中间层缓冲), 启动 6s fallback 快轮询');
-                this._startSseFallback();
-            }
-        }, 12000);
+        this._watchSseRecovery(es);
         clog(`[SSE] opened symbol=${symbol} res=${resolution}`);
     }
 

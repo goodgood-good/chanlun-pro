@@ -1,8 +1,10 @@
 """工作线程不阻止解释器退出的小型定长执行器。"""
 
-import queue
-import threading
+from collections import OrderedDict
 from concurrent.futures import Executor, Future
+from functools import partial
+import threading
+import weakref
 
 
 class DaemonExecutor(Executor):
@@ -10,78 +12,80 @@ class DaemonExecutor(Executor):
 
     def __init__(self, max_workers: int, thread_name_prefix: str, max_pending=None):
         workers = max(1, int(max_workers))
-        pending = workers * 4 if max_pending is None else max(1, int(max_pending))
-        self._queue = queue.Queue()
-        self._pending_slots = threading.BoundedSemaphore(pending)
-        self._lock = threading.Lock()
+        self._max_pending = workers * 4 if max_pending is None else max(1, int(max_pending))
+        self._pending = OrderedDict()
+        self._ready = threading.Condition()
+        # Future 会保留已经运行的回调。外部长期保留结果时不应连带保留整个线程池。
+        self._on_done = partial(self._discard_cancelled, weakref.ref(self))
         self._closed = False
+        self._cancel_pending = False
         self._threads = []
         try:
             for index in range(workers):
-                thread = threading.Thread(
-                    target=self._worker,
-                    daemon=True,
-                    name=f"{thread_name_prefix}-{index}",
-                )
-                self._threads.append(thread)
+                thread = threading.Thread(target=self._worker, daemon=True, name=f"{thread_name_prefix}-{index}")
                 thread.start()
+                self._threads.append(thread)
         except BaseException:
-            self._closed = True
-            live_threads = [thread for thread in self._threads if thread.is_alive()]
-            for _ in live_threads:
-                self._queue.put(None)
-            for thread in live_threads:
-                thread.join()
+            self.shutdown()
             raise
 
     def _worker(self):
         while True:
-            item = self._queue.get()
-            try:
-                if item is None:
+            with self._ready:
+                while not self._pending and not self._closed:
+                    self._ready.wait()
+                if self._cancel_pending or not self._pending:
                     return
-                future, fn, args, kwargs = item
-                self._pending_slots.release()
-                if not future.set_running_or_notify_cancel():
-                    continue
-                try:
-                    result = fn(*args, **kwargs)
-                except BaseException as exc:
-                    future.set_exception(exc)
-                else:
-                    future.set_result(result)
+                future, call = self._pending.popitem(last=False)
+            try:
+                self._run(future, *call)
             finally:
-                self._queue.task_done()
+                # 空闲期间不保留上一次请求的参数和结果。
+                del future, call
+
+    @staticmethod
+    def _run(future, fn, args, kwargs):
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    @staticmethod
+    def _discard_cancelled(owner, future):
+        if future.cancelled() and (pool := owner()) is not None:
+            with pool._ready:
+                call = pool._pending.pop(future, None)
+            if call is not None:
+                # 已从队列移除，不会再由工作线程唤醒 wait / as_completed。
+                future.set_running_or_notify_cancel()
 
     def submit(self, fn, *args, **kwargs):
-        future = Future()
-        with self._lock:
+        with self._ready:
             if self._closed:
                 raise RuntimeError("cannot schedule new futures after shutdown")
-            if not self._pending_slots.acquire(blocking=False):
+            if len(self._pending) >= self._max_pending:
                 raise RuntimeError("executor pending queue is full")
-            self._queue.put((future, fn, args, kwargs))
-        return future
+            future = Future()
+            future.add_done_callback(self._on_done)
+            self._pending[future] = (fn, args, kwargs)
+            self._ready.notify()
+            return future
 
     def shutdown(self, wait=True, cancel_futures=False):
-        with self._lock:
-            first_shutdown = not self._closed
+        queued = ()
+        with self._ready:
             self._closed = True
-        if first_shutdown:
-            if cancel_futures:
-                while True:
-                    try:
-                        item = self._queue.get_nowait()
-                    except queue.Empty:
-                        break
-                    try:
-                        if item is not None:
-                            self._pending_slots.release()
-                            item[0].cancel()
-                    finally:
-                        self._queue.task_done()
-            for _ in self._threads:
-                self._queue.put(None)
-        if wait:
+            if cancel_futures and not self._cancel_pending:
+                self._cancel_pending = True
+                queued = tuple(self._pending)
+            self._ready.notify_all()
+        # 取消回调可能再次调用 shutdown，必须先唤醒工作线程并释放队列锁。
+        for future in queued:
+            future.cancel()
+        if wait and threading.current_thread() not in self._threads:
             for thread in self._threads:
                 thread.join()

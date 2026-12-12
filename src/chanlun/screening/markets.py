@@ -10,8 +10,8 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import datetime, time, timedelta
-from functools import lru_cache, wraps
+from datetime import datetime, time
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -36,31 +36,27 @@ def validation_scope():
         _validation_scope.reset(token)
 
 
-def reuse_validation(check):
-    @wraps(check)
-    def validated(frame, context):
-        cache = _validation_scope.get()
-        if cache is None or frame is None or frame.empty:
-            return check(frame, context)
-        try:
-            metadata = json.dumps({"context": context, "attrs": frame.attrs,
-                                   "columns": list(frame.columns),
-                                   "dtypes": [str(dtype) for dtype in frame.dtypes]},
-                                  sort_keys=True, allow_nan=False).encode()
-            digest = hashlib.sha256(metadata)
-            digest.update(pd.util.hash_pandas_object(frame, index=False).values.tobytes())
-            key = check, digest.digest()
-        except (TypeError, ValueError, OverflowError):
-            return check(frame, context)
-        if key in cache:
-            cache.move_to_end(key)
-            return deepcopy(cache[key])
-        result = check(frame, context)
-        cache[key] = deepcopy(result)
-        while len(cache) > _MAX_VALIDATIONS:
+def _frame_validation(frame, context):
+    """每次入口核对内容。同一次质量检查共用基础校验和缺口检查的输入摘要。"""
+    cache = _validation_scope.get()
+    if cache is None or frame is None or frame.empty:
+        return {"errors": _frame_errors(frame, context)}
+    try:
+        metadata = json.dumps({"context": context, "attrs": frame.attrs, "columns": list(frame.columns),
+                               "dtypes": [str(dtype) for dtype in frame.dtypes]},
+                              sort_keys=True, allow_nan=False).encode()
+        digest = hashlib.sha256(metadata)
+        digest.update(pd.util.hash_pandas_object(frame, index=False).values.tobytes())
+        key = digest.digest()
+    except (TypeError, ValueError, OverflowError):
+        return {"errors": _frame_errors(frame, context)}
+    if key in cache:
+        cache.move_to_end(key)
+    else:
+        cache[key] = {"errors": _frame_errors(frame, context)}
+        if len(cache) > _MAX_VALIDATIONS:
             cache.popitem(last=False)
-        return result
-    return validated
+    return cache[key]
 
 
 CN = ZoneInfo("Asia/Shanghai")
@@ -97,14 +93,10 @@ def trading_context(observed_at: datetime, frequency: str, recent_sessions=5,
         coverage_start = previous["calendar_document"]["coverage_start"]
         sources.insert(0, previous["source_document"]["source_url"])
         year -= 1
-    usable = [d for d in days if d <= now.date().isoformat()]
-    step = int(frequency[:-1])
-    closes = []
-    for day in usable[-max(25, max_anchor_sessions + 2):]:
-        for h, m in ((9, 30), (13, 0)):
-            start = datetime.combine(datetime.fromisoformat(day).date(), time(h, m), CN)
-            closes.extend(int(t.timestamp()) for offset in range(step, 121, step)
-                          if (t := start + timedelta(minutes=offset)) <= now)
+    today = now.date().isoformat()
+    usable = [d for d in days if d <= today]
+    lookback = max(25, max_anchor_sessions + 2)
+    closes = _calendar_closes(tuple(usable[-lookback:]), int(frequency[:-1]), int(now.timestamp()) // 60 * 60)
     if not closes:
         raise ValueError("交易日历内没有已收盘 K 线")
     cutoff = closes[-1]
@@ -116,8 +108,8 @@ def trading_context(observed_at: datetime, frequency: str, recent_sessions=5,
         "frequency": frequency, "cutoff": cutoff,
         "recent_from": usable[-recent_sessions],
         "anchor_from": usable[-max_anchor_sessions],
-        "history_from": usable[-min(len(usable), max(25, max_anchor_sessions + 2))],
-        "trading_days": usable, "expected_closes": closes,
+        "history_from": usable[-min(len(usable), lookback)],
+        "trading_days": usable, "expected_closes": list(closes),
         "calendar_source": evidence["source_document"]["source_url"],
         "calendar_sources": sources, "calendar_coverage_start": coverage_start,
     }
@@ -137,12 +129,14 @@ def expected_closes_between(context: dict, start: int) -> set[int]:
         if start < context["session_periods"][0][0]:
             raise ValueError("calendar does not cover dependency start")
         step = int(context["frequency"][:-1]) * 60
-        return {stamp for opening, closing in context["session_periods"]
+        # 两年的交易日历可能包含上百万根分钟线。只展开覆盖行情起点及之后的时段。
+        return {stamp for opening, closing in context["session_periods"] if closing >= start
                 for stamp in range(opening + step, closing + 1, step) if stamp >= start}
     first_day = datetime.fromtimestamp(start, CN).date().isoformat()
     if first_day < context.get("calendar_coverage_start", context["trading_days"][0]):
         raise ValueError("calendar does not cover dependency start")
-    closes = _calendar_closes(tuple(context["trading_days"]), int(context["frequency"][:-1]), context["cutoff"])
+    days = context["trading_days"]
+    closes = _calendar_closes(tuple(days[bisect_left(days, first_day):]), int(context["frequency"][:-1]), context["cutoff"])
     return set(closes[bisect_left(closes, start):])
 
 
@@ -154,10 +148,22 @@ def frame_gaps(frame: pd.DataFrame, context: dict, start: int, *, raw=False) -> 
     return sorted(expected - present - exempt)
 
 
-@reuse_validation
+def validate_frame(frame: pd.DataFrame, context: dict) -> list[str]:
+    return _frame_validation(frame, context)["errors"].copy()
+
+
 def frame_quality(frame: pd.DataFrame, context: dict) -> dict:
-    """质量与算法是否找到一个点无关。"""
-    errors = validate_frame(frame, context)
+    """校验行情和覆盖范围，每次返回调用方可独立修改的结果。"""
+    record = _frame_validation(frame, context)
+    if "quality" in record:
+        return deepcopy(record["quality"])
+    result = _frame_quality(frame, context, record["errors"].copy())
+    if _validation_scope.get() is not None:
+        record["quality"] = deepcopy(result)
+    return result
+
+
+def _frame_quality(frame, context, errors):
     result = {"errors": errors, "status": "unusable" if errors else "complete", "missing_bars": 0}
     if errors:
         return result
@@ -179,8 +185,7 @@ def frame_quality(frame: pd.DataFrame, context: dict) -> dict:
     return result
 
 
-@reuse_validation
-def validate_frame(frame: pd.DataFrame, context: dict) -> list[str]:
+def _frame_errors(frame: pd.DataFrame, context: dict) -> list[str]:
     if frame is None or frame.empty:
         return ["STALE_DATA"]
     if frame.attrs.get("qmt_listing_history_conflict") is True:
@@ -188,7 +193,7 @@ def validate_frame(frame: pd.DataFrame, context: dict) -> list[str]:
     if frame.attrs.get('_screening_closing_refresh_error') is True:
         return ['CLOSING_BAR_UNVERIFIED']
     required = {"date", "open", "high", "low", "close", "volume"}
-    if not required.issubset(frame.columns):
+    if not frame.columns.is_unique or not required.issubset(frame.columns):
         return ["INVALID_BARS"]
     if "symbol" in context and "code" in frame and set(frame.code) != {context["symbol"]}:
         return ["INVALID_BARS"]
@@ -196,35 +201,38 @@ def validate_frame(frame: pd.DataFrame, context: dict) -> list[str]:
     if (not isinstance(dates.dtype, pd.DatetimeTZDtype) or dates.isna().any()
             or dates.duplicated().any() or not dates.is_monotonic_increasing):
         return ["INVALID_BARS"]
-    values = frame[["open", "high", "low", "close", "volume"]].to_numpy(dtype=float)
-    if (not np.isfinite(values).all() or (values[:, :4] <= 0).any()
-            or (values[:, 4] < 0).any()
-            or (frame.high < frame[["open", "close", "low"]].max(axis=1)).any()
-            or (frame.low > frame[["open", "close", "high"]].min(axis=1)).any()):
+    try:
+        # 开收盘都应位于最低价与最高价之间。保留列类型做比较，避免大整数转浮点后丢失一档。
+        opening, high, low, close, volume = (frame[k].to_numpy() for k in ("open", "high", "low", "close", "volume"))
+        if (not all(np.isfinite(a.astype(float, copy=False)).all() for a in (opening, high, low, close, volume))
+                or (low <= 0).any() or (volume < 0).any()
+                or (opening > high).any() or (opening < low).any()
+                or (close > high).any() or (close < low).any()):
+            return ["INVALID_BARS"]
+    except (TypeError, ValueError, OverflowError):
         return ["INVALID_BARS"]
     reasons = []
-    # 仅一次解析本地时钟；在时区意识系列中组件访问否则每次字段都会重复执行UTC到本地的转换。
+    # 保留原始时间精度，按本地时钟检查整分钟对齐和交易日归属。
     zone = ZoneInfo(context.get("session_timezone", "Asia/Shanghai"))
-    local = dates.dt.tz_convert(zone).dt.tz_localize(None)
-    minute = local.dt.hour * 60 + local.dt.minute
+    local = dates.dt.tz_convert(zone).dt.tz_localize(None).to_numpy()
+    minutes = local.astype("datetime64[m]")
+    minute = minutes.astype("int64") % 1440
     step = int(context["frequency"][:-1])
+    valid_day = True
     if "session_periods" in context:
-
         stamps = dates.dt.as_unit("s").astype("int64")
-        aligned = _session_mask(stamps, context["session_periods"], step * 60)
+        aligned = _session_mask(stamps, context["session_periods"], step * 60).to_numpy()
     else:
         aligned = (((minute > 570) & (minute <= 690) & ((minute - 570) % step == 0))
                    | ((minute > 780) & (minute <= 900) & ((minute - 780) % step == 0)))
-    # 匹配 QMT 适配器：这些是真实的拍卖行数据，而非连续分钟收盘价。保留其价格，无需要求或虚构。
+        days = set(context["trading_days"])
+        coverage = context.get("calendar_coverage_start", context["trading_days"][0])
+        observed = np.unique(minutes.astype("datetime64[D]")).astype(str)
+        valid_day = all(day < coverage or day in days for day in observed)
+    # QMT 一分钟行情允许独立的集合竞价记录。
     if context["frequency"] == "1m" and frame.attrs.get("price_basis_provider") == "qmt":
-        aligned |= minute.isin((565, 570))
-    # 按交易日核对日历，避免对同日的每根分钟线重复查询。
-    known_days = (local.dt.normalize().drop_duplicates().dt.strftime("%Y-%m-%d")
-                  if "session_periods" not in context else None)
-    if (not aligned.all() or (local.dt.second != 0).any()
-            or (local.dt.microsecond != 0).any() or (local.dt.nanosecond != 0).any()
-            or ("session_periods" not in context and ((known_days >= context.get("calendar_coverage_start", context["trading_days"][0]))
-                & ~known_days.isin(context["trading_days"])).any())):
+        aligned = aligned | (minute == 565) | (minute == 570)
+    if not valid_day or not aligned.all() or (local != minutes).any():
         reasons.append("INVALID_SESSION")
     if int(dates.iloc[-1].timestamp()) != context["cutoff"]:
         reasons.append("STALE_DATA")
@@ -232,7 +240,8 @@ def validate_frame(frame: pd.DataFrame, context: dict) -> list[str]:
         reasons.append("INSUFFICIENT_HISTORY")
     cutoff = datetime.fromtimestamp(context["cutoff"], zone)
     session_start = datetime.combine(bar_session_date(context["cutoff"], zone), time.min, zone)
-    if not (frame.loc[(dates > session_start) & (dates <= cutoff), "volume"] > 0).any():
+    first, last = dates.searchsorted([session_start, cutoff], side="right")
+    if not (volume[first:last] > 0).any():
         reasons.append("NO_VOLUME")
     return reasons
 
@@ -254,15 +263,13 @@ def storage_symbol(code, market="a"):
 def watchlist_symbols(groups=None):
     from chanlun.zixuan import ZiXuan
     watch = ZiXuan("a")
-    available = {group['name'] for group in watch.zixuan_list}
+    available = set(watch.zx_names)
     requested = set(groups) if groups is not None else available
     if requested - available:
         raise ValueError('所选自选分组已不存在，请刷新分组后重试')
     found = {}
-    for group in watch.zixuan_list:
-        if group['name'] not in requested:
-            continue
-        for row in watch.zx_stocks(group["name"]):
+    for members in watch.stocks_by_group(requested).values():
+        for row in members:
             market, code = row["market"], row["code"]
             if not validate_symbol(market, code):
                 raise ValueError(f"关注组标的无效：{market}:{code}")
@@ -341,17 +348,15 @@ def _market_context(name, minute, frequency, recent_sessions, max_anchor_session
         schedule = closed_sessions
     periods, sessions = [], []
     step = int(frequency[:-1]) * 60
-    for session, row in schedule.iterrows():
-        opening, closing = row["open"], row["close"]
+    observed = int(now.timestamp())
+    columns = ["open", "close", "break_start", "break_end"]
+    for session, opening, closing, pause, resume in schedule[columns].itertuples(name=None):
         if opening >= now:
             continue
         label = session.date().isoformat()
-        if pd.notna(row["break_start"]):
-            ranges = [(opening, row["break_start"]), (row["break_end"], closing)]
-        else:
-            ranges = [(opening, closing)]
+        ranges = ((opening, pause), (resume, closing)) if pd.notna(pause) else ((opening, closing),)
         for start, end in ranges:
-            start, end = int(start.timestamp()), min(int(end.timestamp()), int(now.timestamp()))
+            start, end = int(start.timestamp()), min(int(end.timestamp()), observed)
             if end >= start + step:
                 periods.append((start, end - (end - start) % step))
                 if not sessions or sessions[-1] != label:

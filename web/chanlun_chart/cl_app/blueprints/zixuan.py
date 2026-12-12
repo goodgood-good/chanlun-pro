@@ -141,9 +141,7 @@ def _reject_invalid_market():
 @zixuan_bp.route("/get_zixuan_groups/<market>")
 @login_required
 def get_zixuan_groups(market):
-    zx = ZiXuan(market)
-    groups = zx.get_zx_groups()
-    return groups
+    return ZiXuan(market).zixuan_list
 
 
 @zixuan_bp.route("/get_zixuan_stocks/<market>/<group_name>")
@@ -169,9 +167,7 @@ def get_stock_zixuan(market, code: str):
 @zixuan_bp.route("/zixuan_group/<market>", methods=["GET"])
 @login_required
 def zixuan_group_view(market):
-    zx = ZiXuan(market)
-    zx_groups = zx.get_zx_groups()
-    return render_template("zixuan.html", market=market, zx_groups=zx_groups)
+    return render_template("zixuan.html", market=market, zx_groups=ZiXuan(market).zixuan_list)
 
 
 @zixuan_bp.route("/opt_zixuan_group/<market>", methods=["POST"])
@@ -262,7 +258,7 @@ def opt_zixuan_import():
         }, 400
 
     zx = ZiXuan(market)
-    if zx_group not in {group["name"] for group in zx.zixuan_list}:
+    if zx_group not in zx.zx_names:
         return {"ok": False, "msg": "自选组不存在"}, 400
     imported, exchanges = [], {}
     for row in import_rows:

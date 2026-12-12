@@ -17,7 +17,18 @@
 .cp-mobile button,.cp-mobile input:not([type=checkbox]):not([type=radio]),.cp-mobile select{min-height:42px}
 .cp-mobile input:not([type=checkbox]):not([type=radio]),.cp-mobile select,.cp-mobile textarea{font-size:16px}
 .cp-mobile .app-nav{padding-left:max(10px,env(safe-area-inset-left));padding-right:max(10px,env(safe-area-inset-right))}
-.cp-mobile #chart_menu_toggle{width:36px!important;min-height:56px;opacity:.92}
+.cp-chart-expand-label{display:none}
+/* 侧栏收起后把入口放在图表外，保留完整的价格轴和触摸区域。 */
+.cp-mobile .cp-workbench{--chart-toggle-height:calc(44px + env(safe-area-inset-bottom,0px))}
+.cp-mobile .chart-menu-collapsed #chart_container{padding-bottom:var(--chart-toggle-height)}
+.cp-mobile .cp-workbench #chart_menu_toggle{
+  top:auto!important;bottom:0;transform:none!important;width:100%!important;
+  height:var(--chart-toggle-height)!important;padding-bottom:env(safe-area-inset-bottom,0px)!important;
+  border-radius:0!important;border-top:1px solid var(--cp-border)!important;
+  background:var(--cp-surface-strong)!important;color:var(--cp-accent)!important;
+  box-shadow:none!important;gap:6px;outline-offset:-3px
+}
+.cp-mobile .cp-chart-expand-label{display:inline;font-weight:600}
 .cp-mobile .ca-sidebar-header button{min-width:42px;min-height:42px}
 .cp-mobile .cp-content-page main{padding:12px 10px 24px}
 .cp-mobile .cp-content-page .hero{margin-bottom:10px}
@@ -78,8 +89,9 @@
 html.cp-mobile{--app-nav-height:44px}
 .cp-mobile .app-nav{gap:8px}
 .cp-mobile .app-brand-mark{width:26px;height:26px;font-size:12px}
-.cp-mobile .app-nav-links{gap:0}
-.cp-mobile .app-nav-links a{padding:0 8px;font-size:12px}
+.cp-mobile .app-nav-links{flex:1;gap:0}
+.cp-mobile .app-nav-links a{flex:1 0 auto;min-width:44px;justify-content:center;padding:0;font-size:12px}
+@media(max-width:349px){.cp-mobile .app-brand{display:none}}
 .cp-mobile .cp-content-page{font-size:12px;line-height:1.4}
 .cp-mobile .cp-content-page main{padding:8px 6px 16px}
 .cp-mobile .cp-content-page .hero{margin-bottom:6px;gap:6px}

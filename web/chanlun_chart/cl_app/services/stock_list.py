@@ -16,13 +16,13 @@ API：
 - ``get_cached_processed_stock(exchange, code)``: 无 I/O 的单标的读取入口
 - ``_trigger_async_refresh(exchange)``: 单例化的异步刷新触发器
 """
-import json
 import os
 import re
-import tempfile
 import threading
 import time
 from collections.abc import Mapping
+from functools import lru_cache
+from pathlib import Path
 
 from cachetools import LRUCache
 import pinyin
@@ -30,7 +30,9 @@ import pinyin
 from chanlun import config
 from chanlun.market import Market
 from chanlun.exchange import get_exchange, resolve_bounded_stock_info
+from chanlun.persistence.state_snapshot import decode_json, write_json
 from chanlun.tools.log_util import LogUtil
+from .readiness import WarmupHandle
 from .symbol_scope import (
     DEFAULT_VALIDATION_COHORT_SIZE,
     admit_explicit_validation_codes,
@@ -41,7 +43,7 @@ from .symbol_scope import (
 stock_cache: LRUCache = LRUCache(maxsize=100)
 # stock_cache 使用专用锁；过去与 chart_cache.cache_lock 共用锁时会导致一次
 # chart 缓存的磁盘读会阻塞 symbol 列表读写；此处独立成锁，两个无关缓存互不干扰。
-_stock_cache_lock = threading.Lock()
+_stock_cache_lock = threading.RLock()
 
 # 落盘缓存只接受这一份当前契约；不维护历史格式或版本分支。
 _STOCKS_CACHE_SCHEMA = "chanlun-stock-list-cache"
@@ -119,9 +121,6 @@ PRELOAD_ATTEMPT_TIMEOUT_SECONDS = max(
     0.1, float(getattr(config, "PRELOAD_ATTEMPT_TIMEOUT_SECONDS", 15.0))
 )
 
-# 正在异步刷新的市场集合，防止同一市场被并发触发多次刷新而堆积慢请求。
-_async_refresh_in_flight: set = set()
-_async_refresh_lock = threading.Lock()
 # 各市场独立保存刷新状态，并共用缓存锁，使缓存内容与就绪快照能够被原子观测。
 _symbol_states = {}
 # 磁盘缓存的来源与新鲜度只作为“首轮是否可跳过重复刷新”的证据，不参与
@@ -147,11 +146,11 @@ def _catalog_scope_snapshot(exchange: str) -> tuple[str, tuple[str, ...], bool]:
 
 
 def _project_rows_to_catalog_scope(exchange: str, rows):
-    """项目 restored/last-known 行映射到当前有上限的准入。"""
+    """仅保留当前目录范围中的标的。"""
 
     mode, admitted_codes, _authorized = _catalog_scope_snapshot(exchange)
     if mode == FULL_IDENTITY_CATALOG:
-        return list(rows or ())
+        return rows if isinstance(rows, list) else list(rows or ())
     admitted = set(admitted_codes)
     if not admitted:
         return []
@@ -278,10 +277,11 @@ def get_cached_processed_stock(exchange: str, code: str):
         return None
     with _stock_cache_lock:
         cached = stock_cache.get(exchange) or ()
-        for stock in cached:
-            if stock.get("code") == normalized_code:
-                return stock.copy()
-    return None
+    if isinstance(cached, _ProcessedStocks):
+        stock = cached.by_code.get(normalized_code)
+    else:
+        stock = next((row for row in cached if row.get("code") == normalized_code), None)
+    return stock.copy() if stock is not None else None
 
 
 def require_preload_markets(markets):
@@ -365,8 +365,7 @@ def _load_stocks_from_disk(exchange: str):
     try:
         if not os.path.isfile(path):
             return None
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = decode_json(Path(path).read_bytes())
         if not isinstance(data, dict):
             return None
         if data.get("schema") != _STOCKS_CACHE_SCHEMA:
@@ -414,7 +413,7 @@ def _load_stocks_from_disk(exchange: str):
         return None
 
 
-def _save_stocks_to_disk(exchange: str, raw_stocks) -> None:
+def _save_stocks_to_disk(exchange: str, raw_stocks, *, scope=None) -> None:
     """原子写 raw stocks 到落盘文件。空列表跳过（避免覆盖已有的好缓存）。
 
     只持久化 ``code`` / ``name`` / ``type`` 三个原始字段——A 股列表过滤依赖
@@ -423,8 +422,11 @@ def _save_stocks_to_disk(exchange: str, raw_stocks) -> None:
     """
     if not raw_stocks:
         return
+    current = _catalog_scope_snapshot(exchange)
+    if scope is not None and scope != current:
+        return
     path = _stocks_cache_file(exchange)
-    catalog_mode, admitted_codes, _authorized = _catalog_scope_snapshot(exchange)
+    catalog_mode, admitted_codes, _authorized = current
     updated_at = int(time.time())
     payload = {
         "schema": _STOCKS_CACHE_SCHEMA,
@@ -446,40 +448,18 @@ def _save_stocks_to_disk(exchange: str, raw_stocks) -> None:
             for s in raw_stocks
         ],
     }
-    tmp_path = None
     try:
-        dir_ = os.path.dirname(path)
-        # delete=False：上下文退出时不删除，由我们自己 os.replace；异常分支才删。
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            suffix=".tmp",
-            dir=dir_,
-            delete=False,
-        ) as tf:
-            json.dump(payload, tf, ensure_ascii=False)
-            tmp_path = tf.name
-        os.replace(tmp_path, path)
-        tmp_path = None  # 已替换成功，无需清理
+        write_json(Path(path), payload)
         with _stock_cache_lock:
             _disk_cache_metadata[exchange] = {
                 "verified": True,
                 "catalog_mode": catalog_mode,
                 "updated_at": updated_at,
                 "count": len(raw_stocks),
-                "scope_codes": (
-                    tuple(admitted_codes)
-                    if catalog_mode == BOUNDED_VALIDATION_CATALOG
-                    else ()
-                ),
+                "scope_codes": tuple(payload["scope_codes"]),
             }
     except Exception as e:
         LogUtil.warning(f"[stocks_cache] 写 {path} 失败: {e}")
-        if tmp_path and os.path.isfile(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
 
 
 def _warm_cache_from_disk() -> None:
@@ -495,7 +475,8 @@ def _warm_cache_from_disk() -> None:
     if not PRELOAD_EXCHANGES:
         return
     for exchange in PRELOAD_EXCHANGES:
-        catalog_mode, admitted_codes, _authorized = _catalog_scope_snapshot(exchange)
+        scope = _catalog_scope_snapshot(exchange)
+        catalog_mode, admitted_codes, _authorized = scope
         if catalog_mode == BOUNDED_VALIDATION_CATALOG and not admitted_codes:
             with _stock_cache_lock:
                 stock_cache.pop(exchange, None)
@@ -516,16 +497,17 @@ def _warm_cache_from_disk() -> None:
                 _mark_symbol_degraded(exchange, "empty symbol list")
                 continue
             with _stock_cache_lock:
-                # 防御：极端情况下 preload 已经先把缓存填了，则不覆盖；磁盘数据可能更陈旧。
-                if not stock_cache.get(exchange):
-                    stock_cache[exchange] = processed
+                # 加载期间已切换范围或完成了在线刷新，不能再用旧目录覆盖。
+                if scope != _catalog_scope_snapshot(exchange) or stock_cache.get(exchange):
+                    continue
+                stock_cache[exchange] = processed
                 _symbol_states[exchange] = {"status": "ready", "last_error": None}
             LogUtil.info(
                 f"[stocks_cache] 从磁盘恢复 {exchange} stocks，共 {len(processed)} 条"
             )
             if len(scoped_stocks) != len(raw_stocks):
                 # 原子性地用已承认的投影替换旧的广义目录，以便后续重启时即使内存缓存为空，也不能恢复超出范围的标识。
-                _save_stocks_to_disk(exchange, scoped_stocks)
+                _save_stocks_to_disk(exchange, scoped_stocks, scope=scope)
         except Exception as e:
             _mark_symbol_degraded(exchange, str(e) or type(e).__name__)
             LogUtil.warning(f"[stocks_cache] 恢复 {exchange} 失败: {e}")
@@ -544,19 +526,31 @@ def _authorized_full_catalog_rows(ex, exchange: str):
     return ex.all_stocks()
 
 
+class _ProcessedStocks(list):
+    """按原顺序搜索，同时按代码定位第一条记录。目录刷新时整批替换。"""
+
+    def __init__(self):
+        super().__init__()
+        self.by_code = {}
+
+
+@lru_cache(maxsize=4096)
+def _initial(character):
+    return pinyin.get_initial(character)[0]
+
+
 def _process_stock_list(all_stocks):
-    processed_list = []
+    processed_list = _ProcessedStocks()
     for stock in all_stocks:
         stock_copy = stock.copy()
         stock_copy['code_lower'] = stock['code'].lower()
         stock_copy['name_lower'] = stock['name'].lower()
         try:
-            stock_copy['pinyin_initials'] = "".join([
-                pinyin.get_initial(_p)[0] for _p in stock["name"]
-            ]).lower()
+            stock_copy['pinyin_initials'] = "".join(map(_initial, stock["name"])).lower()
         except Exception:
             stock_copy['pinyin_initials'] = ""
         processed_list.append(stock_copy)
+        processed_list.by_code.setdefault(stock["code"], stock_copy)
     return processed_list
 
 
@@ -648,9 +642,8 @@ def _preload_single_exchange(exchange: str, skip_if_disk_warm: bool = False) -> 
     保证缓存最终一致；这里只读取代码/名称元数据，不运行逐股策略。
     ``_trigger_async_refresh`` 走默认 False，行为不变。
     """
-    catalog_mode, admitted_codes, full_catalog_authorized = (
-        _catalog_scope_snapshot(exchange)
-    )
+    scope = _catalog_scope_snapshot(exchange)
+    catalog_mode, admitted_codes, full_catalog_authorized = scope
     if catalog_mode == BOUNDED_VALIDATION_CATALOG and not admitted_codes:
         with _stock_cache_lock:
             stock_cache.pop(exchange, None)
@@ -662,15 +655,8 @@ def _preload_single_exchange(exchange: str, skip_if_disk_warm: bool = False) -> 
     if skip_if_disk_warm:
         with _stock_cache_lock:
             cached = stock_cache.get(exchange)
-        cached_codes = {
-            row.get("code")
-            for row in (cached or ())
-            if isinstance(row, dict)
-        }
-        bounded_cache_covers_scope = bool(cached) and (
-            catalog_mode == BOUNDED_VALIDATION_CATALOG
-            and set(admitted_codes).issubset(cached_codes)
-        )
+        bounded_cache_covers_scope = (catalog_mode == BOUNDED_VALIDATION_CATALOG and bool(cached)
+            and set(admitted_codes).issubset(row.get("code") for row in cached if isinstance(row, dict)))
         full_cache_covers_scope = (
             catalog_mode == FULL_IDENTITY_CATALOG
             and full_catalog_authorized
@@ -722,6 +708,8 @@ def _preload_single_exchange(exchange: str, skip_if_disk_warm: bool = False) -> 
             _mark_symbol_degraded(exchange, "empty symbol list")
             return
         with _stock_cache_lock:
+            if scope != _catalog_scope_snapshot(exchange):
+                return
             stock_cache[exchange] = processed_stocks
             _symbol_states[exchange] = {
                 "status": "degraded" if unresolved else "ready",
@@ -733,7 +721,7 @@ def _preload_single_exchange(exchange: str, skip_if_disk_warm: bool = False) -> 
             }
         # 写盘：让下次冷启动直接秒读文件，不再等 28s 通达信。
         # 失败仅 warn 不影响主流程；空身份结果会被落盘函数内部短路。
-        _save_stocks_to_disk(exchange, raw_stocks)
+        _save_stocks_to_disk(exchange, raw_stocks, scope=scope)
         elapsed = time.time() - start_ts
         log_fn = LogUtil.warning if elapsed > _PRELOAD_SLOW_WARN_SECONDS else LogUtil.info
         log_fn(
@@ -746,29 +734,8 @@ def _preload_single_exchange(exchange: str, skip_if_disk_warm: bool = False) -> 
         LogUtil.error(f"加载市场 {exchange} 证券身份目录失败: {e}")
 
 
-class SymbolPreloadHandle:
-    """可停止的单例处理程序，用于周期性符号预加载循环。"""
-
-    def __init__(self, stop_event, thread):
-        self._stop_event = stop_event
-        self._thread = thread
-
-    def stop(self):
-        self._stop_event.set()
-
-    def join(self, timeout=None):
-        self._thread.join(timeout)
-
-    def is_alive(self):
-        return self._thread.is_alive()
-
-    @property
-    def name(self):
-        return self._thread.name
-
-
 def _start_preload_attempt(exchange: str, *, skip_if_disk_warm: bool = False):
-    """最多启动一个守护进程刷新尝试。"""
+    """同一市场的定时预加载、异步刷新和同步等待共享一次取数。"""
     with _preload_attempts_lock:
         existing = _preload_attempts.get(exchange)
         if existing is not None:
@@ -779,7 +746,6 @@ def _start_preload_attempt(exchange: str, *, skip_if_disk_warm: bool = False):
         done = threading.Event()
         attempt = {
             "done": done,
-            "thread": None,
             "started_at": time.monotonic(),
             "timed_out": False,
         }
@@ -794,27 +760,22 @@ def _start_preload_attempt(exchange: str, *, skip_if_disk_warm: bool = False):
                 with _preload_attempts_lock:
                     if _preload_attempts.get(exchange) is attempt:
                         _preload_attempts.pop(exchange, None)
-                with _async_refresh_lock:
-                    _async_refresh_in_flight.discard(exchange)
-                # 一个完成的周期不得在市场时段释放前观察`done`；否则下一个周期可以重用已完成的尝试并静默跳过其刷新。
-                done.set()
+                    done.set()
 
-        thread = threading.Thread(
-            target=_worker,
-            daemon=True,
-            name=f"SymbolRefresh-{exchange}",
-        )
-        attempt["thread"] = thread
         _preload_attempts[exchange] = attempt
-        with _async_refresh_lock:
-            _async_refresh_in_flight.add(exchange)
-        thread.start()
+        try:
+            threading.Thread(target=_worker, daemon=True, name=f"SymbolRefresh-{exchange}").start()
+        except Exception as exc:
+            _preload_attempts.pop(exchange, None)
+            _mark_symbol_degraded(exchange, str(exc) or type(exc).__name__)
+            LogUtil.warning(f"市场 {exchange} 目录刷新启动失败: {exc}")
+            return None
         return attempt
 
 
 def _mark_preload_timeout(exchange: str, attempt) -> None:
     with _preload_attempts_lock:
-        if attempt.get("timed_out"):
+        if _preload_attempts.get(exchange) is not attempt or attempt.get("timed_out"):
             return
         attempt["timed_out"] = True
     seconds = max(0.1, float(PRELOAD_ATTEMPT_TIMEOUT_SECONDS))
@@ -891,9 +852,9 @@ def start_symbol_preload_thread():
             daemon=True,
             name="SymbolPreloadThread",
         )
-        handle = SymbolPreloadHandle(stop_event, thread)
-        _preload_handle = handle
+        handle = WarmupHandle(stop_event, thread)
         thread.start()
+        _preload_handle = handle
         return handle
 
 
@@ -920,20 +881,22 @@ def _trigger_async_refresh(exchange: str) -> None:
     if attempt is None:
         return
     with _preload_attempts_lock:
-        if attempt.get("watchdog_started"):
+        if _preload_attempts.get(exchange) is not attempt or attempt.get("watchdog_started"):
             return
         attempt["watchdog_started"] = True
 
     def _watchdog():
-        timeout = max(0.1, float(PRELOAD_ATTEMPT_TIMEOUT_SECONDS))
-        if not attempt["done"].wait(timeout):
+        deadline = attempt["started_at"] + max(0.1, float(PRELOAD_ATTEMPT_TIMEOUT_SECONDS))
+        if not attempt["done"].wait(max(0, deadline - time.monotonic())):
             _mark_preload_timeout(exchange, attempt)
 
-    threading.Thread(
-        target=_watchdog,
-        daemon=True,
-        name=f"SymbolRefreshWatchdog-{exchange}",
-    ).start()
+    try:
+        threading.Thread(target=_watchdog, daemon=True, name=f"SymbolRefreshWatchdog-{exchange}").start()
+    except Exception as exc:
+        with _preload_attempts_lock:
+            attempt.pop("watchdog_started", None)
+        LogUtil.warning(f"市场 {exchange} 目录刷新计时器启动失败: {exc}")
+
 
 def get_cached_processed_stocks(exchange, allow_sync_fallback: bool = False):
     """获取指定市场已缓存的 symbols 列表。
@@ -964,5 +927,4 @@ def get_cached_processed_stocks(exchange, allow_sync_fallback: bool = False):
     timeout = max(0.1, float(PRELOAD_ATTEMPT_TIMEOUT_SECONDS))
     if not attempt["done"].wait(timeout):
         _mark_preload_timeout(exchange, attempt)
-        return _cached_symbols_or_empty(exchange)
     return _cached_symbols_or_empty(exchange)

@@ -21,6 +21,31 @@
     }
 }
 
+function Test-WebWatchdogCommand {
+    param(
+        [string]$CommandLine,
+        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [Parameter(Mandatory = $true)][int]$Port
+    )
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    # 只接受本项目两种启动方式传递的独立参数，路径可含空格和方括号。
+    $tokens = @([regex]::Matches($CommandLine, '"[^"]*"|[^\s"]+') | ForEach-Object { $_.Value.Trim('"') })
+    $values = @{}
+    for ($i = 0; $i -lt $tokens.Count; $i++) {
+        $option = $tokens[$i]
+        if ($option -in @('-Command', '-EncodedCommand', '-c', '-enc')) { return $false }
+        if ($option -notin @('-File', '-ProjectRoot', '-WebPort')) { continue }
+        if ($values.ContainsKey($option) -or $i + 1 -ge $tokens.Count) { return $false }
+        $i++
+        $values[$option] = $tokens[$i]
+    }
+    return (
+        $values['-File'] -eq (Join-Path $ProjectRoot 'ops\watch_web.ps1') -and
+        $values['-ProjectRoot'] -eq $ProjectRoot -and
+        $values['-WebPort'] -eq [string]$Port
+    )
+}
+
 function Resolve-DeploymentCatalogScope {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -56,7 +81,7 @@ function Get-ApplicationFileSha256 {
     )
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        return -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
     } finally {
         $sha.Dispose()
         $stream.Dispose()
@@ -110,7 +135,7 @@ function Get-ApplicationSourceRevision {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest -join "`n"))
-        $digest = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+        $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
     } finally {
         $sha.Dispose()
     }

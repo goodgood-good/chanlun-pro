@@ -4,12 +4,16 @@ import math
 INTERVAL_SECONDS = 3600
 
 
+def maintenance_due(db, stamp):
+    previous = db.execute("SELECT value FROM delivery_settings WHERE key='history_maintenance_at'").fetchone()
+    return not (previous and type(previous[0]) in (int, float) and math.isfinite(previous[0])
+                and 0 <= stamp - previous[0] < INTERVAL_SECONDS)
+
+
 def maintain(db, stamp):
     """调用方负责出箱事务和分发锁。"""
-    previous = db.execute("SELECT value FROM delivery_settings WHERE key='history_maintenance_at'").fetchone()
-    if previous and type(previous[0]) in (int, float) and math.isfinite(previous[0]):
-        if 0 <= stamp - previous[0] < INTERVAL_SECONDS:
-            return
+    if not maintenance_due(db, stamp):
+        return
     db.execute("DELETE FROM outbox WHERE created<? AND status IN ('sent','failed','expired','suppressed')",
                (stamp - 30 * 86400,))
     for table in ('delivery_decisions', 'signal_payloads', 'inline_charts', 'delivery_timings'):

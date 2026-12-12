@@ -42,6 +42,64 @@ def test_cached_selection_must_belong_to_current_snapshot(tmp_path, field, wrong
     assert scan()["selection_reused"] is True
 
 
+def test_append_reads_old_calculation_once_and_rechecks_the_source(tmp_path, monkeypatch):
+    code, freq = "FIXTURE", "5m"
+    data = sample_frame().iloc[:241].copy()
+    settings = {"strategy": "direct_structural", "alert_mode": "native_center_signals", "frequencies": [freq],
+                "point_types": list(runner.POINT_TYPES), "structural_levels": [0]}
+    folder = tmp_path / "cache"
+    path = folder / (storage_symbol(code, "currency") + "_5m.json.gz")
+    index = path.with_suffix(".input-ref.json")
+
+    def scan(frame):
+        context = market_context("currency", code, frame.date.iloc[-1].to_pydatetime(), freq, 20, 30)
+        row, = runner.scan_symbol({"market": "currency", "code": code, "name": code}, settings, {freq: context},
+                                  tmp_path, cache_root=folder, revision="offline", _frozen_frames={freq: frame},
+                                  _publish_evidence=False)["rows"]
+        assert not row.get("error") and not row["data_errors"]
+        return row
+
+    assert not scan(data.iloc[:-1])["calculation_reused"]
+    stale_index = index.read_bytes()
+    reads = []
+    read = cache.read_cache_payload
+    monkeypatch.setattr(cache, "read_cache_payload", lambda p: reads.append(p) or read(p))
+    assert not scan(data)["calculation_reused"]
+    assert reads.count(path) == 1
+    index.write_bytes(stale_index)
+    assert scan(data)["calculation_reused"]
+    index.unlink()
+    assert scan(data)["calculation_reused"]
+    payload = read(path)
+    payload["source_input"]["fingerprint"] = "0" * 64
+    cache._write_calculation_payload(path, payload)
+    assert not scan(data)["calculation_reused"]
+    assert scan(data)["calculation_reused"]
+
+
+def test_cache_encoding_remains_verifiable_and_reads_legacy_json(tmp_path):
+    import hashlib
+
+    path = tmp_path / "fixture.json.gz"
+    value = {"label": "离线行情", "ticks": [2**95, -2**95, 0.0000001], "date": "2020-10-10"}
+    cache._write_calculation_payload(path, value)
+    raw = gzip.decompress(path.read_bytes())
+    assert json.loads(json.loads(raw)["payload"]) == value
+    assert cache.read_cache_payload(path, max_bytes=len(raw)) == value
+    with pytest.raises(ValueError, match="上限"):
+        cache.read_cache_payload(path, max_bytes=len(raw) - 1)
+    old = json.dumps(value)
+    wrapper = {"payload": old, "sha256": hashlib.sha256(old.encode()).hexdigest()}
+    path.write_bytes(gzip.compress(json.dumps(wrapper).encode("utf-16")))
+    assert cache.read_cache_payload(path) == value
+    wrapper["payload"] += " "
+    path.write_bytes(gzip.compress(json.dumps(wrapper).encode()))
+    with pytest.raises(ValueError, match="摘要"):
+        cache.read_cache_payload(path)
+    with pytest.raises(ValueError):
+        cache._write_calculation_payload(path, {"bad": float("nan")})
+
+
 def test_confirmation_replay_is_cold_even_inside_incremental_scope(tmp_path, monkeypatch):
     from chanlun.cl_utils import strict_chart_runtime
     frame = sample_frame().iloc[:240].copy()

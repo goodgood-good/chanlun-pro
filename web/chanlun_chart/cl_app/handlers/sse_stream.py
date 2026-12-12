@@ -10,6 +10,7 @@ import json
 import re
 import threading
 
+import msgspec
 import tornado.web
 from tornado.ioloop import IOLoop, PeriodicCallback
 from flask_login.utils import decode_cookie
@@ -35,7 +36,6 @@ _CONNECTION_LEASE_SECONDS = max(
 )
 _STREAM_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _runtime_lock = threading.Lock()
-_recompute_slots = threading.BoundedSemaphore(_RECOMPUTE_MAX_PENDING)
 _runtime_inflight = set()
 _runtime_timed_out = set()
 _runtime_closed = False
@@ -71,18 +71,18 @@ def _register_active_connection(handler):
     client_id = handler._client_id
     channel_id = handler._channel_id
     if connection_id:
-        previous = _active_connections_by_id.get(connection_id)
+        previous = _active_connections_by_id.get((client_id, connection_id))
         if previous is not None and previous is not handler:
             previous._supersede()
-        _active_connections_by_id[connection_id] = handler
+        _active_connections_by_id[client_id, connection_id] = handler
     if client_id and channel_id:
         _active_connections_by_channel[(client_id, channel_id)] = handler
 
 
 def _unregister_active_connection(handler):
-    connection_id = getattr(handler, "_connection_id", None)
-    if connection_id and _active_connections_by_id.get(connection_id) is handler:
-        _active_connections_by_id.pop(connection_id, None)
+    connection_key = (getattr(handler, "_client_id", None), getattr(handler, "_connection_id", None))
+    if _active_connections_by_id.get(connection_key) is handler:
+        _active_connections_by_id.pop(connection_key, None)
     channel_key = (
         getattr(handler, "_client_id", None),
         getattr(handler, "_channel_id", None),
@@ -91,73 +91,91 @@ def _unregister_active_connection(handler):
         _active_connections_by_channel.pop(channel_key, None)
 
 
-async def _run_recompute_bounded(pool, ctx, args):
-    """运行一次重新计算，带有截止时间和严格的全局提交上限。"""
-    existing = ctx.get("future")
-    if existing is not None:
-        if not existing.done():
-            return False, None
-        ctx.pop("future", None)
-
+def _recompute_finished(job):
     with _runtime_lock:
-        if _runtime_closed:
-            return False, None
-    if not _recompute_slots.acquire(blocking=False):
-        return False, None
+        _runtime_inflight.discard(job)
+        _runtime_timed_out.discard(job)
+
+
+def _cancel_queued(job):
+    # 线程池原生 Future 只能取消尚未执行的任务。默认执行器的异步包装无法证明线程已退出。
+    if not asyncio.isfuture(job):
+        job.cancel()
+
+
+def _encode_snapshot(chart_data):
+    """只编码一次，所有订阅者复用 UTF-8 字节。"""
+    payload = {"s": "ok", "update": True, "full_snapshot": True, **chart_data}
+    try:
+        return msgspec.json.encode(payload)
+    except TypeError:
+        # 兼容标准 JSON 支持、快速编码器未支持的数值子类。
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _prepare_current_snapshot(key):
+    from cl_app.services.chart_cache import _cache_entry_recently_validated, _get_chart_cache_entry_ram_only
+
+    entry = _get_chart_cache_entry_ram_only(key)
+    if (not entry or not entry["is_full_snapshot"] or not _cache_entry_recently_validated(entry)
+            or entry["data"].get("_initial_structure_build_id")):
+        return None
+    return entry, _encode_snapshot(entry["data"])
+
+
+def _prepare_update(previous, *args):
+    data = recompute_chart_data(*args)
+    if data is None:
+        return None
+    changed, signature = decide_push(previous, data)
+    if not changed:
+        return None
+    return signature, _encode_snapshot(data)
+
+
+async def _run_stream_work(pool, ctx, operation, *args):
+    """重算及编码共用请求上限。超时或订阅取消都不提前归还正在计算的名额。"""
+    previous = ctx.get("future")
+    if previous is not None and not previous.done():
+        return None
 
     try:
-        future = IOLoop.current().run_in_executor(
-            pool,
-            recompute_chart_data,
-            *args,
-        )
+        with _runtime_lock:
+            if _runtime_closed or len(_runtime_inflight) >= _RECOMPUTE_MAX_PENDING:
+                return None
+            job = (pool.submit(operation, *args) if pool is not None
+                   else asyncio.get_running_loop().run_in_executor(None, operation, *args))
+            _runtime_inflight.add(job)
     except Exception as exc:
-        _recompute_slots.release()
         LogUtil.warning(f"[sse] recompute submit failed: {exc}")
-        return False, None
+        return None
 
-    ctx["future"] = future
-    with _runtime_lock:
-        _runtime_inflight.add(future)
+    job.add_done_callback(_recompute_finished)
+    ctx["future"] = job
+    future = asyncio.wrap_future(job)
 
-    def _finished(done_future):
-        try:
-            if not done_future.cancelled():
-                done_future.exception()
-        except (asyncio.CancelledError, Exception):
-            pass
-        with _runtime_lock:
-            _runtime_inflight.discard(done_future)
-            _runtime_timed_out.discard(done_future)
-        try:
-            _recompute_slots.release()
-        except ValueError:
-            LogUtil.warning("[sse] recompute slot released more than once")
+    def observed(done):
+        if ctx.get("future") is job:
+            ctx.pop("future")
+        if not done.cancelled():
+            done.exception()  # 超时后到达的异常也要消费。
 
-    future.add_done_callback(_finished)
+    future.add_done_callback(observed)
     try:
-        value = await asyncio.wait_for(
-            asyncio.shield(future),
-            timeout=max(0.1, float(_RECOMPUTE_TIMEOUT_SECONDS)),
-        )
-        ctx.pop("future", None)
-        return True, value
+        return await asyncio.wait_for(asyncio.shield(future), timeout=_RECOMPUTE_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
+        _cancel_queued(job)
         with _runtime_lock:
-            if future in _runtime_inflight:
-                _runtime_timed_out.add(future)
-        LogUtil.warning(
-            f"[sse] recompute timed out after "
-            f"{max(0.1, float(_RECOMPUTE_TIMEOUT_SECONDS)):g}s"
-        )
-        return False, None
+            if job in _runtime_inflight:
+                _runtime_timed_out.add(job)
+        LogUtil.warning(f"[sse] recompute timed out after {_RECOMPUTE_TIMEOUT_SECONDS:g}s")
+        return None
     except asyncio.CancelledError:
-        future.cancel()
+        _cancel_queued(job)
         raise
     except Exception as exc:
-        ctx.pop("future", None)
         LogUtil.warning(f"[sse] recompute failed: {exc}")
-        return True, None
+        return None
 
 
 def sse_runtime_status():
@@ -170,18 +188,13 @@ def sse_runtime_status():
 
 
 def start_sse_runtime():
-    global _runtime_closed, _recompute_slots
+    global _runtime_closed
     with _runtime_lock:
-                # HTTP 服务器可能在显式运行时引导到达本函数前刚好接受 SSE 连接。
-                # 此时重算是在已打开运行时上的有效工作，并不代表发生了重启。
         if not _runtime_closed:
             return
         if _runtime_inflight:
             raise RuntimeError("cannot restart SSE runtime with active recomputes")
         _runtime_timed_out.clear()
-        _recompute_slots = threading.BoundedSemaphore(
-            max(1, int(_RECOMPUTE_MAX_PENDING))
-        )
         _runtime_closed = False
 
 
@@ -192,7 +205,7 @@ def shutdown_sse_runtime():
         _runtime_closed = True
         futures = list(_runtime_inflight)
     for future in futures:
-        future.cancel()
+        _cancel_queued(future)
     subscriptions = list(getattr(_hub, "_subs", {}).values())
     for sub in subscriptions:
         loop = sub.get("loop")
@@ -303,7 +316,7 @@ class SseStreamHandler(tornado.web.RequestHandler):
         self._closed = asyncio.Event()
         start_loop = self._make_start_loop(market, code, frequency, cl_config)
         # 新订阅加入既有刷新循环时，行情可能暂时没有变化。
-        joining_existing = self._cache_key in _hub.active_keys()
+        joining_existing = _hub.loop_for(self._cache_key) is not None
         client_id = _client_identity(
             self._flask_app, cookie_header, self.request.remote_ip
         )
@@ -325,18 +338,12 @@ class SseStreamHandler(tornado.web.RequestHandler):
             return
         _register_active_connection(self)
 
-        # 立即刷新头信息。除了让 EventSource OPEN 尽快生效外，这还能在第一次重新计算前向浏览器/代理发送心跳信号。
-        await self._send(None)
-
-        # 立即发送已缓存的快照，使新连接可以显示当前结构。
-        if joining_existing:
-            await self._send_current_snapshot()
-
-        # 有限租约是为代理提供最终安全网，确保浏览器端不会传播FIN。EventSource在EOF后自动重连，而被遗弃的后端套接字将被保证消失。
+        # 初始心跳、补帧和租约等待都可能被取消，统一在退出时退订。
         try:
-            await asyncio.wait_for(
-                self._closed.wait(), timeout=_CONNECTION_LEASE_SECONDS
-            )
+            await self._send(None)
+            if joining_existing and not self._closed.is_set():
+                await self._send_current_snapshot()
+            await asyncio.wait_for(self._closed.wait(), timeout=_CONNECTION_LEASE_SECONDS)
         except asyncio.TimeoutError:
             pass
         finally:
@@ -353,7 +360,7 @@ class SseStreamHandler(tornado.web.RequestHandler):
             interval = _refresh_interval_ms(market)
 
             async def _tick():
-                if not _hub.clients_of(cache_key):
+                if _hub.loop_for(cache_key) is not pc:
                     return
                 # running 门:启动"立即首帧"(add_callback)与首次周期回调是两条独立调度链,
                 # 可同时进入 _tick，造成同一键双重重算，以及 last_sig 先检查后执行竞态。
@@ -362,34 +369,18 @@ class SseStreamHandler(tornado.web.RequestHandler):
                     return
                 ctx["running"] = True
                 try:
-                    # 阻塞的拉数据+重算丢线程池, 不阻塞 IOLoop。
-                    _completed, chart_data = await _run_recompute_bounded(
-                        pool,
-                        ctx,
-                        (market, code, frequency, cl_config, cache_key),
+                    # 拉取、重算和大快照编码均在工作线程中执行。
+                    update = await _run_stream_work(
+                        pool, ctx, _prepare_update, ctx["last_sig"], market, code, frequency, cl_config, cache_key,
                     )
-                    should = False
-                    if chart_data is not None:
-                        should, sig = decide_push(ctx["last_sig"], chart_data)
-                        if should:
-                            ctx["last_sig"] = sig
-                    # 包装成与 /tv/history 一致的响应(含 s/update)，前端复用 getBars
-                    # 的合并逻辑(_processHistoryResponse)直接消费; json.dumps 一次, 多
-                    # client 共享同一份字符串。
-                    data_str = None
-                    if should:
-                        # full_snapshot: SSE 推的 chart_data 是 prepend 产出的"完整当前快照"。
-                        # 前端据此整体替换形态列表(不走为部分响应设计的合并)→ 杜绝未完成笔/陈旧
-                        # 形态等"只增不删"累积。K线/MACD 仍按增量合并保持视图不重置。
-                        data_str = json.dumps(
-                            {"s": "ok", "update": True, "full_snapshot": True, **chart_data}
-                        )
-                    # list() 快照: _send 失败会注销 client(改 hub), 避免迭代中修改。
-                    clients = list(_hub.clients_of(cache_key))
+                    if _hub.loop_for(cache_key) is not pc:
+                        return
+                    data = None
+                    if update is not None:
+                        ctx["last_sig"], data = update
+                    clients = _hub.clients_of(cache_key)
                     if clients:
-                        await asyncio.gather(
-                            *(client._send(data_str) for client in clients)
-                        )
+                        await asyncio.gather(*(client._send(data) for client in clients))
                 finally:
                     ctx["running"] = False
 
@@ -400,33 +391,25 @@ class SseStreamHandler(tornado.web.RequestHandler):
 
         return start_loop
 
-    async def _send(self, data_str):
-        """有 data_str(已格式化 JSON)推数据帧, 否则发心跳(保活)。写失败则注销。"""
+    async def _send(self, data):
+        """写入数据帧或保活心跳，写失败即注销。"""
         try:
-            if data_str is not None:
-                self.write("event: chanlun\ndata: " + data_str + "\n\n")
-            else:
-                self.write(": ping\n\n")
+            self.write(b"event: chanlun\ndata: " + data + b"\n\n" if data is not None else b": ping\n\n")
             await asyncio.wait_for(self.flush(), timeout=_SEND_TIMEOUT_SECONDS)
         except Exception:
             self._unsub()
 
     async def _send_current_snapshot(self):
-        """给"后加入既有循环"的 client 补发一次当前缓存的权威数据(H1)。只读缓存不重算;
-        缓存为空(循环刚起还没算过)则跳过——此时它自己的 /tv/history firstDataRequest 已兜底。"""
-        try:
-            # 事件循环只读内存缓存。未命中时由客户端的首次历史请求取得快照。
-            from cl_app.services.chart_cache import _get_chart_cache_entry_ram_only
-            entry = _get_chart_cache_entry_ram_only(self._cache_key)
-            chart_data = entry.get("data") if isinstance(entry, dict) else None
-            if chart_data:
-                # 带 full_snapshot:与周期推送口径一致,前端整体替换形态(不走合并),
-                # 杜绝后加入者首帧若落在合并分支时的陈旧形态残留(审查 M-1)。
-                await self._send(
-                    json.dumps({"s": "ok", "update": True, "full_snapshot": True, **chart_data})
-                )
-        except Exception:
-            pass
+        """仅向新连接补发当前有效的完整内存快照，避免排队编码期间回退到旧数据。"""
+        from cl_app.services.chart_cache import _cache_entry_recently_validated, _is_current_chart_entry
+
+        key = self._cache_key
+        prepared = await _run_stream_work(self._pool, {}, _prepare_current_snapshot, key)
+        if prepared is None or self._cache_key != key or self._closed.is_set():
+            return
+        entry, payload = prepared
+        if _is_current_chart_entry(key, entry) and _cache_entry_recently_validated(entry):
+            await self._send(payload)
 
     def on_connection_close(self):
         self._unsub()
@@ -461,11 +444,11 @@ class SseStreamCloseHandler(tornado.web.RequestHandler):
             self.get_argument("connection_id", "")
         )
         if connection_id:
-            handler = _active_connections_by_id.get(connection_id)
             client_id = _client_identity(
                 self._flask_app, cookie_header, self.request.remote_ip
             )
-            if handler is not None and handler._client_id == client_id:
+            handler = _active_connections_by_id.get((client_id, connection_id))
+            if handler is not None:
                 handler._supersede()
         # 连接已经关闭时同样返回成功。
         self.set_status(204)

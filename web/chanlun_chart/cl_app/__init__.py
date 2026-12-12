@@ -40,6 +40,8 @@ __all__ = ["create_app"]
 
 _SHARED_RUNTIME_OWNER_LOCK = threading.RLock()
 _SHARED_RUNTIME_OWNER: object | None = None
+
+
 def _configured_login_accounts():
     """解析配置的命名Web账号。"""
 
@@ -131,6 +133,7 @@ def create_app(test_config=None):
     )
     from .services import constants as constants_service
     from .services import stock_list as stock_list_service
+    from .services.static_precompress import static_asset_token
     from .services import readiness as readiness_service
     from .services import chart_initial_build as chart_initial_build_service
 
@@ -155,8 +158,6 @@ def create_app(test_config=None):
     app.config["READINESS_MARKETS"] = readiness_markets
 
     readiness_registry = readiness_service.ReadinessRegistry()
-    metadata_warmup_thread = None
-
 
     __log = fun.get_logger()
 
@@ -175,11 +176,6 @@ def create_app(test_config=None):
 
     csrf.init_app(app)
 
-    # 静态资源 cache-bust:Tornado static handler 给所有 /static/* 加
-    # ``Cache-Control: max-age=31536000, immutable``,导致 charts.js / bundle.js
-    # 等核心前端文件被浏览器**永久缓存**——后端修了字段但前端永远拉不到新版本。
-    # 修法:在 Jinja2 模板里给 ``<script src>`` 加 ``?asset={{ static_asset_token }}``,
-    # 静态资源令牌取关键文件修改时间的短哈希，文件变化即刷新缓存。
     @app.before_request
     def _set_csp_nonce():
         g.csp_nonce = secrets.token_urlsafe(24)
@@ -208,39 +204,8 @@ def create_app(test_config=None):
 
     @app.context_processor
     def inject_static_asset_token():
-        import hashlib
-
-        h = hashlib.md5()
-        # 聚合前端 js/css、datafeed bundle 与固定 Charting Library 入口的 mtime+size：
-        # 改动都会让 static_asset_token 变化，模板里带 ?asset={{ static_asset_token }} 的资源
-        # 随之 cache-bust，用户改前端后普通刷新即可生效，无需手动硬刷新。
-        targets = [
-            os.path.join(app.static_folder, "favicon.ico"),
-            os.path.join(app.static_folder, "chanlun-mark.png"),
-            os.path.join(app.static_folder, "datafeeds", "udf", "dist", "bundle.js"),
-            os.path.join(
-                app.static_folder,
-                "charting_library",
-                "charting_library.standalone.js",
-            ),
-            os.path.join(app.static_folder, "charting_library", "sameorigin.html"),
-        ]
-        for sub in ("js", "css"):
-            sub_dir = os.path.join(app.static_folder, sub)
-            for root, dirs, fnames in os.walk(sub_dir):
-                dirs[:] = [name for name in dirs if name != "__tests__"]
-                for fn in fnames:
-                    if fn.endswith((".js", ".css")):
-                        targets.append(os.path.join(root, fn))
-        for f in sorted(targets):
-            try:
-                h.update(f.encode())
-                h.update(str(os.path.getmtime(f)).encode())
-                h.update(str(os.path.getsize(f)).encode())
-            except OSError:
-                pass
         return {
-            "static_asset_token": h.hexdigest()[:10],
+            "static_asset_token": static_asset_token(app.static_folder),
             "csp_nonce": getattr(g, "csp_nonce", ""),
         }
 
@@ -362,7 +327,7 @@ def create_app(test_config=None):
 
     @login_manager.user_loader
     def load_user(user_id):
-        if not isinstance(user_id, str):
+        if not isinstance(user_id, str) or not user_id.isascii():
             return None
         accounts = _configured_login_accounts()
         for account in accounts:
@@ -401,11 +366,13 @@ def create_app(test_config=None):
             submitted_username = normalize_login_username(
                 request.form.get("username") or ""
             )
+            # compare_digest 的字符串参数只支持 ASCII，账号配置允许中文。
+            submitted_bytes = submitted_username.encode("utf-8")
             account = next(
                 (
                     candidate
                     for candidate in accounts
-                    if hmac.compare_digest(candidate.username, submitted_username)
+                    if hmac.compare_digest(candidate.username.encode("utf-8"), submitted_bytes)
                 ),
                 None,
             )
@@ -721,21 +688,20 @@ def create_app(test_config=None):
     runtime_lock = threading.RLock()
     runtime_cleanup_lock = threading.Lock()
     runtime_owner_token = object()
-    runtime_state = {
-        "started": False,
-        "stopping": False,
-        "status": "stopped",
-        "error": None,
-        "active_starts": 0,
-        "shutdown_complete": True,
-        "owns_shared_runtime": False,
-        "generation": 0,
-        "stop_event": threading.Event(),
-        "metadata": None,
-        "ticks": None,
-        "symbols": None,
-        'signal_monitor':None,
-    }
+    runtime_state = {"status": "stopped", "error": None, "launching": False,
+                     "signal_monitor": None, "screening_recovery": None}
+    warmups = []
+
+    def _release_stopped_runtime():
+        """持有 runtime_lock 时调用。启动尚未退出前，其他应用不能接管共享服务。"""
+        global _SHARED_RUNTIME_OWNER
+        if runtime_state["launching"] or runtime_state["status"] != "stopped":
+            return
+        runtime_state.update(signal_monitor=None, screening_recovery=None)
+        with _SHARED_RUNTIME_OWNER_LOCK:
+            if _SHARED_RUNTIME_OWNER is runtime_owner_token:
+                _SHARED_RUNTIME_OWNER = None
+
     def _probe_ticks(market):
         default_code = (
             constants_service.market_default_codes.cached_snapshot((market,)).get(
@@ -763,70 +729,51 @@ def create_app(test_config=None):
 
     def start_runtime_services():
         global _SHARED_RUNTIME_OWNER
-        nonlocal metadata_warmup_thread
         with runtime_lock:
             if runtime_state["status"] == "running":
                 return
             if runtime_state["status"] == "starting":
                 raise RuntimeError("runtime services are starting")
-            if runtime_state["stopping"] or runtime_state["active_starts"]:
+            if runtime_state["status"] == "stopping" or runtime_state["launching"]:
                 raise RuntimeError("runtime services are stopping")
             with _SHARED_RUNTIME_OWNER_LOCK:
-                if (
-                    _SHARED_RUNTIME_OWNER is not None
-                    and _SHARED_RUNTIME_OWNER is not runtime_owner_token
-                ):
-                    raise RuntimeError(
-                        "runtime services are owned by another app instance"
-                    )
+                if _SHARED_RUNTIME_OWNER is not None and _SHARED_RUNTIME_OWNER is not runtime_owner_token:
+                    raise RuntimeError("runtime services are owned by another app instance")
                 _SHARED_RUNTIME_OWNER = runtime_owner_token
-                runtime_state["owns_shared_runtime"] = True
-            runtime_state["generation"] += 1
-            start_generation = runtime_state["generation"]
-            start_stop_event = threading.Event()
-            runtime_state["stop_event"] = start_stop_event
-            runtime_state["started"] = True
-            runtime_state["status"] = "starting"
-            runtime_state["error"] = None
-            runtime_state["active_starts"] += 1
-            runtime_state["shutdown_complete"] = False
+            runtime_state.update(status="starting", error=None, launching=True)
             app.config["RUNTIME_SERVICES_REQUIRED"] = True
 
         def _ensure_start_is_current():
             with runtime_lock:
-                is_current = (
-                    runtime_state["generation"] == start_generation
-                    and runtime_state["status"] != "stopping"
-                )
-            if start_stop_event.is_set() or not is_current:
-                raise RuntimeError("runtime services are stopping")
+                if runtime_state["status"] != "starting":
+                    raise RuntimeError("runtime services are stopping")
+
+        def _track(label, handle):
+            # 逐个登记，以便后续市场启动失败或中途关闭时能停止已返回的任务。
+            with runtime_lock:
+                if handle is not None:
+                    warmups.append((label, handle))
+                _ensure_start_is_current()
+            return handle
 
         try:
-            constants_service.start_market_metadata_loaders()
-            _ensure_start_is_current()
-            chart_cache_service.start_chart_cache_runtime()
-            _ensure_start_is_current()
-            chart_initial_build_service.start_initial_build_runtime()
-            _ensure_start_is_current()
-            file_db_service.start_pickle_writes()
-            _ensure_start_is_current()
-            metadata_handles = [
-                readiness_service.start_metadata_warmup(constants_service, market)
-                for market in readiness_markets
-            ]
-            metadata_warmup_thread = metadata_handles[0]
-            runtime_state["metadata"] = metadata_handles
-            _ensure_start_is_current()
+            for start in (constants_service.start_market_metadata_loaders,
+                          chart_cache_service.start_chart_cache_runtime,
+                          chart_initial_build_service.start_initial_build_runtime,
+                          file_db_service.start_pickle_writes):
+                start()
+                _ensure_start_is_current()
+            first_metadata = None
+            for market in readiness_markets:
+                handle = _track("metadata", readiness_service.start_metadata_warmup(constants_service, market))
+                if first_metadata is None:
+                    first_metadata = handle
             stock_list_service.require_preload_markets(readiness_markets)
-            runtime_state["symbols"] = stock_list_service.start_symbol_preload_thread()
+            # 标的预加载自带共享句柄和关闭入口，不重复登记。
+            stock_list_service.start_symbol_preload_thread()
             _ensure_start_is_current()
-            runtime_state["ticks"] = [
-                readiness_service.start_ticks_warmup(
-                    readiness_registry, _probe_ticks, market
-                )
-                for market in readiness_markets
-            ]
-            _ensure_start_is_current()
+            for market in readiness_markets:
+                _track("ticks", readiness_service.start_ticks_warmup(readiness_registry, _probe_ticks, market))
 
             chart_revalidate_service.start_revalidation_runtime()
             _ensure_start_is_current()
@@ -834,21 +781,17 @@ def create_app(test_config=None):
             _ensure_start_is_current()
             if not app.testing:
                 from .services.signal_monitor import service as signal_monitor
-                runtime_state['signal_monitor']=signal_monitor
                 from .services.screening_recovery import ScreeningRecovery
                 recovery = ScreeningRecovery(signal_monitor.screening)
-                runtime_state['screening_recovery'] = recovery
+                with runtime_lock:
+                    _ensure_start_is_current()
+                    runtime_state.update(signal_monitor=signal_monitor, screening_recovery=recovery)
                 recovery.start()
+                _ensure_start_is_current()
                 signal_monitor.start_runtime()
-            _ensure_start_is_current()
-            app.extensions["metadata_warmup_thread"] = metadata_warmup_thread
             with runtime_lock:
-                if (
-                    start_stop_event.is_set()
-                    or runtime_state["generation"] != start_generation
-                    or runtime_state["status"] != "starting"
-                ):
-                    raise RuntimeError("runtime services are stopping")
+                _ensure_start_is_current()
+                app.extensions["metadata_warmup_thread"] = first_metadata
                 runtime_state["status"] = "running"
         except BaseException as exc:
             with runtime_lock:
@@ -857,116 +800,55 @@ def create_app(test_config=None):
             raise
         finally:
             with runtime_lock:
-                runtime_state["active_starts"] -= 1
-                if (
-                    runtime_state["active_starts"] == 0
-                    and runtime_state["status"] == "stopped"
-                    and runtime_state["owns_shared_runtime"]
-                ):
-                    with _SHARED_RUNTIME_OWNER_LOCK:
-                        if _SHARED_RUNTIME_OWNER is runtime_owner_token:
-                            _SHARED_RUNTIME_OWNER = None
-                    runtime_state["owns_shared_runtime"] = False
+                runtime_state["launching"] = False
+                _release_stopped_runtime()
 
     def shutdown_runtime_services():
-        global _SHARED_RUNTIME_OWNER
         with runtime_cleanup_lock:
             with runtime_lock:
-                if (
-                    not runtime_state["started"]
-                    and runtime_state["status"] == "stopped"
-                    and runtime_state["shutdown_complete"]
-                ):
-                    return
-                if not runtime_state["owns_shared_runtime"]:
-                    # 应用工厂默认无副作用；未取得进程级服务所有权的应用不得停止所有者应用的
-                    # 服务器推送、缓存、元数据或重校验工作线程。
-                    runtime_state["shutdown_complete"] = True
-                    return
-                runtime_state["stop_event"].set()
-                runtime_state["stopping"] = True
+                with _SHARED_RUNTIME_OWNER_LOCK:
+                    if _SHARED_RUNTIME_OWNER is not runtime_owner_token:
+                        return
                 runtime_state["status"] = "stopping"
+                app.extensions["metadata_warmup_thread"] = None
+                # 停止过程中迟到的句柄由启动线程的异常清理回收，不会重复处理本批。
+                handles = tuple(warmups)
+                warmups.clear()
+                recovery = runtime_state["screening_recovery"]
+                monitor = runtime_state["signal_monitor"]
 
             cleanup_errors = []
 
-            def _cleanup(label, operation):
+            def _cleanup(label, operation, **kwargs):
                 try:
-                    operation()
+                    operation(**kwargs)
                 except Exception as exc:
                     cleanup_errors.append(f"{label}: {exc}")
                     app.logger.exception("runtime cleanup failed: %s", label)
 
-            if not app.testing:
-                from .services.signal_monitor import service as signal_monitor
-                if runtime_state.get('screening_recovery'):
-                    _cleanup('screening-recovery', runtime_state['screening_recovery'].stop)
-                _cleanup("signal-monitor", signal_monitor.stop_runtime)
+            if recovery is not None:
+                _cleanup("screening-recovery", recovery.stop)
+            if monitor is not None:
+                _cleanup("signal-monitor", monitor.stop_runtime)
             _cleanup("chart-initial-build", chart_initial_build_service.shutdown_initial_build_runtime)
-            def _handles_for(key):
-                value = runtime_state.get(key)
-                if isinstance(value, (list, tuple)):
-                    return list(value)
-                return [] if value is None else [value]
-
-            for key in ("metadata", "ticks", "symbols"):
-                for handle in _handles_for(key):
-                    if hasattr(handle, "stop"):
-                        _cleanup(f"stop-{key}", handle.stop)
-            for key in ("metadata", "ticks", "symbols"):
-                for handle in _handles_for(key):
-                    if hasattr(handle, "join"):
-                        _cleanup(
-                            f"join-{key}",
-                            lambda h=handle: h.join(timeout=1.0),
-                        )
+            for key, handle in handles:
+                if hasattr(handle, "stop"):
+                    _cleanup(f"stop-{key}", handle.stop)
+            for key, handle in handles:
+                if hasattr(handle, "join"):
+                    _cleanup(f"join-{key}", handle.join, timeout=1.0)
 
             _cleanup("sse", sse_stream_service.shutdown_sse_runtime)
-            _cleanup(
-                "revalidation",
-                lambda: chart_revalidate_service.shutdown_revalidation(
-                    wait=False, timeout=1.0
-                ),
-            )
-            _cleanup(
-                "symbol-preload",
-                lambda: stock_list_service.shutdown_symbol_preload(timeout=1.0),
-            )
-            _cleanup(
-                "chart-cache",
-                lambda: chart_cache_service.shutdown_chart_cache_runtime(wait=False),
-            )
-            _cleanup(
-                "pickle-writes",
-                lambda: file_db_service.shutdown_pickle_writes(
-                    wait=False, cancel_pending=True
-                ),
-            )
-            _cleanup(
-                "metadata-loaders",
-                lambda: constants_service.shutdown_market_metadata_loaders(timeout=0.1),
-            )
+            _cleanup("revalidation", chart_revalidate_service.shutdown_revalidation, wait=False, timeout=1.0)
+            _cleanup("symbol-preload", stock_list_service.shutdown_symbol_preload, timeout=1.0)
+            _cleanup("chart-cache", chart_cache_service.shutdown_chart_cache_runtime, wait=False)
+            _cleanup("pickle-writes", file_db_service.shutdown_pickle_writes, wait=False, cancel_pending=True)
+            _cleanup("metadata-loaders", constants_service.shutdown_market_metadata_loaders, timeout=0.1)
             with runtime_lock:
-                runtime_state.update(
-                    {
-                        "started": False,
-                        "stopping": False,
-                        "status": "stopped",
-                        "shutdown_complete": not cleanup_errors,
-                        "error": (
-                            "; ".join(cleanup_errors)[:200]
-                            if cleanup_errors
-                            else runtime_state.get("error")
-                        ),
-                        "metadata": None,
-                        "ticks": None,
-                        "symbols": None,
-                    }
-                )
-                if runtime_state["active_starts"] == 0:
-                    with _SHARED_RUNTIME_OWNER_LOCK:
-                        if _SHARED_RUNTIME_OWNER is runtime_owner_token:
-                            _SHARED_RUNTIME_OWNER = None
-                    runtime_state["owns_shared_runtime"] = False
+                runtime_state["status"] = "stopped"
+                if cleanup_errors:
+                    runtime_state["error"] = "; ".join(cleanup_errors)[:200]
+                _release_stopped_runtime()
 
     def runtime_status():
         with runtime_lock:
@@ -986,7 +868,7 @@ def create_app(test_config=None):
 
     app.extensions.update({
         "readiness": readiness_registry,
-        "metadata_warmup_thread": metadata_warmup_thread,
+        "metadata_warmup_thread": None,
         "login_rate_limiter": login_rate_limiter,
         "health_snapshot": health_snapshot,
         "runtime_status": runtime_status,

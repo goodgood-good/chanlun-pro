@@ -12,6 +12,7 @@ Tier 4 P3 重构：从 blueprints/tv.py 抽出 ``compute_and_cache_chart_data`` 
 """
 import bisect
 import datetime
+from functools import partial
 import threading
 import weakref
 from threading import RLock
@@ -30,7 +31,7 @@ from chanlun.exchange import (
     get_exchange,
     market_now_trading as exchange_market_now_trading,
 )
-from chanlun.exchange.kline_completion import drop_unclosed_last_bar, frequency_to_minutes
+from chanlun.exchange.kline_completion import drop_unclosed_last_bar, frame_time_metadata, frequency_to_minutes
 from chanlun.exchange.price_basis import copy_price_basis_metadata
 from chanlun.tools.log_util import LogUtil
 from chanlun.cl_utils.strict_chart_runtime import StrictChartRuntimeResult
@@ -40,11 +41,10 @@ from .chart_cache import (
     _build_cache_key,
     _is_negatively_cached,
     _klines_fetch_incomplete,
-    _mark_chart_cache_validated,
     _mark_negative_cache,
     _set_chart_cache_entry,
 )
-from .chart_bar_time import attach_chart_bar_time_label, chart_bar_time_fields
+from .chart_bar_time import CHART_ARRAY_FIELDS, attach_chart_bar_time_label, chart_bar_time_fields
 from .chart_market_state import ChartMarketStateCache
 
 # ---------------- per-key 锁注册表 ----------------
@@ -127,6 +127,38 @@ def _with_history_source_deadline(payload, attrs):
     return result
 
 
+def _with_chart_metadata(result, frame):
+    """预览和正式结果保留同一份行情口径，以便后续增量合并。"""
+    if result is None:
+        return None
+    result["price_basis"] = dict(copy_price_basis_metadata(frame, pd.DataFrame()).attrs)
+    result.update(chart_bar_time_fields(frame.attrs))
+    # 完整结构本身已携带时间证据，预览阶段单独保留，避免重复保存两份。
+    if result.get("strict_structure_mode") != "replace":
+        metadata = frame_time_metadata(frame)
+        if metadata:
+            result["_source_time_metadata"] = metadata
+    return _with_history_source_deadline(result, frame.attrs)
+
+
+def _completed_chart_bars(frame, market, code, frequency):
+    """首屏、重算和序列化使用相同的源时间标签，只裁掉尚未收盘的尾部。"""
+    if frame is None or frame.empty:
+        return None
+    if market == "us" and frequency in {"1m", "5m", "30m"} and "bar_time_label" not in frame.attrs:
+        frame = attach_chart_bar_time_label(
+            frame, market=market, frequency=frequency, exchange=get_exchange(Market(market)),
+        )
+    closed = drop_unclosed_last_bar(frame, frequency, time_label=frame.attrs.get("bar_time_label", "end"))
+    if closed.empty:
+        LogUtil.warning("[chart_compute] no completed bars market=%s code=%s frequency=%s", market, code, frequency)
+        return None
+    if len(closed) != len(frame):
+        LogUtil.debug("[chart_compute] removed %d unclosed/future bars market=%s code=%s frequency=%s",
+                      len(frame) - len(closed), market, code, frequency)
+    return closed
+
+
 def serialize_chart_data_with_strict_runtime(
     *,
     market,
@@ -138,42 +170,9 @@ def serialize_chart_data_with_strict_runtime(
 ):
     """仅序列化显示的区间，结束于其最新闭合的K线。"""
 
-    if display_klines is not None and market == "us" and display_frequency in {"1m", "5m", "30m"} and (
-        "bar_time_label" not in display_klines.attrs
-    ):
-        display_klines = attach_chart_bar_time_label(
-            display_klines, market=market, frequency=display_frequency,
-            exchange=get_exchange(Market(market)),
-        )
-    source_attrs = dict(getattr(display_klines, "attrs", {}))
-    completed_klines = display_klines
-    while completed_klines is not None and len(completed_klines) > 0:
-        closed_prefix = drop_unclosed_last_bar(
-            completed_klines,
-            display_frequency,
-            time_label=source_attrs.get("bar_time_label", "end"),
-        )
-        if len(closed_prefix) == len(completed_klines):
-            break
-        completed_klines = closed_prefix
-
-    if completed_klines is None or len(completed_klines) == 0:
-        LogUtil.warning(
-            "[chart_compute] no completed bars "
-            f"market={market} code={code} frequency={display_frequency}"
-        )
+    completed_klines = _completed_chart_bars(display_klines, market, code, display_frequency)
+    if completed_klines is None:
         return None
-
-    if len(completed_klines) != len(display_klines):
-        dropped = len(display_klines) - len(completed_klines)
-        completed_klines = completed_klines.copy(deep=True)
-        completed_klines.attrs.clear()
-        completed_klines.attrs.update(source_attrs)
-        LogUtil.info(
-            f"[chart_compute] removed {dropped} unclosed/future bars "
-            f"market={market} code={code} frequency={display_frequency}"
-        )
-
     if strict_runtime is None:
         strict_runtime = build_strict_chart_cd(
             market=market, code=code, frequency=display_frequency, frame=completed_klines,
@@ -184,12 +183,7 @@ def serialize_chart_data_with_strict_runtime(
         completed_klines, chart_config, market=market, code=code,
         frequency=display_frequency, strict_runtime=strict_runtime,
     )
-    if result is not None:
-        result["price_basis"] = dict(
-            copy_price_basis_metadata(completed_klines, pd.DataFrame()).attrs
-        )
-        result.update(chart_bar_time_fields(completed_klines.attrs))
-    return _with_history_source_deadline(result, source_attrs)
+    return _with_chart_metadata(result, completed_klines)
 
 
 def compute_and_cache_chart_data(
@@ -297,22 +291,14 @@ def _compute_and_cache_chart_data_impl(
         chart_config=cl_config,
     )
     if cl_chart_data is None:
-        _mark_negative_cache(cache_key)
-        _mark_chart_cache_validated(cache_key)
+        # 仅含未收盘数据时不能给旧快照续期。
+        _mark_negative_cache(cache_key, ttl=_TRANSIENT_NEGATIVE_TTL_SECONDS)
         return False
 
     # 完整回看窗口的严格结果是本次唯一权威快照；直接整体替换，避免保留已撤销形态。
     _set_chart_cache_entry(cache_key, cl_chart_data, is_full_snapshot=True)
     return True
 
-
-# 所有可能是"按 t 长度对齐的数组字段"列表 (用于 _slice_window / _trim_future_bars)。
-_CHART_ARRAY_FIELDS = (
-    "t", "o", "h", "l", "c", "v",
-    "macd_dif", "macd_dea", "macd_hist", "macd_area",
-    "higher_macd_dif", "higher_macd_dea", "higher_macd_hist",
-    "higher_macd_raw_dif", "higher_macd_raw_dea", "higher_macd_raw_hist",
-)
 
 # 分型、笔、线段按显示窗口裁切；本周期中枢由 ``strict_structure`` 原子快照传输。
 _CHART_SHAPE_FIELDS = ("fxs", "bis", "xds")
@@ -380,8 +366,9 @@ def chart_bar_time_coordinate(timestamp: int, frequency: str) -> int:
     ).timestamp())
 
 
-def chart_bar_time_coordinates(bar_times, frequency: str) -> list[int]:
-    return [chart_bar_time_coordinate(ts, frequency) for ts in (bar_times or [])]
+def _coordinate_key(frequency):
+    """二分查找只转换命中的坐标，不为整个行情窗口另建时间数组。"""
+    return partial(chart_bar_time_coordinate, frequency=frequency) if _calendar_frequency(frequency) else int
 
 
 def _decide_full_snapshot(
@@ -524,17 +511,12 @@ def slice_chart_data_to_window(
     if not bar_times:
         return dict(chart_data)
 
-    comparison_times = chart_bar_time_coordinates(bar_times, frequency or "")
-    start_idx = bisect.bisect_left(comparison_times, from_ts)
-    # bisect_left 让 to_ts 排他上界, 避免向左滚动返回相同 K 线
-    end_idx = (
-        bisect.bisect_left(comparison_times, to_ts)
-        if to_ts > 0
-        else len(bar_times)
-    )
+    key = _coordinate_key(frequency)
+    start_idx = bisect.bisect_left(bar_times, from_ts, key=key)
+    end_idx = bisect.bisect_left(bar_times, to_ts, key=key) if to_ts > 0 else len(bar_times)
 
     sliced: dict = chart_bar_time_fields(chart_data)
-    for field in _CHART_ARRAY_FIELDS:
+    for field in CHART_ARRAY_FIELDS:
         arr = chart_data.get(field) or []
         sliced[field] = arr[start_idx:end_idx] if arr else []
     for field in _CHART_SHAPE_FIELDS:
@@ -561,10 +543,9 @@ def slice_chart_data_to_countback(
     bar_times = chart_data.get("t", []) or []
     if len(bar_times) <= countback:
         return dict(chart_data)
-    comparison_times = chart_bar_time_coordinates(bar_times, frequency or "")
     return slice_chart_data_to_window(
         chart_data,
-        comparison_times[-countback],
+        chart_bar_time_coordinate(bar_times[-countback], frequency or ""),
         0,
         frequency=frequency,
     )
@@ -592,15 +573,13 @@ def trim_future_bars(
     if to_ts <= 0:
         return dict(chart_data)
     times = chart_data.get("t") or []
-    comparison_times = chart_bar_time_coordinates(times, frequency or "")
-    if not times or comparison_times[-1] <= to_ts:
+    key = _coordinate_key(frequency)
+    if not times or key(times[-1]) <= to_ts:
         return dict(chart_data)
-    resp_end = bisect.bisect_right(comparison_times, to_ts)
-    if resp_end >= len(times):
-        return dict(chart_data)
+    resp_end = bisect.bisect_right(times, to_ts, key=key)
 
     trimmed: dict = chart_bar_time_fields(chart_data)
-    for field in _CHART_ARRAY_FIELDS:
+    for field in CHART_ARRAY_FIELDS:
         arr = chart_data.get(field) or []
         trimmed[field] = arr[:resp_end] if arr else []
     # 形态字段保持原样
@@ -621,27 +600,16 @@ def _initial_candles_with_deferred_structure(
     )
     from .kline_recompute import recompute_chart_data_from_klines
 
-    frozen = frame.copy(deep=True)
-    attrs = dict(frozen.attrs)
-    while not frozen.empty:
-        closed = drop_unclosed_last_bar(
-            frozen, frequency, time_label=attrs.get("bar_time_label", "end"),
-        )
-        if len(closed) == len(frozen):
-            break
-        frozen = closed
-    if frozen.empty:
+    closed = _completed_chart_bars(frame, market, code, frequency)
+    if closed is None:
         return None
-    frozen = frozen.copy(deep=True)
-    frozen.attrs.update(attrs)
+    frozen = closed.copy(deep=True)
     settings = copy.deepcopy(cl_config)
     preview = cl_data_to_tv_chart(
         frozen, settings, market=market, code=code, frequency=frequency,
         strict_runtime=StrictChartRuntimeResult.unavailable(PENDING_CODE, ""),
     )
-    preview["price_basis"] = dict(copy_price_basis_metadata(frozen, pd.DataFrame()).attrs)
-    preview.update(chart_bar_time_fields(frozen.attrs))
-    preview = _with_history_source_deadline(preview, frozen.attrs)
+    preview = _with_chart_metadata(preview, frozen)
     build_id = uuid.uuid4().hex
     preview["_initial_structure_build_id"] = build_id
     preview["_initial_structure_cache_key"] = cache_key
@@ -751,26 +719,21 @@ def fetch_klines_and_compute_cl_data(
             cache_key=cache_key,
         )
         if cl_chart_data is None:
-            _mark_chart_cache_validated(cache_key)
             return None
-        display_klines = klines
         used_prepend = True
-    else:
-        display_klines = klines
 
     if (
         to_ts > 0
         and len(klines) > 0
         and to_ts < fun.datetime_to_int(klines.iloc[0]["date"])
     ):
-        _mark_chart_cache_validated(cache_key)
         return None
 
     if cl_chart_data is None:
         serialize_started = _time.time()
         if progressive and not is_range_request:
             cl_chart_data = _initial_candles_with_deferred_structure(
-                market=market, code=code, frequency=frequency, frame=display_klines,
+                market=market, code=code, frequency=frequency, frame=klines,
                 cl_config=cl_config, cache_key=cache_key,
             )
             if cl_chart_data is None:
@@ -781,7 +744,7 @@ def fetch_klines_and_compute_cl_data(
             market=market,
             code=code,
             frequency=frequency,
-            klines=display_klines,
+            klines=klines,
             cl_config=cl_config,
             cache_key=cache_key,
         )
@@ -790,7 +753,6 @@ def fetch_klines_and_compute_cl_data(
             f"{(_time.time() - serialize_started) * 1000:.0f}ms"
         )
         if cl_chart_data is None:
-            _mark_chart_cache_validated(cache_key)
             return None
 
     return {

@@ -11,6 +11,7 @@ import time
 import uuid
 from concurrent.futures import Future
 
+from chanlun.file_db_mixins.chart_data import ChartCacheSnapshot
 from chanlun.market import Market
 from chanlun.config import get_data_path
 from chanlun.tools.daemon_executor import DaemonExecutor
@@ -74,12 +75,8 @@ def _drain_pickle_write_queue(path_key: str) -> None:
                 del _PICKLE_WRITE_QUEUES[path_key]
                 return
             operation, result_future, suppress_errors = state.items.popleft()
-        _complete_pickle_write(
-            operation,
-            result_future,
-            suppress_errors,
-            path_key,
-        )
+        _complete_pickle_write(operation, result_future, suppress_errors, path_key)
+
 
 def pickle_write_queue_status():
     with _PICKLE_WRITE_QUEUE_LOCK:
@@ -87,6 +84,15 @@ def pickle_write_queue_status():
             "paths": len(_PICKLE_WRITE_QUEUES),
             "pending": sum(len(state.items) for state in _PICKLE_WRITE_QUEUES.values()),
         }
+
+
+def _new_pickle_writer():
+    # 每个活跃路径只提交一个队列处理任务，路径数上限即所需排队容量。
+    return DaemonExecutor(
+        max_workers=_PICKLE_WRITE_WORKERS,
+        max_pending=_PICKLE_WRITE_MAX_PATHS,
+        thread_name_prefix="FileDbPickleWriter",
+    )
 
 
 def start_pickle_writes():
@@ -97,10 +103,7 @@ def start_pickle_writes():
             return
         if _PICKLE_WRITE_QUEUES:
             raise RuntimeError("cannot restart pickle writer with active path queues")
-        _PICKLE_WRITE_EXECUTOR = DaemonExecutor(
-            max_workers=_PICKLE_WRITE_WORKERS,
-            thread_name_prefix="FileDbPickleWriter",
-        )
+        _PICKLE_WRITE_EXECUTOR = _new_pickle_writer()
         _PICKLE_WRITES_ACCEPTING = True
         _PICKLE_WRITES_CLOSED = False
 
@@ -112,30 +115,24 @@ def allow_lazy_pickle_writes():
         if _PICKLE_WRITES_CLOSED and not _PICKLE_WRITE_QUEUES:
             _PICKLE_WRITES_ACCEPTING = True
 
+
 def shutdown_pickle_writes(wait=False, cancel_pending=False):
-    """停止写入；可选地取消排队的工作而无需等待 forever。"""
-    global _PICKLE_WRITE_EXECUTOR, _PICKLE_WRITES_ACCEPTING, _PICKLE_WRITES_CLOSED
+    """停止接收新写入。已进入写盘的任务仍负责完成和注销自己的路径。"""
+    global _PICKLE_WRITES_ACCEPTING, _PICKLE_WRITES_CLOSED
+    queued = []
     with _PICKLE_WRITE_QUEUE_LOCK:
         _PICKLE_WRITES_ACCEPTING = False
         _PICKLE_WRITES_CLOSED = True
         executor = _PICKLE_WRITE_EXECUTOR
-        _PICKLE_WRITE_EXECUTOR = None
-    if cancel_pending:
-        with _PICKLE_WRITE_QUEUE_LOCK:
-            queued = [
-                future
-                for state in _PICKLE_WRITE_QUEUES.values()
-                for _, future, _ in state.items
-            ]
+        if cancel_pending:
             for state in _PICKLE_WRITE_QUEUES.values():
+                queued.extend(future for _, future, _ in state.items)
                 state.items.clear()
-        for future in queued:
-            future.cancel()
+    for future in queued:
+        future.cancel()
     if executor is not None:
-        executor.shutdown(
-            wait=bool(wait),
-            cancel_futures=bool(cancel_pending),
-        )
+        # 只取消具体的写入。尚未启动的队列处理任务仍需运行一次，注销已清空的路径。
+        executor.shutdown(wait=bool(wait))
     return pickle_write_queue_status()
 
 
@@ -182,7 +179,7 @@ class FileCacheDB(_ChartDataCacheMixin, _KlineCacheMixin):
 
     # 固定 pickle 协议为 4（Python 3.4+ 都兼容），避免不同 Python 版本之间互不兼容。
     # 之前用 pickle.HIGHEST_PROTOCOL，从 3.8 升到 3.12 后旧 pkl 文件无法读取。
-    _PICKLE_PROTOCOL = 4
+    _PICKLE_PROTOCOL = ChartCacheSnapshot.protocol
 
     @staticmethod
     def _make_unique_tmp_path(path: pathlib.Path) -> pathlib.Path:
@@ -246,7 +243,10 @@ class FileCacheDB(_ChartDataCacheMixin, _KlineCacheMixin):
         tmp = self._make_unique_tmp_path(path)
         try:
             with open(tmp, "wb") as fp:
-                pickle.dump(obj, fp, protocol=self._PICKLE_PROTOCOL)
+                if isinstance(obj, ChartCacheSnapshot):
+                    fp.write(obj.payload)
+                else:
+                    pickle.dump(obj, fp, protocol=self._PICKLE_PROTOCOL)
                 if durable:
                     fp.flush()
                     os.fsync(fp.fileno())
@@ -302,6 +302,7 @@ class FileCacheDB(_ChartDataCacheMixin, _KlineCacheMixin):
                     self._atomic_write_pickle_blocking(absolute_path, obj)
 
         run_synchronously = False
+        dropped_future = None
         capacity_rejected = False
         shutdown_error: RuntimeError | None = None
         with _PICKLE_WRITE_QUEUE_LOCK:
@@ -314,11 +315,7 @@ class FileCacheDB(_ChartDataCacheMixin, _KlineCacheMixin):
                             RuntimeError("pickle writer is shut down")
                         )
                     return result_future
-                start_executor = DaemonExecutor(
-                    max_workers=_PICKLE_WRITE_WORKERS,
-                    thread_name_prefix="FileDbPickleWriter",
-                )
-                _PICKLE_WRITE_EXECUTOR = start_executor
+                _PICKLE_WRITE_EXECUTOR = _new_pickle_writer()
                 _PICKLE_WRITES_CLOSED = False
             state = _PICKLE_WRITE_QUEUES.get(path_key)
             if state is None:
@@ -366,10 +363,11 @@ class FileCacheDB(_ChartDataCacheMixin, _KlineCacheMixin):
                         return result_future
                     _, dropped_future, _ = state.items[drop_index]
                     del state.items[drop_index]
-                    if not dropped_future.done():
-                        dropped_future.set_result(None)
                 state.items.append((_write, result_future, suppress_errors))
 
+        # Future 的回调可能查询队列或继续提交任务，必须在释放队列锁后通知。
+        if dropped_future is not None and dropped_future.set_running_or_notify_cancel():
+            dropped_future.set_result(None)
         if capacity_rejected:
             try:
                 LogUtil.warning(

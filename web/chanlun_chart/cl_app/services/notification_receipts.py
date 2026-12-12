@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from chanlun.persistence.state_snapshot import write_json
+from chanlun.persistence.state_snapshot import json_bytes, write_snapshot_bytes
 
 SCHEMA = 'notification-accepted-receipt-v1'
 FIELDS = {'id', 'kind', 'created', 'send_started', 'request_started', 'finished',
@@ -46,9 +46,9 @@ def validate(value):
 def save(database, value):
     validate(value)
     raw = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    envelope = {'schema': SCHEMA, 'payload': raw, 'sha256': hashlib.sha256(raw.encode('utf-8')).hexdigest()}
+    envelope = json_bytes({'schema': SCHEMA, 'payload': raw, 'sha256': hashlib.sha256(raw.encode('utf-8')).hexdigest()})
     for path in paths(database):
-        write_json(path, envelope, durable=True)
+        write_snapshot_bytes(path, envelope, durable=True)
 
 
 def load(database):

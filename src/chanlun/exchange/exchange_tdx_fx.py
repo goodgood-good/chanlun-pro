@@ -1,61 +1,24 @@
-import time
-import traceback
-from typing import Dict, List, Union
-
-import pandas as pd
-import pytz
-from pytdx.errors import TdxConnectionError
 from pytdx.exhq import TdxExHq_API
-from tenacity import retry, retry_if_result, stop_after_attempt, wait_random
 
 from chanlun import fun
-from chanlun.market import Market
-from chanlun.persistence.db import db
-from chanlun.exchange.exchange import (
-    Tick,
-    convert_overseas_tdx_kline_frequency,
-)
-from chanlun.exchange.kline_precision import normalize_kline_precision
-from chanlun.persistence.file_db import FileCacheDB
+from chanlun.exchange.exchange import convert_overseas_tdx_kline_frequency
 from chanlun.exchange.tdx_extended import TDXExtendedMarket
+from chanlun.market import Market
 
 
 @fun.singleton
 class ExchangeTDXFX(TDXExtendedMarket):
-    """
-    通达信外汇行情接口
-    """
+    """通达信外汇行情。"""
 
-    g_all_stocks = []
     screening_time_contract_verified = False
-    _CONNECT_TIMEOUT = 5
-    _INIT_MAX_RETRY = 2
+    _PAGES = 10
+    _FREQUENCIES = {**TDXExtendedMarket._FREQUENCIES, "10m": 0}
+    _MARKET = Market.FX
+    _CATEGORY = 4
 
-    def __init__(self):
-        self.tz = pytz.timezone("Asia/Shanghai")
-
-        self.fdb = FileCacheDB()
-
-        # 失败的构造函数会传播并且回退，不会被单例层缓存。正常请求回退可在提供者恢复后重试。
-        self.connect_info = db.cache_get("tdxex_connect_ip")
-        if self.connect_info is None:
-            self.connect_info = self.reset_tdx_ip()
-        self.market_maps = {}
-        for attempt in range(self._INIT_MAX_RETRY):
-            try:
-                client = TdxExHq_API(multithread=True, raise_exception=True, auto_retry=False)
-                with client.connect(self.connect_info["ip"], self.connect_info["port"], time_out=self._CONNECT_TIMEOUT):
-                    markets = client.get_markets()
-                self.market_maps = {item["short_name"]: {
-                    "market": item["market"], "category": item["category"], "name": item["name"],
-                } for item in markets if item["category"] == 4}
-                if not self.market_maps:
-                    raise TdxConnectionError("FX market catalog is unavailable")
-                break
-            except TdxConnectionError:
-                if attempt + 1 == self._INIT_MAX_RETRY:
-                    raise
-                self.reset_tdx_ip()
+    @staticmethod
+    def _client(*, auto_retry=True):
+        return TdxExHq_API(multithread=True, raise_exception=True, auto_retry=auto_retry)
 
     def default_code(self):
         """返回默认外汇代码"""
@@ -77,203 +40,11 @@ class ExchangeTDXFX(TDXExtendedMarket):
             "1m": "1m",
         }
 
-    def all_stocks(self):
-        """
-        使用 通达信的方式获取所有外汇代码
-        """
-        if len(self.g_all_stocks) > 0:
-            return self.g_all_stocks
-
-        __all_stocks = []
-        client = TdxExHq_API(multithread=True, raise_exception=True, auto_retry=True)
-        with client.connect(self.connect_info["ip"], self.connect_info["port"]):
-            start_i = 0
-            count = 1000
-            market_map_short_names = {
-                _m_i["market"]: _m_s for _m_s, _m_i in self.market_maps.items()
-            }
-            while True:
-                instruments = client.get_instrument_info(start_i, count)
-                for _i in instruments:
-                    if (
-                        _i["category"] != 4
-                        or _i["market"] not in market_map_short_names.keys()
-                    ):
-                        continue
-
-                    __all_stocks.append(
-                        {
-                            "code": f"{market_map_short_names[_i['market']]}.{_i['code']}",
-                            "name": _i["name"],
-                        }
-                    )
-                start_i += count
-                if len(instruments) < count:
-                    break
-
-        self.g_all_stocks = __all_stocks
-
-        return self.g_all_stocks
-
-    def to_tdx_code(self, code):
-        return super().to_tdx_code(str(code))
-
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_random(min=1, max=5),
-        retry=retry_if_result(lambda _r: _r is None),
-    )
-    def klines(
-        self,
-        code: str,
-        frequency: str,
-        start_date: str = None,
-        end_date: str = None,
-        args=None,
-    ) -> Union[pd.DataFrame, None]:
-        """
-        通达信，不支持按照时间查找
-        """
-        if args is None:
-            args = {}
-        if "pages" not in args.keys():
-            args["pages"] = 10
-        else:
-            args["pages"] = int(args["pages"])
-
-        frequency_map = {
-            "y": 11,
-            "q": 10,
-            "m": 6,
-            "w": 5,
-            "d": 9,
-            "60m": 3,
-            "30m": 2,
-            "15m": 1,
-            "10m": 0,
-            "5m": 0,
-            "1m": 8,
-        }
-        market, tdx_code = self.to_tdx_code(code)
-        # start_date/end_date 是上层(web)的范围提示:end_date=now 表示"拉到现在",增量请求会带
-        # start_date 窄窗口。但 tdx_fx 按 pages 从最新往前拉固定根数(本就含 end_date=now 的最新),
-        # 由上层(prepend/getBars)按 from-to 裁剪。故忽略范围参数而非 return None——否则外汇
-        # 5m/30m/60m 在 cache_miss(web 必传 end_date)时全部失败:tdx_fx 返回 None → @retry →
-        # RetryError(实测根因;1m/日线"正常"仅因碰巧 cache hit 绕开 ex.klines)。qmt/cq 支持范围
-        # 参数,tdx_fx 不支持但忽略安全(本方法 line 178 之后从不读取 start_date/end_date)。
-        if market is None:
-            print("不支持的调用参数")
-            return None
-
-        _s_time = time.time()
-        try:
-            client = TdxExHq_API(
-                multithread=True, raise_exception=True, auto_retry=True
-            )
-            with client.connect(self.connect_info["ip"], self.connect_info["port"]):
-                klines: pd.DataFrame = self.fdb.get_tdx_klines(
-                    Market.FX.value, code, frequency
-                )
-                if klines is None or len(klines) == 0:  # 空数据帧也走全量拉取
-                    # 无缓存：按页拉取（每页 700 条），pages 决定总量
-                    klines = pd.concat(
-                        [
-                            client.to_df(
-                                client.get_instrument_bars(
-                                    frequency_map[frequency],
-                                    market,
-                                    tdx_code,
-                                    (i - 1) * 700,
-                                    700,
-                                )
-                            )
-                            for i in range(1, args["pages"] + 1)
-                        ],
-                        axis=0,
-                        sort=False,
-                    )
-                    if len(klines) == 0:
-                        return pd.DataFrame([])
-                    klines.loc[:, "date"] = pd.to_datetime(klines["datetime"])
-                    klines.sort_values("date", inplace=True)
-                else:
-                    # 有缓存：逐页向前增量拉取，直到与缓存末尾衔接
-                    cache_end_dt = klines.iloc[-1]["date"]
-                    _fresh_pages = []
-                    _bridged = False
-                    for i in range(1, args["pages"] + 1):
-                        _ks = client.to_df(
-                            client.get_instrument_bars(
-                                frequency_map[frequency],
-                                market,
-                                tdx_code,
-                                (i - 1) * 700,
-                                700,
-                            )
-                        )
-                        if len(_ks) == 0:
-                            break
-                        _ks.loc[:, "date"] = pd.to_datetime(_ks["datetime"])
-                        _ks.sort_values("date", inplace=True)
-                        new_start_dt = _ks.iloc[0]["date"]
-                        _fresh_pages.append(_ks)
-                        # 新页起始时间已被缓存覆盖，说明数据已衔接，停止拉取
-                        if cache_end_dt >= new_start_dt:
-                            _bridged = True
-                            break
-                    if _fresh_pages:
-                        if _bridged:
-                            # 衔接成功: 缓存 + 新页合并(与原逻辑等价, happy-path 字节不变)
-                            klines = pd.concat([klines] + _fresh_pages, ignore_index=True)
-                        else:
-                            # pages 耗尽仍未衔接(缓存陈旧超 pages*700 根可达范围): concat(缓存+新页)
-                            # 中间 (cache_end, 最旧新页) 必留洞, save 落盘则永久污染缓存、增量只衔接
-                            # 新端洞永不修复。故弃陈旧缓存, 仅保留本次连续新页(等价冷启动全拉近段)。
-                            print(
-                                f"⚠ tdx_fx 增量分页耗尽未衔接缓存(cache_end={cache_end_dt} < "
-                                f"最旧新页={new_start_dt}), 弃陈旧缓存防留洞: {code} {frequency}"
-                            )
-                            klines = pd.concat(_fresh_pages, ignore_index=True)
-
-            klines = klines.drop_duplicates(["date"], keep="last").sort_values("date")
-            # ⚠ frequency=="10m" 时这里 save 的 klines 内容实为 5 分钟原始 K 线(10m 的 resample
-            # 在下方对 result 做、不回写缓存)。缓存键虽写 "10m" 但语义是 5min,严禁哪天"优化"成命中
-            # 缓存直接 return 跳过 resample——会产出 5min 当 10m 的脏数据(审查 H3)。
-            self.fdb.save_tdx_klines(Market.FX.value, code, frequency, klines)
-
-            klines.loc[:, "code"] = code
-            klines.loc[:, "volume"] = klines["trade"]
-            # date 从原始 datetime 列(pytdx 返回 naive 字符串)重建再 localize,故恒 naive、localize
-            # 安全;Asia/Shanghai 无 DST 也不产生 ambiguous/nonexistent(审查 L3 已核安全)。
-            klines.loc[:, "date"] = pd.to_datetime(klines["datetime"]).dt.tz_localize(
-                self.tz
-            )
-
-            klines[["volume"]] = klines[["volume"]].astype(float)
-
-            result = klines[["code", "date", "open", "close", "high", "low", "volume"]]
-            # 通达信扩展行情无原生 10 分钟周期(frequency_map['10m']=category 0=5分钟),拿到的是
-            # 5 分钟 K 线需重采样合成真正的 10 分钟周期。
-            # kline_frequency)。共用前提是"date 列已带 tz":本函数上方已 localize 到 +8;us 经
-            # _convert_dt 已转为美东时区（并非 UTC+8，因此不能声称美股也按 UTC+8 存储）。
-            # convert 内部统一 tz_convert(UTC) 后按 UTC 整 10 分切 bin,故两源通用。
-            if frequency == "10m":
-                result = convert_overseas_tdx_kline_frequency(result, "10m")
-            result = normalize_kline_precision(result, "fx", code)
-            return result
-        except TdxConnectionError:
-            self.reset_tdx_ip()
-        except Exception as e:
-            print(f"获取行情异常 {code} Exception ：{str(e)}")
-            traceback.print_exc()
-        finally:
-            pass
-        return None
-
-    def ticks(self, codes: List[str]) -> Dict[str, Tick]:
-        client = TdxExHq_API(multithread=True, raise_exception=True, auto_retry=False)
-        with client.connect(self.connect_info["ip"], self.connect_info["port"], time_out=self._CONNECT_TIMEOUT):
-            return self._instrument_ticks(client, codes)
+    def _adjust_klines(self, code, frequency, frame):
+        # 缓存中的 10m 数据仍是通达信原生 5m，每次返回前都需合成。
+        if frequency == "10m":
+            return convert_overseas_tdx_kline_frequency(frame, frequency)
+        return frame
 
     def now_trading(self, market: str):
         """无已验证的仪器会话可用于此混合 FX 数据流。"""

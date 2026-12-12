@@ -5,6 +5,8 @@ import base64
 from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
+from heapq import merge
+from itertools import islice
 import json
 import math
 from pathlib import Path
@@ -301,7 +303,10 @@ class RecentNotifications:
 
     def _event_filter(self, options, held, expression="j.value"):
         clauses, args = [], []
-        value = lambda field: f"json_extract({expression}, '$.{field}')"
+        def value(field):
+            if expression is not None:
+                return f"json_extract({expression}, '$.{field}')"
+            return f"l.{field}" if field in {"code", "name"} else f"e.{field}"
         if options["kind"] in {"signal", "consolidation", "risk"}:
             if options["kind"] == "signal":
                 clauses.append(f"COALESCE({value('signal_type')},'buy_sell_point') NOT IN ('consolidation_divergence','holding_risk')")
@@ -318,8 +323,8 @@ class RecentNotifications:
             if not held:
                 clauses.append("0")
             else:
-                clauses.append(f"COALESCE({value('market')},'a')||':'||{value('code')} IN ({','.join('?' for _ in held)})")
-                args.extend(sorted(held))
+                clauses.append(f"COALESCE({value('market')},'a')||':'||{value('code')} IN (SELECT value FROM json_each(?))")
+                args.append(json.dumps(sorted(held), ensure_ascii=False))
         if options["q"]:
             label = "CASE " + value('point_type') + " " + " ".join(
                 "WHEN '" + key + "' THEN '" + text + "'" for key, text in LABELS.items()) + " ELSE '' END"
@@ -339,7 +344,7 @@ class RecentNotifications:
             where.append("o.kind='signals'")
         event_filter, event_args = self._event_filter(options, held)
         if event_filter != "1":
-            expression = f"EXISTS (SELECT 1 FROM json_each({payload}) j WHERE {event_filter})"
+            expression = f"EXISTS (SELECT 1 FROM json_each({payload}) j WHERE j.type='object' AND {event_filter})"
             # 无符号筛选摘要不含每只标的payload。
             # 不要让回执范围的文本满足另一个信号的过滤条件。
             if options['q'] and kind in ('all', 'screening') and options['scope'] == options['frequency'] == options['point_type'] == 'all':
@@ -351,36 +356,34 @@ class RecentNotifications:
         status = "CASE WHEN o.status='sent' THEN 'sent' WHEN o.status IN ('pending','retry','sending') THEN 'pending' WHEN o.status IN ('failed','expired','suppressed') THEN o.status ELSE 'unknown' END"
         return source, args, status, payload
 
-    def _silent_rows(self, options, held, *, count_only=False, after=None):
-        events, profiles, _ = self._state_metadata()
-        with self._read('signal_analytics.sqlite3') as db:
+    @contextmanager
+    def _silent_query(self, options, held):
+        if options["kind"] in {"screening", "chart"} or (options["scope"] == "holdings" and not held):
+            yield None
+            return
+        with self._read("signal_analytics.sqlite3") as db:
             if db is None:
-                return False if after is not None else [] if not count_only else 0
-            # 一个连接本地的标签关系受保留状态限制；SQL仍对完整的持久化分析历史进行过滤和排序。
-            db.execute("PRAGMA query_only=OFF")
-            db.execute("CREATE TEMP TABLE labels(signal_id TEXT PRIMARY KEY,payload TEXT)")
-            db.executemany("INSERT INTO labels VALUES (?,?)", ((key, json.dumps(value, ensure_ascii=False)) for key, value in profiles.items()))
-            payload = "json_patch(COALESCE(l.payload,'{}'),json_object('id',e.signal_id,'market',e.market,'frequency',e.frequency,'point_type',e.point_type,'signal_type',e.signal_type,'stage',e.stage,'recorded_at',e.recorded))"
-            matching, values = self._event_filter(options, held, payload)
-            source = f"FROM events e LEFT JOIN labels l ON l.signal_id=e.signal_id WHERE e.external=0 AND e.recorded>=? AND e.recorded<=? AND ({matching})"
-            args = [options['since'], options['as_of'], *values]
-            if options['kind'] in {'screening', 'chart'}:
-                source += " AND 0"
-            if after is not None:
-                return db.execute('SELECT 1 ' + source + ' AND e.recorded>? LIMIT 1',
-                                  [*args, after]).fetchone() is not None
-            if count_only:
-                return db.execute("SELECT COUNT(*) " + source, args).fetchone()[0]
-            cursor = options.get('cursor')
-            if cursor:
-                source += " AND (e.recorded<? OR (e.recorded=? AND e.id<?))"
-                args += [cursor['at'], cursor['at'], cursor['id']]
-            rows = db.execute("SELECT e.*," + payload + " AS payload " + source + " ORDER BY e.recorded DESC,e.id DESC LIMIT ? OFFSET ?",
-                              [*args, options['size'] + 1, 0 if cursor else (options['page']-1)*options['size']]).fetchall()
-            return [self._silent_item(row, events, held) for row in rows]
+                yield None
+                return
+            # 时间、类别和周期可直接查事件表。只有名称搜索和持仓筛选才需要补充标的身份。
+            source = "FROM events e"
+            if options["q"] or options["scope"] == "holdings":
+                profiles = self._state_metadata()[1]
+                db.execute("PRAGMA query_only=OFF")
+                db.execute("CREATE TEMP TABLE labels(signal_id TEXT PRIMARY KEY, code TEXT, name TEXT)")
+                db.executemany("INSERT INTO labels VALUES (?,?,?)", (
+                    (key, profile.get("code"), profile.get("name")) for key, profile in profiles.items()
+                ))
+                db.execute("PRAGMA query_only=ON")
+                source += " LEFT JOIN labels l ON l.signal_id=e.signal_id"
+            matching, values = self._event_filter(options, held, expression=None)
+            source += f" WHERE e.external=0 AND e.recorded>=? AND e.recorded<=? AND ({matching})"
+            args = [options["since"], options["as_of"], *values]
+            yield db, source, args
 
-    def _silent_item(self, row, events, held):
-        payload = json.loads(row['payload'])
+    def _silent_item(self, row, events, profiles):
+        payload = {**profiles.get(row["signal_id"], {}), "id": row["signal_id"],
+                   **{key: row[key] for key in ("market", "frequency", "point_type", "signal_type", "stage")}}
         event = {**payload, **events.get((row['signal_id'], row['stage'], row['recorded']), {})}
         event['recorded_at'] = row['recorded']
         event['external_notifications'] = False
@@ -454,9 +457,9 @@ class RecentNotifications:
                 return not options['q'] or options['q'].lower() in text.lower()
 
             # 显示匹配成员首先，不删除同一实际发送消息中的其他成员从其详情或计数中。
-            events = [e for e in events if matches(e)] + [e for e in events if not matches(e)]
-        status = ('sent' if row['status'] == 'sent' else 'pending' if row['status'] in ('pending','retry','sending')
-                  else row['status'] if row['status'] in ('failed','expired','suppressed') else 'unknown')
+            if len(events) > 1:
+                events.sort(key=lambda event: not matches(event))
+        status = _delivery_status(row["status"])
         item = self._item('d.' + _pack(row['id']), status, row['kind'], events, row['created'], row['sent'], row['error'])
         body, title = _body(row['content'])
         if row['kind'] in ('screening','chart'):
@@ -509,8 +512,12 @@ class RecentNotifications:
             return False
         since = 0 if options['hours'] == 'all' else now - int(options['hours']) * 3600
         current = {**options, 'as_of': now, 'since': max(options['as_of'], since)}
-        if options['status'] == 'suppressed' and self._silent_rows(current, held, after=options['as_of']):
-            return True
+        if options['status'] == 'suppressed':
+            with self._silent_query(current, held) as silent:
+                if silent is not None:
+                    db, source, args = silent
+                    if db.execute('SELECT 1 ' + source + ' AND e.recorded>? LIMIT 1', [*args, options['as_of']]).fetchone():
+                        return True
         with self._read('dingtalk_outbox.sqlite3') as db:
             if db is None:
                 return False
@@ -522,19 +529,37 @@ class RecentNotifications:
             return db.execute('SELECT 1 ' + source + f' AND ({DELIVERY_TIME})>? LIMIT 1',
                               [*params, options['as_of']]).fetchone() is not None
 
-    def _suppressed_receipts(self, options, held):
-        with self._read('dingtalk_outbox.sqlite3') as db:
-            if db is None:
-                return []
-            source,params,_,payload=self._delivery_sql(options,held)
-            source+=" AND o.status='suppressed'"
-            cursor=options.get('cursor')
+    def _suppressed_page(self, options, held, silent, offset):
+        """两份历史都按时间和标识倒序。逐条归并，只为返回页生成通知正文和图表信息。"""
+        cursor = options["cursor"]
+        size = options["size"] + 1
+        limit = offset + size
+        analytics = receipts = ()
+        if silent is not None:
+            db, source, args = silent
             if cursor:
-                source+=f' AND (({DELIVERY_TIME})<? OR (({DELIVERY_TIME})=? AND o.id<?))'
-                params += [cursor['at'],cursor['at'],cursor['id']]
-            return [self._receipt_item(row,options) for row in db.execute(
-                f'SELECT o.*, {payload} AS events {source} ORDER BY ({DELIVERY_TIME}) DESC,o.id DESC LIMIT ?',
-                [*params,options['size']+1]).fetchall()]
+                source += " AND (e.recorded<? OR (e.recorded=? AND e.id<?))"
+                args = [*args, cursor["at"], cursor["at"], cursor["id"]]
+            analytics = db.execute("SELECT e.* " + source + " ORDER BY e.recorded DESC,e.id DESC LIMIT ?",
+                                   [*args, limit])
+        with self._read("dingtalk_outbox.sqlite3") as db:
+            if db is not None:
+                source, params, _, payload = self._delivery_sql(options, held)
+                source += " AND o.status='suppressed'"
+                if cursor:
+                    source += f" AND (({DELIVERY_TIME})<? OR (({DELIVERY_TIME})=? AND o.id<?))"
+                    params += [cursor["at"], cursor["at"], cursor["id"]]
+                receipts = db.execute(
+                    f"SELECT o.*, {payload} AS events {source} ORDER BY ({DELIVERY_TIME}) DESC,o.id DESC LIMIT ?",
+                    [*params, limit])
+            ordered = merge(
+                ((row["recorded"], row["id"], False, row) for row in analytics),
+                ((row["created"], row["id"], True, row) for row in receipts),
+                key=lambda item: item[:2], reverse=True,
+            )
+            events, profiles, _ = self._state_metadata()
+            return [self._receipt_item(row, options) if receipt else self._silent_item(row, events, profiles)
+                    for _, _, receipt, row in islice(ordered, offset, limit)]
 
     def list(self, args):
         options = parse_options(args, self.now())
@@ -550,15 +575,19 @@ class RecentNotifications:
                     summary[group['s']] = group['n']
                     if group['s'] == 'sent':
                         summary['last_sent_at'] = group['last_sent']
-                holding_source, holding_params, _, _ = self._delivery_sql({**options, 'scope':'holdings'}, held)
-                summary['holdings'] = db.execute('SELECT COUNT(*) ' + holding_source, holding_params).fetchone()[0]
+                deliveries = sum(group["n"] for group in groups)
+                if options["scope"] == "holdings":
+                    summary["holdings"] = deliveries
+                elif held and deliveries:
+                    holding_source, holding_params, _, _ = self._delivery_sql({**options, 'scope':'holdings'}, held)
+                    summary['holdings'] = db.execute('SELECT COUNT(*) ' + holding_source, holding_params).fetchone()[0]
                 selected_status = options['status']
                 if selected_status != 'suppressed':
                     if selected_status != 'all':
                         raw_statuses = ('pending','retry','sending') if selected_status == 'pending' else (selected_status,)
                         source += f" AND o.status IN ({','.join('?' for _ in raw_statuses)})"
                         params.extend(raw_statuses)
-                    total = db.execute('SELECT COUNT(*) ' + source, params).fetchone()[0]
+                    total = deliveries if selected_status == "all" else summary[selected_status]
                     cursor = options['cursor']
                     if cursor:
                         source += f' AND (({DELIVERY_TIME})<? OR (({DELIVERY_TIME})=? AND o.id<?))'
@@ -566,17 +595,15 @@ class RecentNotifications:
                     rows = [self._receipt_item(row, options) for row in db.execute(
                         f"SELECT o.*, {payload} AS events {source} ORDER BY ({DELIVERY_TIME}) DESC,o.id DESC LIMIT ? OFFSET ?",
                         [*params, options['size'] + 1, 0 if cursor else (options['page']-1)*options['size']]).fetchall()]
-        summary['suppressed'] += self._silent_rows(options, held, count_only=True)
-        if options['status'] == 'suppressed':
-            total = summary['suppressed']
-            offset=0 if options.get('cursor') else (options['page']-1)*options['size']
-            if offset>=total:
-                rows=[]
-            else:
-                window={**options,'page':1,'size':offset+options['size']}
-                rows=self._silent_rows(window,held)+self._suppressed_receipts(window,held)
-                rows.sort(key=lambda item:(item['sort_at'],item['_source_id']),reverse=True)
-                rows=rows[offset:offset+options['size']+1]
+        with self._silent_query(options, held) as silent:
+            if silent is not None:
+                db, source, params = silent
+                summary["suppressed"] += db.execute("SELECT COUNT(*) " + source, params).fetchone()[0]
+            if options["status"] == "suppressed":
+                total = summary["suppressed"]
+                offset = 0 if options["cursor"] else (options["page"] - 1) * options["size"]
+                if offset < total:
+                    rows = self._suppressed_page(options, held, silent, offset)
         has_more = len(rows) > options['size']
         rows = rows[:options['size']]
         cursor = None
@@ -755,16 +782,12 @@ class RecentNotifications:
                 '本页未展示完整结构触发链，定位价和风控计划不等同于完整触发证明。',
                 '已发送表示通知接口成功返回；不等同于接收人已经阅读。']
         elif re.fullmatch(r's\.[a-f0-9]{64}', identity):
-            events, profiles, held = self._state_metadata()
+            events, profiles, _ = self._state_metadata()
             with self._read('signal_analytics.sqlite3') as db:
                 row = db.execute('SELECT * FROM events WHERE id=? AND external=0',(identity[2:],)).fetchone() if db else None
             if row is None:
                 return None
-            row = dict(row)
-            payload = {**profiles.get(row['signal_id'],{}), **{k:row[k] for k in ('market','frequency','point_type','signal_type','stage')}}
-            payload['id'] = row['signal_id']
-            row['payload'] = json.dumps(payload)
-            result = self._silent_item(row, events, held)
+            result = self._silent_item(row, events, profiles)
             result['images'] = []
             result['evidence_lines'] = _evidence_lines(result['signals'])
             result['evidence_lines_title'] = '保存的信号要点'

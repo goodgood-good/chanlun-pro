@@ -4,7 +4,7 @@ from copy import deepcopy
 from chanlun import screening as timeframe_policy
 from chanlun.screening import SCREENING_PERIODS
 from chanlun.screening.interval_evidence import PENDING
-from .monitor_scope import independent_monitor_periods
+from .monitor_exclusions import quote_only_symbols
 
 
 BUY_POOL_POLICY = 'confirmed_period_buy_pool_v2'
@@ -233,9 +233,10 @@ def reconcile_buy_pool(state, revision, checked=()):
 
 
 def _recheck_periods(state, symbol):
-    settings = state['seed']['settings']
-    requested = settings['frequencies']
-    return independent_monitor_periods(state, symbol).intersection(requested)
+    # 这里只复核筛选请求的周期，独立持仓绑定不会扩展请求。
+    if symbol in quote_only_symbols():
+        return set()
+    return set(SCREENING_PERIODS).intersection(state['seed']['settings']['frequencies'])
 
 
 def _clear_obsolete_checks(state, symbol, frequencies):

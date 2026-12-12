@@ -11,7 +11,11 @@ from pathlib import Path
 import zlib
 from uuid import uuid4
 
+import msgspec
 import pandas as pd
+
+from chanlun.persistence.state_snapshot import decode_json
+from chanlun.screening.cache_retention import file_version, save_reference
 
 
 REPLAY_CHECKS = ("cold_rebuild", "confirmation_replay", "confirmation_boundary")
@@ -54,14 +58,21 @@ def input_fingerprint(frame, code, frequency):
     return digest.hexdigest()
 
 
-def published_input_matches(path, fingerprint):
-    """侧边文件只避免解压不同输入的旧结果；命中后仍核验完整计算与来源摘要。"""
+def published_input_matches(path, fingerprint, *, allow_unknown=False):
+    """索引仅用于跳过不同输入。普通扫描在索引缺失、过期时仍核验完整文件。"""
     try:
-        ref = json.loads(path.with_suffix('.input-ref.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError, UnicodeError):
-        return False
-    name = ref.get('file') if isinstance(ref, dict) else None
-    return isinstance(name, str) and name.startswith(f'inputs/{fingerprint}.')
+        ref = decode_json(path.with_suffix('.input-ref.json').read_bytes())
+        name = ref.get('file')
+        if isinstance(name, str) and name.startswith(f'inputs/{fingerprint}.'):
+            return True
+        if not allow_unknown:
+            return False
+        if not isinstance(name, str) or not name.startswith("inputs/"):
+            return True
+        stat = path.stat()
+        return not stat.st_ino or ref.get('version') != file_version(stat)
+    except (OSError, ValueError, AttributeError):
+        return allow_unknown
 
 
 def calculation_key(fingerprint, revision):
@@ -82,19 +93,19 @@ def read_cache_payload(path, *, max_bytes=None):
         raise ValueError("计算缓存压缩内容无效") from exc
     if max_bytes is not None and len(raw) > max_bytes:
         raise ValueError("计算缓存超过读取上限")
-    wrapper = json.loads(raw)
+    wrapper = decode_json(raw)
     if not isinstance(wrapper, dict) or not isinstance(wrapper.get("payload"), str):
         raise ValueError("计算缓存载荷格式无效")
     encoded = wrapper["payload"].encode("utf-8")
     if hashlib.sha256(encoded).hexdigest() != wrapper.get("sha256"):
         raise ValueError("计算缓存内容与摘要不一致")
-    value = json.loads(encoded)
+    value = decode_json(encoded)
     if not isinstance(value, dict):
         raise ValueError("计算缓存缺少结果对象")
     return value
 
 
-def read_calculation(path: Path, key: str, *, code, frequency, cutoff, price_basis, market):
+def read_calculation(path: Path, key: str, *, code, frequency, cutoff, price_basis, market, fingerprint=None):
     try:
         value = read_cache_payload(path)
         if value.get("schema") != "screening-structure-v2" or value["key"] != key:
@@ -115,6 +126,9 @@ def read_calculation(path: Path, key: str, *, code, frequency, cutoff, price_bas
                 return None
         source = value.get("source_input")
         if source:
+            if (source["code"] != code or source["frequency"] != frequency
+                    or fingerprint is not None and source["fingerprint"] != fingerprint):
+                return None
             original = (path.parent / source["file"]).resolve()
             if not original.is_relative_to((path.parent / "inputs").resolve()):
                 return None
@@ -214,16 +228,14 @@ def refresh_runtime_revision(path,cached,revision,contract_revision):
 
 
 def _write_calculation_payload(path,payload):
-    raw = json.dumps(payload,
-                     ensure_ascii=False, allow_nan=False)
+    raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     wrapper = {"payload": raw, "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest()}
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(f".{os.getpid()}.{uuid4().hex}.tmp")
     try:
-        temp.write_bytes(gzip.compress(json.dumps(wrapper, ensure_ascii=False).encode("utf-8"),compresslevel=3))
+        temp.write_bytes(gzip.compress(msgspec.json.encode(wrapper), compresslevel=3, mtime=0))
         written = temp.stat()
         os.replace(temp, path)
-        from .cache_retention import save_reference, file_version
         published = path.stat()
         # 若另一个写者已经发布新版，旧写者不能替它登记输入文件。
         if written.st_ino and os.path.samestat(written, published):

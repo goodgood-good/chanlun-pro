@@ -413,14 +413,15 @@ html.cl-theme-dark {
   box-sizing: border-box;
   min-height: 100vh;
   margin: 0;
-  padding: 22px;
   background: var(--lay-color-bg-1, #f3f6fa);
   color: var(--zx-text);
 }
 
 .zx-manager-shell {
-  width: min(980px, 100%);
+  box-sizing: border-box;
+  width: min(1024px, 100%);
   margin: 0 auto;
+  padding: 22px;
 }
 
 .zx-manager-hero {
@@ -633,7 +634,7 @@ html.cl-theme-dark {
 }
 
 @media (max-width: 680px) {
-  .zx-manager-page { padding: 14px; }
+  .zx-manager-shell { padding: 14px; }
   .zx-manager-hero { align-items: stretch; flex-direction: column; }
   .zx-manager-count { grid-template-columns: auto auto; justify-content: center; gap: 5px; }
   .zx-manager-grid { grid-template-columns: 1fr; }

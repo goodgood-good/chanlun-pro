@@ -6,7 +6,6 @@
 from functools import lru_cache
 import hashlib
 import json
-import math
 from pathlib import Path
 import threading
 import weakref
@@ -53,15 +52,13 @@ def source_revision():
     return digest.hexdigest()
 
 
-def _clean(frame):
-    result=frame.copy()
-    result.attrs={k:v for k,v in frame.attrs.items() if k!=META}
-    return result
+def _source_attrs(frame):
+    return {k: v for k, v in frame.attrs.items() if k != META}
 
 
 def _fingerprint(frame):
     digest=hashlib.sha256(pd.util.hash_pandas_object(frame,index=False).values.tobytes())
-    digest.update(json.dumps(_clean(frame).attrs,sort_keys=True,default=str,allow_nan=False).encode())
+    digest.update(json.dumps(_source_attrs(frame),sort_keys=True,default=str,allow_nan=False).encode())
     return digest.hexdigest()
 
 
@@ -74,20 +71,28 @@ def _completed(frame,frequency,end):
             or frame.attrs.get('price_basis_provider')!='longbridge'
             or frame.attrs.get('price_basis_adjustment')!='forward'):
         return None
-    # Longbridge 发出开盘标签。行情适配器在该源缓存返回完整原始K线后，精确一次对其进行标准化。
-    value=_clean(frame.loc[frame.date+pd.Timedelta(minutes=int(frequency[:-1]))<=end])
-    # 请匹配提供商的现有时间戳合同，使其能够在Parquet读取器中使用（对于固定偏移量的tz实现方式，应将其视为不同的数据类型）。
-    value['date']=value.date.dt.tz_convert('Asia/Shanghai')
-    return (None if value.empty or value.date.iloc[-1]+pd.Timedelta(minutes=int(frequency[:-1]))!=end
-            else value)
+    # 供应商标记开盘时刻，只有恰好收于截止点的有序前缀才能写入缓存。
+    last_open = end - pd.Timedelta(minutes=int(frequency[:-1]))
+    stop = frame.date.searchsorted(last_open, side="right")
+    if not stop or frame.date.iloc[stop - 1] != last_open:
+        return None
+    value = frame.iloc[:stop].copy(deep=False)
+    value.attrs = _source_attrs(frame)
+    value["date"] = value.date.dt.tz_convert("Asia/Shanghai")
+    return value
 
 
-def _window(frame,start,end,frequency,meta=None):
-    result=_clean(frame.loc[(frame.date>=start)
-        & (frame.date+pd.Timedelta(minutes=int(frequency[:-1]))<=end)]).reset_index(drop=True)
-    if meta:
-        result.attrs[META]={key:meta[key] for key in ('full_checked_at','checked_at','through','mode')}
+def _window(frame, start, end, frequency):
+    first = frame.date.searchsorted(start)
+    stop = frame.date.searchsorted(end - pd.Timedelta(minutes=int(frequency[:-1])), side="right")
+    result = frame.iloc[first:stop].reset_index(drop=True)
+    result.attrs = _source_attrs(frame)
     return result
+
+
+def _published(frame, meta):
+    frame.attrs[META] = {key: meta[key] for key in ("full_checked_at", "checked_at", "through", "mode")}
+    return frame
 
 
 def load_screening_history(*,code,frequency,end,observed,loader,start=None,storage=None,force=False):
@@ -124,46 +129,52 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
             _locks[path]=lock
     with lock,interprocess_file_lock(path):
         cached=storage.load_klines_parquet(NAMESPACE,*key)
-        meta={}
-        valid=False
-        if cached is not None and not cached.empty:
-            meta=cached.attrs.get(META) or {}
-            if not isinstance(meta,dict):
-                meta={}
+        meta = cached.attrs.get(META) if cached is not None and not cached.empty else None
+        previous_through = 0
+        valid = False
+        if isinstance(meta, dict):
             try:
-                valid=(meta['schema']==1 and meta['code']==code and meta['frequency']==frequency
-                    and meta['revision']==source_revision() and meta['fingerprint']==_fingerprint(cached)
-                    and 0<=observed.timestamp()-meta['full_checked_at']<FULL_RECHECK_SECONDS
-                    and meta['requested_start']<=start.timestamp()
-                    and pd.Timestamp(meta['through'],unit='s',tz='UTC').tz_convert('America/New_York').date()
-                        ==end.tz_convert('America/New_York').date())
-            except (KeyError,ValueError,TypeError,OverflowError):
-                valid=False
-        previous_through=meta.get('through',0)
-        if type(previous_through) not in (int,float) or not math.isfinite(previous_through):
-            previous_through=0
+                through = cached.date.iloc[-1] + pd.Timedelta(minutes=int(frequency[:-1]))
+                if through.timestamp() == meta["through"]:
+                    previous_through = meta["through"]
+                    valid = (
+                        not force and through <= end and meta["schema"] == 1
+                        and meta["code"] == code and meta["frequency"] == frequency
+                        and meta["revision"] == source_revision() and meta["mode"] in ("full", "tail")
+                        and 0 <= observed.timestamp() - meta["full_checked_at"] < FULL_RECHECK_SECONDS
+                        and meta["full_checked_at"] <= meta["checked_at"] <= observed.timestamp()
+                        and meta["requested_start"] <= start.timestamp()
+                        and through.tz_convert("America/New_York").date() == end.tz_convert("America/New_York").date()
+                        and meta["fingerprint"] == _fingerprint(cached)
+                    )
+            except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
+                valid = False
+
         def invalidate():
+            nonlocal cached
+            if cached is None or previous_through > end.timestamp():
+                return
             if storage.save_klines_parquet(NAMESPACE,*key,pd.DataFrame()) is not True:
                 raise OSError('Cannot invalidate corrected screening history')
-        if force and cached is not None and previous_through<=end.timestamp():
+            cached = None
+
+        if force:
             invalidate()
-        if valid and not force and meta['through']==end.timestamp():
+        if valid and through == end:
             LogUtil.info(f'[screening_history] {code} {frequency} mode=shared cutoff={int(end.timestamp())}')
-            return _window(cached,start,end,frequency,meta)
+            return _published(_window(cached,start,end,frequency),meta)
         value=None
         mode='full'
         full_checked=observed.timestamp()
-        if valid and not force and meta['through']<end.timestamp():
-            overlap=cached.date.iloc[max(0,len(cached)-64)]
-            tail=_completed(read(overlap),frequency,end)
+        if valid:
+            old = cached.tail(64).reset_index(drop=True)
+            tail=_completed(read(old.date.iloc[0]),frequency,end)
             if tail is not None:
-                old=_clean(cached.loc[cached.date>=overlap]).reset_index(drop=True)
-                same=tail.loc[tail.date<=cached.date.iloc[-1]].reset_index(drop=True)
-                if (old.attrs==same.attrs and list(old.columns)==list(same.columns)
-                        and old.equals(same)):
-                    appended=tail.loc[tail.date>cached.date.iloc[-1]]
-                    value=pd.concat([_clean(cached),appended],ignore_index=True)
-                    value.attrs=_clean(cached).attrs
+                boundary = tail.date.searchsorted(old.date.iloc[-1], side="right")
+                same = tail.iloc[:boundary].reset_index(drop=True)
+                if _source_attrs(old) == same.attrs and old.equals(same):
+                    value = pd.concat([cached, tail.iloc[boundary:]], ignore_index=True)
+                    value.attrs = same.attrs
                     mode='tail'
                     full_checked=meta['full_checked_at']
                 else:
@@ -173,8 +184,7 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
             value=_completed(raw,frequency,end)
             if value is None:
                 # 使被拒绝的刷新操作无效，这样后续的调用者就无法恢复刚刚未能通过源验证的前缀了。
-                if cached is not None and previous_through<=end.timestamp():
-                    storage.save_klines_parquet(NAMESPACE,*key,pd.DataFrame())
+                invalidate()
                 return raw
         value=_window(value,start,end,frequency)
         if value.empty:
@@ -183,9 +193,10 @@ def load_screening_history(*,code,frequency,end,observed,loader,start=None,stora
                  'requested_start':start.timestamp(),'full_checked_at':full_checked,
                  'checked_at':observed.timestamp(),'through':end.timestamp(),'mode':mode,
                  'fingerprint':_fingerprint(value)}
-        value.attrs[META]=current
-        # A历史调用者绝不可替换一个更新的已提交截止时刻。
+        # 历史请求不可覆盖更新的截止点。返回帧不共享缓存中的行情或内部元数据。
         if end.timestamp()>=previous_through:
-            storage.save_klines_parquet(NAMESPACE,*key,value)
+            stored = value.copy()
+            stored.attrs[META] = current
+            storage.save_klines_parquet(NAMESPACE,*key,stored)
         LogUtil.info(f'[screening_history] {code} {frequency} mode={mode} rows={len(value)}')
-        return _window(value,start,end,frequency,current)
+        return _published(value, current)

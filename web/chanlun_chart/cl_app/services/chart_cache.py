@@ -20,10 +20,9 @@ L1 Phase 2 + Tier 4 P1 重构：把 tv.py 里 chart cache 相关的状态 + 函�
 - ``_get_chart_cache_entry``: 两层读取（RAM → disk → warm RAM）
 - ``_set_chart_cache_entry``: 两层写入（RAM 立即可见 + 异步落盘）
 - ``_mark_chart_cache_validated``: 更新 entry.validated_at
-- ``_persist_chart_cache_async``: 限额内复制快照，同键仅保留最新待写版本
+- ``_persist_chart_cache_async``: 限额内冻结快照，同键仅保留最新待写版本
 - ``_is_negatively_cached`` / ``_mark_negative_cache``: 空数据负缓存
 """
-import copy
 import hashlib
 import json
 import math
@@ -34,10 +33,12 @@ import time
 import weakref
 from concurrent.futures import Future
 from threading import RLock
-from typing import Dict, Optional
+from typing import Optional
 
-from cachetools import TTLCache
+import msgspec
+from cachetools import TLRUCache, TTLCache
 
+from chanlun.file_db_mixins.chart_data import ChartCacheSnapshot
 from chanlun.persistence.file_db import fdb
 from chanlun.tools.daemon_executor import DaemonExecutor
 from chanlun.tools.cache_identity import source_fingerprint
@@ -89,23 +90,13 @@ _RESIDENT_WEIGHT_FIELD = "resident_weight"
 def _chart_cache_entry_weight(value: object) -> int:
     """根据 UTF-8 JSON 数据估算驻留权重，保守缩放。"""
 
-    prepared = _chart_cache_weight_hints.get(id(value))
-    if prepared is not None:
-        return prepared
     if isinstance(value, dict):
         persisted = value.get(_RESIDENT_WEIGHT_FIELD)
         if isinstance(persisted, int) and not isinstance(persisted, bool) and persisted > 0:
             return persisted
     try:
-        serialized_bytes = len(
-            json.dumps(
-                value,
-                ensure_ascii=False,
-                separators=(",", ":"),
-                default=str,
-            ).encode("utf-8")
-        )
-    except Exception:
+        serialized_bytes = len(msgspec.json.encode(value, enc_hook=str))
+    except (TypeError, ValueError, OverflowError, RecursionError):
         serialized_bytes = len(repr(value).encode("utf-8", errors="replace"))
     return max(
         _CHART_CACHE_MIN_ENTRY_WEIGHT,
@@ -132,9 +123,6 @@ chart_data_cache: TTLCache = _WeightedTTLCache(
 )
 
 cache_lock: RLock = RLock()
-# ``cachetools``在``__setitem__``内部调用getsizeof函数。由于大型图表元素在序列化时需要花费较多时间，
-# 因此调用者在调用``cache_lock``之前先计算出其大小，并将结果仅在该操作执行期间暴露出来。访问操作通过``cache_lock``进行序列化。
-_chart_cache_weight_hints: Dict[int, int] = {}
 
 
 class _ChartCacheOperation:
@@ -179,28 +167,13 @@ def chart_cache_metrics() -> dict[str, int]:
         }
 
 
-def _put_chart_cache_ram(
-    cache_key: str,
-    entry: dict,
-    *,
-    prepared_weight: int | None = None,
-) -> bool:
-    """尽力插入RAM；超大条目仍保留在磁盘上。"""
-
-    entry_id = id(entry)
-    if prepared_weight is not None:
-        _chart_cache_weight_hints[entry_id] = prepared_weight
+def _put_chart_cache_ram(cache_key: str, entry: dict) -> None:
+    """调用方已在锁外算好 resident_weight，超预算的条目只保存到磁盘。"""
     try:
         chart_data_cache[cache_key] = entry
-        return True
     except ValueError:
-        LogUtil.warning(
-            f"[chart_cache] RAM entry exceeds byte budget, skip key={cache_key}"
-        )
-        return False
-    finally:
-        if prepared_weight is not None:
-            _chart_cache_weight_hints.pop(entry_id, None)
+        LogUtil.warning(f"[chart_cache] RAM entry exceeds byte budget, skip key={cache_key}")
+
 
 # 每份缓存记录最近的核验时刻，供非交易时段的重复查询使用。
 _CACHE_REVALIDATION_INTERVAL = 30  # 秒，缓存在此时间内被验证过则视为有效
@@ -332,70 +305,62 @@ def _normalize_cache_entry(cached) -> Optional[dict]:
     return cached
 
 
-def _get_chart_cache_entry(cache_key: str):
-    """两层缓存读取：先 RAM、miss 再走磁盘并回填 RAM。
-
-    磁盘命中后立刻 warm 回 RAM（直接赋值不触发异步落盘——entry 来自磁盘已经持久化），
-    后续相同 cache_key 的访问就走 RAM 热层。
-
-    磁盘读失败（损坏/IO 异常）由 fdb.get_chart_cache 内部处理，这里看到的是 None。
-
-    线程安全：``chart_data_cache`` 是非线程安全的 TTLCache，所有读写都必须在
-    ``cache_lock`` 内。本函数自带 ``cache_lock``（可重入 RLock），调用方无需
-    （也可重复）持锁——既保护直接调用方，也保护经 kline_recompute / symbols
-    等不持锁路径进来的访问。
-    """
-    # RAM 命中(锁内快查, 不含磁盘 IO)
-    with cache_lock:
-        entry = _normalize_cache_entry(chart_data_cache.get(cache_key))
-        if entry is not None:
+def _get_chart_cache_entry_ram_only(cache_key: str):
+    """校验不可变快照时不占用全局锁，期间若同键被替换就核验新版本。"""
+    while True:
+        with cache_lock:
+            cached = chart_data_cache.get(cache_key)
+        if cached is None:
+            return None
+        entry = _normalize_cache_entry(cached)
+        with cache_lock:
+            if chart_data_cache.get(cache_key) is not cached:
+                continue
+            if entry is None:
+                chart_data_cache.pop(cache_key, None)
             return entry
+
+
+def _is_current_chart_entry(cache_key: str, expected: dict) -> bool:
+    """已校验并编码过的内存条目，发送前只需确认尚未替换。"""
+    with cache_lock:
+        return chart_data_cache.get(cache_key) is expected
+
+
+def _get_chart_cache_entry(cache_key: str):
+    """优先读内存。磁盘读取期间如遇更新或失效，放弃回填旧版本。"""
+    resident = _get_chart_cache_entry_ram_only(cache_key)
+    if resident is not None:
+        return resident
+    with cache_lock:
         operation = _chart_cache_operation(cache_key)
         if operation.invalidating or operation.disk_invalidated:
             return None
         generation = operation.generation
 
-    # 读盘可能较慢，尽量在全局缓存锁外读取。已持锁的调用方沿用外层锁。
-    # 事件循环通过单独的入口只读内存。
     try:
         disk_entry = fdb.get_chart_cache(cache_key)
-    except Exception as e:
-        LogUtil.warning(f"[chart_cache] disk read failed key={cache_key} err={e}")
+    except Exception as exc:
+        LogUtil.warning(f"[chart_cache] disk read failed key={cache_key} err={exc}")
         disk_entry = None
     entry = _normalize_cache_entry(disk_entry)
     if entry is None:
-        return None
-    # 权重序列化多兆字节条目。在全局RAM缓存锁之外进行，以避免背景磁盘恢复时将交互式历史命中排队到无关候选项之后。
-    prepared_weight = _chart_cache_entry_weight(entry)
-    entry[_RESIDENT_WEIGHT_FIELD] = prepared_weight
-
-    # 回填 RAM(CAS): 锁外读盘期间别的线程可能已写入更新值(SSE recompute / 用户重算),
-    # 优先用已有的, 不用旧磁盘值覆盖更新的内存值。
+        return _get_chart_cache_entry_ram_only(cache_key)
+    entry[_RESIDENT_WEIGHT_FIELD] = _chart_cache_entry_weight(entry)
     with cache_lock:
-        existing = _normalize_cache_entry(chart_data_cache.get(cache_key))
-        if existing is not None:
-            return existing
-        if (operation.invalidating or operation.disk_invalidated
-                or operation.generation != generation):
-            return None
-        _put_chart_cache_ram(cache_key, entry, prepared_weight=prepared_weight)
+        superseded = (cache_key in chart_data_cache or operation.invalidating
+                      or operation.disk_invalidated or operation.generation != generation)
+        if not superseded:
+            _put_chart_cache_ram(cache_key, entry)
+    if superseded:
+        return _get_chart_cache_entry_ram_only(cache_key)
 
-    # 机会型清理(磁盘 IO)也移出锁。
     if random.randint(0, 2000) <= 1:
         try:
             fdb.maybe_cleanup_chart_cache()
         except Exception:
             pass
-
     return entry
-
-
-def _get_chart_cache_entry_ram_only(cache_key: str):
-    """只读 RAM 热层(绝不触磁盘)。供 IOLoop 线程(SSE _send_current_snapshot)调用——
-    IOLoop 线程同步 pickle-load 磁盘会卡住整个 Tornado(所有 SSE 客户端, HIGH-2)。
-    RAM miss 返回 None(调用方跳过补发, 由 firstDataRequest / 轮询兜底)。"""
-    with cache_lock:
-        return _normalize_cache_entry(chart_data_cache.get(cache_key))
 
 
 def _source_history_expired(cache_entry, now):
@@ -574,11 +539,7 @@ def evaluate_cache_for_tv_history(
 
 # ---------------- 写入：RAM + 异步落盘 ----------------
 
-# 磁盘异步写入器（chart_data_cache 落盘）。
-#
-# 为什么异步：单条 entry pickle 后 ~100-500KB，原子写盘 50-100ms，绝对不能让用户
-# tv_history 请求等磁盘 fsync。失败仅记录 error 级日志，不影响 RAM 命中链路。
-# 4 worker 足够撑住批量预热（symbols.py 全局 inflight 也才 2-4）+ 用户实时写入。
+# 前台只冻结快照，后台按键合并写入，写盘失败不影响已发布的内存快照。
 _CHART_CACHE_DISK_WORKERS = 4
 _CHART_CACHE_MAX_PENDING_WRITES = 64
 _chart_cache_disk_lock = threading.Lock()
@@ -586,7 +547,6 @@ _chart_cache_disk_condition = threading.Condition(_chart_cache_disk_lock)
 _chart_cache_disk_closed = True
 _chart_cache_accepting_writes = True
 _chart_cache_disk_futures = set()
-_chart_cache_disk_future_keys = {}
 _chart_cache_disk_slots = threading.BoundedSemaphore(_CHART_CACHE_MAX_PENDING_WRITES)
 _chart_cache_disk_executor = None
 _chart_cache_disk_shutdown_executor = None
@@ -625,7 +585,7 @@ def _write_chart_cache_until_complete(cache_key, snapshot, operation, generation
 
 
 def _chart_cache_write_completed(cache_key, slot, done_future):
-    """释放容量仅在复制、取消或实际磁盘工作结束之后。"""
+    """释放容量仅在快照编码、取消或实际磁盘工作结束之后。"""
     try:
         error = None if done_future.cancelled() else done_future.exception()
         if error is not None:
@@ -639,7 +599,6 @@ def _chart_cache_write_completed(cache_key, slot, done_future):
     finally:
         with _chart_cache_disk_condition:
             _chart_cache_disk_futures.discard(done_future)
-            _chart_cache_disk_future_keys.pop(done_future, None)
             release_slot = slot.owner is done_future
             if release_slot:
                 slot.owner = None
@@ -684,7 +643,7 @@ def _chart_cache_group_completed(cache_key, group, driver):
 
 
 def _persist_chart_cache_async(cache_key: str, entry: dict, ownership=None) -> None:
-    """正在处理绑定快照工作，同时处理同一图表的多份写入操作。"""
+    """限制排队容量，同一张图只保留最新的待写快照。"""
     with cache_lock:
         if ownership is None:
             operation = _chart_cache_operation(cache_key)
@@ -726,7 +685,6 @@ def _persist_chart_cache_async(cache_key: str, entry: dict, ownership=None) -> N
         else:
             slot = _ChartCacheDiskSlot(slots, completion)
         _chart_cache_disk_futures.add(completion)
-        _chart_cache_disk_future_keys[completion] = cache_key
     completion.add_done_callback(
         lambda done: _chart_cache_write_completed(cache_key, slot, done)
     )
@@ -734,8 +692,8 @@ def _persist_chart_cache_async(cache_key: str, entry: dict, ownership=None) -> N
         previous[3].set_result(None)
         previous = None
     try:
-        # 大型复制数据在共享锁之外，但现在拥有容量槽位和生命周期所有权，在它们开始之前。
-        snapshot = copy.deepcopy(entry)
+        # 先取得写入名额，再在共享锁外冻结快照。旧图不会占用额外的对象副本。
+        snapshot = ChartCacheSnapshot(entry)
     except BaseException as exc:
         completion.set_exception(exc)
         return
@@ -845,32 +803,30 @@ def _set_chart_cache_entry(cache_key: str, cl_chart_data: dict, is_full_snapshot
     """两层缓存写入：RAM 立即可见，磁盘异步持久化。
 
     本函数自带 ``cache_lock``（可重入 RLock），调用方无需持锁。RAM 发布只在
-    临界区内做 O(1) 赋值；多 MiB 图对象的持久化快照复制移到锁外，避免一个
+    临界区内做 O(1) 赋值；大图的持久化快照在锁外编码，避免一个
     后台缓存写入把所有交互式 ``/tv/history`` 命中串行阻塞。
     """
     with cache_lock:
-        current = _normalize_cache_entry(chart_data_cache.get(cache_key))
-        if (current is not None and current["data"] is cl_chart_data
-                and current.get("is_full_snapshot") == is_full_snapshot
-                and current.get(_RESIDENT_WEIGHT_FIELD)):
-            # 这份不可变数据刚完成精确核验。沿用原数组和缓存权重，省去再次序列化、复制及写入。
-            refreshed = {**current, "validated_at": time.time()}
-            _put_chart_cache_ram(cache_key, refreshed, prepared_weight=current[_RESIDENT_WEIGHT_FIELD])
-            return refreshed
+        current = chart_data_cache.get(cache_key)
+    if (isinstance(current, dict) and current.get("data") is cl_chart_data
+            and current.get("is_full_snapshot") == is_full_snapshot
+            and _normalize_cache_entry(current) is not None):
+        return _mark_chart_cache_validated(cache_key, current)
     entry = _build_chart_cache_entry(cl_chart_data, is_full_snapshot=is_full_snapshot)
     prepared_weight = _chart_cache_entry_weight(entry)
-    # 持久化已付费的估算。恢复多兆字节的快照后，可以将其重新插入到加权RAM缓存中，时间复杂度为O(1)，
-    # 而不是在每次进程/RAM冷启动时都重新序列化完整的嵌套图表。遗留的五字段条目仍被接受，并在其下一次正常写入时进行升级。
+    if prepared_weight > getattr(chart_data_cache, "maxsize", _CHART_CACHE_MAX_BYTES):
+        # 超大替代项不能进入 RAM。先失效旧副本，避免异步写入完成前命中旧图。
+        _delete_chart_cache_entry(cache_key)
+    # 保存权重，后续从磁盘回填时无需再次序列化整张图。
     entry[_RESIDENT_WEIGHT_FIELD] = prepared_weight
     with cache_lock:
         operation = _chart_cache_operation(cache_key)
         operation.generation += 1
         operation.invalidating = False
         ownership = (operation, operation.generation)
-        _put_chart_cache_ram(cache_key, entry, prepared_weight=prepared_weight)
-    # 已发布条目除标量validated_at时间戳外不可变；嵌套图表数组在刷新时整体替换， never in-place mutated。因此，
-    # 并发验证只能使磁盘快照更新，而不会破坏其数据图。
-    # 一个待处理的计算任务无法得到持久的结果；因此，必须重新启动该过程以再次尝试。
+        _negative_cache.pop(cache_key, None)
+        _put_chart_cache_ram(cache_key, entry)
+    # 尚在构建的快照仅驻留内存，重启后重新计算。
     if not cl_chart_data.get("_initial_structure_build_id"):
         _persist_chart_cache_async(cache_key, entry, ownership)
     return entry
@@ -887,6 +843,7 @@ def _delete_chart_cache_entry(cache_key: str) -> None:
         generation = operation.generation
         _failed_chart_cache_invalidations[cache_key] = operation
         chart_data_cache.pop(cache_key, None)
+        _negative_cache.pop(cache_key, None)
 
     # 等待实际的相同键写入。排队或仍在复制旧快照的已失去生成并会跳过磁盘发布。
     try:
@@ -909,75 +866,35 @@ def _delete_chart_cache_entry(cache_key: str) -> None:
                 operation.invalidating = False
 
 
-def _mark_chart_cache_validated(cache_key: str):
-    """刷新一个驻留的进入点，无需进行磁盘I/O操作，在全局锁下执行。
-
-    一个验证标记只有在快照已存在于RAM时才有意义。之前的实现是在持有``cache_lock``的情况下调用两级缓存获取器；当发生RAM未命中时，
-    会同步反序列化一个多兆字节的磁盘条目，并导致所有无关的图表请求延迟。缺失的驻留条目故意被留置不变，以便下一次真实请求执行正常的新鲜度/重新计算决策。
-    """
+def _mark_chart_cache_validated(cache_key: str, expected: dict):
+    """只延长刚刚核验过的版本。校验期间被淘汰或替换时不复活旧数据。"""
+    weight = _chart_cache_entry_weight(expected)
     with cache_lock:
-        entry = _normalize_cache_entry(chart_data_cache.get(cache_key))
-        if entry is None:
-            return False
-        # 发布新的外层记录，以便并发读者看到完整的标量元数据版本；不可变的嵌套图表数据是共享的。
-        refreshed = {**entry, "validated_at": time.time()}
+        if chart_data_cache.get(cache_key) is not expected:
+            return None
+        refreshed = {**expected, "validated_at": time.time(), _RESIDENT_WEIGHT_FIELD: weight}
+        _negative_cache.pop(cache_key, None)
         _put_chart_cache_ram(cache_key, refreshed)
-        return True
+        return refreshed
 
 
-# ---------------- 负缓存（空数据短期记忆）----------------
-
-# 2026-04 修复：空数据周期的负缓存。
-# 问题：ZK.US 这种新上市标的，长桥 1m 接口返回不了那么久的历史 → ex.klines() 返回 []
-# → 严格图表运行时无法构建快照，缓存里永远没有 1m 的 entry
-# → 用户每 3 秒 polling 一次都会重新尝试算 1m → 每次又拉空 → 无限重试，浪费 HTTP 配额。
-#
-# 修复：klines 为空或 cl_chart_data 为空时，把 cache_key 加入负缓存集合，
-# 5 分钟内同 cache_key 再来直接 return，不再调 ex.klines()。
-# 5 分钟是权衡：太短退化成无效，太长会让"上市新股第一次有 1m 数据"延迟感知。
+# 未上市或无历史的标的退避五分钟，临时数据缺口仅退避三十秒。
 _NEGATIVE_CACHE_TTL_SECONDS = 300.0
-# 异常空(数据源暂时不可用,如 cq 分段拉取失败返回 attrs['fetch_incomplete'])用短退避,与
-# "真空(新股/退市,真没数据)"的 300s 区分:真空 5min 抑制防无限重拉;异常空 30s 快速自愈,不被
-# 避免五分钟抑制阻碍恢复。
 _TRANSIENT_NEGATIVE_TTL_SECONDS = 30.0
-# value = (mark_ts, ttl)：每项按各自 ttl 独立失效,支持真空/异常空并存于同一表。
 _NEGATIVE_CACHE_MAX_SIZE = 500
-_negative_cache: Dict[str, tuple] = {}
-_negative_cache_lock = threading.Lock()
+_negative_cache = TLRUCache(maxsize=_NEGATIVE_CACHE_MAX_SIZE, ttu=lambda key, ttl, now: now + ttl)
 
 
 def _is_negatively_cached(cache_key: str) -> bool:
-    """检查 cache_key 是否在负缓存中（未超各自 ttl 内被确认无数据/暂不可用）。"""
-    now = time.time()
-    with _negative_cache_lock:
-        item = _negative_cache.get(cache_key)
-        if item is None:
-            return False
-        mark_ts, ttl = item
-        if now - mark_ts > ttl:
-            _negative_cache.pop(cache_key, None)
-            return False
-        return True
+    with cache_lock:
+        return cache_key in _negative_cache
 
 
 def _mark_negative_cache(cache_key: str, ttl: float = _NEGATIVE_CACHE_TTL_SECONDS) -> None:
-    """记录在强制按最旧先出策略下发生的负结果。"""
-    now = time.time()
-    with _negative_cache_lock:
-        # 重新插入已有键，使字典插入顺序反映最新标记。
-        _negative_cache.pop(cache_key, None)
-        _negative_cache[cache_key] = (now, ttl)
-        stale = [
-            key
-            for key, (marked_at, item_ttl) in _negative_cache.items()
-            if now - marked_at > item_ttl
-        ]
-        for key in stale:
-            _negative_cache.pop(key, None)
-        limit = max(1, int(_NEGATIVE_CACHE_MAX_SIZE))
-        while len(_negative_cache) > limit:
-            oldest = next(iter(_negative_cache))
-            _negative_cache.pop(oldest, None)
+    """按单调时钟为每个键单独退避，和成功发布共用同一把锁。"""
+    with cache_lock:
+        _negative_cache[cache_key] = ttl
+
 
 def _klines_fetch_incomplete(klines) -> bool:
     """cq 源级完整性闸门信号：拉取带洞时返回空 DataFrame 且 attrs['fetch_incomplete']=True(C1)。

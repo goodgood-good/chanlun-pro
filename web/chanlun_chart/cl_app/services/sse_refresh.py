@@ -55,14 +55,6 @@ def recompute_chart_data(market, code, frequency, cl_config, cache_key):
         klines = attach_chart_bar_time_label(
             klines, market=market, frequency=frequency, exchange=ex,
         )
-        if _klines_fetch_incomplete(klines):
-            # 拉取存在缺口时短暂退避并保留旧缓存，三十秒内自愈，不受真实空数据的
-            # 五分钟负缓存抑制。
-            _mark_negative_cache(cache_key, ttl=_TRANSIENT_NEGATIVE_TTL_SECONDS)
-            return None
-        if klines is None or len(klines) == 0:
-            _mark_negative_cache(cache_key)
-            return None
         lock = chart_calc_locks.get(cache_key)
         # 非阻塞 acquire:若用户 /tv/history 正持同一 key 锁(可能卡在慢速 ex.klines,美股 5-50s),
         # SSE 本拍直接跳过而不是干等 → 不白占 sse_pool worker、不让后台重算拖慢用户首屏/翻页;
@@ -70,6 +62,20 @@ def recompute_chart_data(market, code, frequency, cl_config, cache_key):
         if not lock.acquire(blocking=False):
             return None
         try:
+            # 取数期间用户可能刚刷新、切换价格基准或清空缓存。迟到的数据和空结果都不能覆盖新状态。
+            current = _get_chart_cache_entry_ram_only(cache_key)
+            if current is not entry:
+                if (current is not None and current.get("is_full_snapshot")
+                        and current["data"].get("strict_structure_mode") == "replace"
+                        and _cache_entry_recently_validated(current)):
+                    return current["data"]
+                return None
+            if _klines_fetch_incomplete(klines):
+                _mark_negative_cache(cache_key, ttl=_TRANSIENT_NEGATIVE_TTL_SECONDS)
+                return None
+            if klines is None or klines.empty:
+                _mark_negative_cache(cache_key)
+                return None
             return prepend_klines_and_replace_cache(
                 market, code, frequency, cl_config, klines, cache_key,
             )

@@ -72,7 +72,8 @@ class MinimumCenterScanner:
             if self.geometry_stop is not None:
                 body_end = self.positions[self.active.body_units[-1].unit_id]
                 successor_start = None
-                for start in range(max(self.geometry_stop - core_offset, body_end + 2 - core_offset), count - width + 1):
+                earliest = max(self.cursor, self.geometry_stop - core_offset, body_end + 2 - core_offset)
+                for start in range(earliest, count - width + 1):
                     successor = self._establish(self.units[start:start + width])
                     if successor is None or not (
                         successor.zd_tick > self.active.zg_tick or successor.zg_tick < self.active.zd_tick
@@ -87,6 +88,8 @@ class MinimumCenterScanner:
                     successor_start = start
                     break
                 if successor_start is None:
+                    # 已否决的五段窗口全部锁定，新段只能补全更靠后的窗口。
+                    self.cursor = max(earliest, count - width + 1)
                     return
                 self.cursor = successor_start
                 self.active = None
@@ -174,14 +177,32 @@ def pivot_payload(center, positions, cuts, quantum):
                 establishment_leave_index=formation_end - 1, establishment_end=formation_end)
 
 
-def segment_center_pivots(units, cuts, quantum, *, scanner=None):
-    """独立回放冻结的线段及端点，得到中枢证据。"""
+def _validate_coordinates(units, cuts, quantum):
     quantum = _quantum(quantum)
     if len(cuts) != len(units) + 1 or any(not unit.locked for unit in units):
         raise ValueError('center replay requires complete segment coordinates')
     ticks = [_price_tick(cut['value'], quantum) for cut in cuts]
     if any((u.start_tick, u.end_tick) != (a, b) for u, a, b in zip(units, ticks, ticks[1:])):
         raise ValueError('member endpoints differ from the confirmed segments')
+    return quantum
+
+
+def iter_segment_center_pivots(units, cuts, quantum, first):
+    """完整核验冻结材料后，独立按时序回放。每个截止点只使用已加入扫描器的线段。"""
+    quantum = _validate_coordinates(units, cuts, quantum)
+    validate_unit_sequence(units, 0, SourceKind.SEGMENT)
+    scanner = MinimumCenterScanner()
+    for end, unit in enumerate(units, 1):
+        scanner.append_locked(unit)
+        if end >= first:
+            prefix = cuts[:end + 1]
+            pivots = tuple(pivot_payload(center, scanner.positions, prefix, quantum) for center in scanner.centers)
+            yield end, prefix, pivots
+
+
+def segment_center_pivots(units, cuts, quantum, *, scanner=None):
+    """独立回放冻结的线段及端点，得到中枢证据。"""
+    quantum = _validate_coordinates(units, cuts, quantum)
     scan = scan_minimum_centers(units, scanner=scanner)
     positions = {unit.unit_id: index for index, unit in enumerate(units)}
     pivots = tuple(pivot_payload(center, positions, cuts, quantum) for center in scan.centers)

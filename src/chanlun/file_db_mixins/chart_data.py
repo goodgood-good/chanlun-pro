@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+import hashlib
 import pathlib
 import pickle
 import time
@@ -36,13 +37,23 @@ class _ChartCacheSafeUnpickler(pickle.Unpickler):
 
 
 
+class ChartCacheSnapshot:
+    """入队前冻结图表，落盘线程只写这份字节，不再遍历可变对象。"""
+
+    __slots__ = ("payload",)
+    protocol = 4
+
+    def __init__(self, entry: dict):
+        self.payload = pickle.dumps(entry, protocol=self.protocol)
+
+
 class _ChartDataCacheMixin:
     """TradingView /tv/history 路径专用磁盘缓存，配合 _ChartCacheSafeUnpickler 防御 pickle RCE。"""
 
     def _chart_cache_path_for(self, cache_key: str) -> pathlib.Path:
-        # cache_key 形如 "us_GDS.US_30m_<md5hex>"; 点 / 斜杠不是所有 FS 都安全, 做轻度清洗。
-        safe = cache_key.replace("/", "_").replace(".", "_")
-        return self.chart_cache_path / f"{safe}.pkl"
+        # 全键摘要保留标点和大小写差异，避免 Windows 路径长度与合约代码中的冒号问题。
+        identity = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
+        return self.chart_cache_path / f"chart-{identity}.pkl"
 
     def get_chart_cache(self, cache_key: str) -> Optional[dict]:
         """读取 cache_key 对应的图表缓存条目; 不存在或损坏返回 None。
@@ -69,7 +80,7 @@ class _ChartDataCacheMixin:
             )
             return None
 
-    def set_chart_cache(self, cache_key: str, entry: dict) -> Optional[Future]:
+    def set_chart_cache(self, cache_key: str, entry: dict | ChartCacheSnapshot) -> Optional[Future]:
         """提交原子化写入，返回实际文件写入的完成凭据。
 
         提交失败记日志；异步失败保留在 Future 中，由调用方记录，RAM 仍有副本。
@@ -82,8 +93,9 @@ class _ChartDataCacheMixin:
                 invalidation = marker.read_bytes()
             except FileNotFoundError:
                 invalidation = None
+            snapshot = entry if isinstance(entry, ChartCacheSnapshot) else ChartCacheSnapshot(entry)
             written = self._atomic_write_pickle(
-                path, entry, suppress_errors=False, durable=invalidation is not None,
+                path, snapshot, suppress_errors=False, durable=invalidation is not None,
                 publication_lock=path.with_suffix(path.suffix + ".lock"),
             )
             if invalidation is None:

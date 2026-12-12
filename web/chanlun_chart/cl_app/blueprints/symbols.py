@@ -50,6 +50,7 @@ def _env_float(key: str, default: float) -> float:
     except (TypeError, ValueError):
         return default
 
+import msgspec
 from flask import Blueprint, jsonify, render_template, request
 from flask_login import login_required
 
@@ -96,9 +97,8 @@ MARKETS = [
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 500
 
-# 缓存 ``_apply_market_filter`` 的结果 (TTL 60s), 避免每次请求重跑 11k 条正则/type 检查。
-# fingerprint 基于 items 数量 + 首/中/尾 code 的 12-char md5，配合 ETag 304 短路重复请求。
-_market_filtered_cache: Dict[str, Tuple[List[dict], str, float]] = {}
+# 目录按批次替换。旧目录不得在更名或缩小范围后继续命中。
+_market_filtered_cache: Dict[str, Tuple[List[dict], List[dict], str, float]] = {}
 _market_filtered_lock = threading.Lock()
 _MARKET_FILTERED_TTL = 60.0
 
@@ -114,29 +114,13 @@ class CatalogUnavailable(RuntimeError):
 
 
 def _items_fingerprint(items: List[dict]) -> str:
-    """快速 fingerprint: 不对 11k 条做完整 md5, 取 count + 首/中/尾 code."""
-    if not items:
-        return "0"
-    n = len(items)
-    parts = [
-        str(n),
-        items[0].get("code", ""),
-        items[n // 2].get("code", ""),
-        items[-1].get("code", ""),
-    ]
-    return hashlib.md5("|".join(parts).encode()).hexdigest()[:12]
+    """列表中的更名、拼音、代码或顺序变化都应使浏览器重新拉取。"""
+    visible = [(s.get("code", ""), s.get("name", ""), s.get("pinyin_initials", "")) for s in items]
+    return hashlib.sha256(msgspec.json.encode(visible)).hexdigest()
 
 
 def _get_market_filtered_stocks(market: str) -> Tuple[List[dict], str]:
-    """带 TTL 缓存的 (filtered_list, fingerprint).
-
-    cache miss / expired 时:
-    1. 调 ``get_cached_processed_stocks`` 取原始列表
-    2. 跑 ``_apply_market_filter`` (a 股 type 过滤 + us 黑名单正则)
-    3. 计算 fingerprint, 写回缓存
-    """
-    # “冷目录”是一种loading/error状态，永远不可能成为一个成功的空列表。
-    # 此读取可能安排现有的有上限加载器，但不会等待提供者I/O，并且在仍处于加载状态时不会保留一个空的过滤缓存。
+    """只复用同一份市场目录的过滤结果，未就绪时不缓存空列表。"""
     try:
         raw = get_cached_processed_stocks(market, allow_sync_fallback=False)
     except Exception:
@@ -145,26 +129,23 @@ def _get_market_filtered_stocks(market: str) -> Tuple[List[dict], str]:
         with _market_filtered_lock:
             _market_filtered_cache.pop(market, None)
         raise CatalogUnavailable(get_symbol_readiness(market))
-    now = time.time()
+    now = time.monotonic()
     with _market_filtered_lock:
         cached = _market_filtered_cache.get(market)
-        if cached and now - cached[2] < _MARKET_FILTERED_TTL:
-            return cached[0], cached[1]
+        if cached and cached[0] is raw and now - cached[3] < _MARKET_FILTERED_TTL:
+            return cached[1], cached[2]
 
     filtered = _apply_market_filter(market, raw)
     fp = _items_fingerprint(filtered)
     with _market_filtered_lock:
-        _market_filtered_cache[market] = (filtered, fp, now)
+        _market_filtered_cache[market] = (raw, filtered, fp, now)
     return filtered, fp
 
 
 def _build_response_etag(
     market_fp: str, q: str, page: int, page_size: int, return_all: bool
 ) -> str:
-    """ETag: 市场数据 fingerprint + 请求参数，任一变化 ETag 即变。
-
-    用 weak ETag (W/) 是因 fingerprint 不是字节精确的内容 hash，仅近似。
-    """
+    """以目录内容和查询参数生成弱 ETag。"""
     raw = f"{market_fp}|{q}|{page}|{page_size}|{int(return_all)}"
     return f'W/"{hashlib.md5(raw.encode()).hexdigest()[:16]}"'
 
@@ -274,7 +255,7 @@ def symbols_list():
         return resp
 
     # ETag 检查在过滤/分页之前：同一参数组合命中即 304，服务端跳过 query 扫描和切片
-    etag = _build_response_etag(market_fp, query, page, page_size, return_all)
+    etag = _build_response_etag(f"{market}:{market_fp}", query, page, page_size, return_all)
     if request.headers.get("If-None-Match") == etag:
         resp = jsonify()
         resp.status_code = 304

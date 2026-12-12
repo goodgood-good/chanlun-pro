@@ -40,7 +40,7 @@ function fixture(fetcher,phone=false){
     URLSearchParams,Date:FixtureDate,AbortController,WorkspaceDevice:{isPhone:phone},
     setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:()=>{},
     fetch:(url,options)=>{requests.push({url,options});return fetcher(url,options);}};
-  vm.runInNewContext(source,context);return {get,requests,timers,tabs,panels,
+  vm.runInNewContext(source,context);return {get,requests,timers,tabs,panels,document:context.document,
     advance:ms=>{clock.now+=ms;},setHidden:value=>{context.document.hidden=value;}};
 }
 function dispatch(url,data=listing()){
@@ -249,6 +249,23 @@ test('three period images do not imply the requested history range is already co
   assert.match(text(ui.get('notifications-list')),/历史范围待补齐/);
   assert.doesNotMatch(text(ui.get('notifications-list')),/部分图 · 缺 /);
   assert.match(text(ui.get('notification-detail-content')),/历史范围尚未完成：1m/);
+});
+
+test('polling keeps selected buttons and restores focus after unrelated delivery updates',async()=>{
+  let data=listing([row('a'),row('b')]);
+  const ui=fixture(async url=>dispatch(url,data));await settle();await settle();
+  const selected=ui.get('notifications-list').children[1];
+  selected.handlers.click();await settle();
+  ui.document.activeElement=selected;
+  const poll=ui.timers.find(timer=>timer.ms===5000).fn;
+  await poll();await settle();
+  assert.equal(ui.get('notifications-list').children[1],selected);
+  assert.equal(selected['aria-pressed'],'true');
+  data=listing([row('c'),row('a'),row('b')]);
+  await poll();await settle();
+  const moved=ui.get('notifications-list').children[2];
+  assert.equal(moved.dataset.notificationId,'b');
+  assert.equal(moved.focused,true);
 });
 
 test('background refresh preserves the selected detail, page and chart element',async()=>{

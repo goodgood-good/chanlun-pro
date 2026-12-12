@@ -2133,6 +2133,27 @@ test('watchlist quotes start before screening results and one slow market cannot
   assert.equal(ui.get('watch-list').children[1].children[1].children[1].textContent,'-1.00%');
 });
 
+test('quote refresh preserves watch buttons and only redraws changed prices',async()=>{
+  const latest=withCandidate(),code=latest.candidates[0].code;
+  const second='SH.600999';
+  let price=12;
+  const ui=page(async(url)=>{
+    if(url==='/get_zixuan_groups/a')return response([{name:'我的关注'}]);
+    if(url.startsWith('/get_zixuan_stocks/a/'))return response({data:[{market:'a',code},{market:'a',code:second}]});
+    if(url==='/ticks')return response({ticks:[{code,price,rate:1},{code:second,price:10,rate:0}]});
+    return dispatch(latest,url);
+  },undefined,true);await settle();
+  const [first,other]=ui.get('watch-list').children;
+  const unchanged=other.querySelector('.watch-price').children[0];
+  price=14;ui.advance(15000);await ui.timers[1]();await settle();
+  assert.equal(ui.get('watch-list').children[0],first);
+  assert.equal(ui.get('watch-list').children[1],other);
+  assert.equal(other.querySelector('.watch-price').children[0],unchanged);
+  assert.match(first.querySelector('.watch-price').children[0].textContent,/14\.00/);
+  assert.match(ui.get('signal-list').querySelector('.queue-quote').textContent,/14\.00/);
+  assert.match(ui.get('live-quote').textContent,/14\.00/);
+});
+
 test('all watchlist quotes are drained in bounded chunks and an old group cannot keep fetching',async()=>{
   const latest=result(),requested=[];let release,group='large';
   const stocks=Array.from({length:180},(_,i)=>({market:'a',code:'SH.'+String(600000+i)}));

@@ -2656,6 +2656,52 @@ test('standalone and inaccessible-parent charts retain the original transport an
   }
 });
 
+test('a post-startup outage re-arms one fallback and only valid data can end it', () => {
+  const {ChartManager,sb}=loadChartManager();
+  const {widget}=spyWidget();
+  const cm=makeManager(ChartManager,widget,new Map([[RES_KEY,{bars:[{time:1000000}]}]]));
+  const timers=[],intervals=[];
+  sb.setTimeout=(cb,ms)=>{timers.push({cb,ms});return timers.length;};
+  sb.setInterval=(cb,ms)=>{intervals.push({cb,ms});return intervals.length;};
+  let pulses=0;
+  cm.udf_datafeed._dataPulseProvider={_updateData(){pulses++;}};
+  const {es,fire,applyCalls}=openStream(cm,sb);
+  const data={s:'ok',t:[700,1000],c:[10,11]};
+  fire(data);
+  timers[0].cb();
+  assert.equal(intervals.length,0);
+  es.onerror();es.onerror();
+  assert.equal(timers.length,2);
+  assert.equal(timers[1].ms,12000);
+  timers[1].cb();
+  assert.equal(intervals[0].ms,6000);
+  fire({s:'error'});fire({s:'ok',t:[],c:[]});fire({s:'ok',t:[1000],c:[]});
+  assert.equal(applyCalls.length,1);
+  sb.navigator.onLine=false;intervals[0].cb();assert.equal(pulses,0);
+  sb.navigator.onLine=true;intervals[0].cb();assert.equal(pulses,1);
+  fire(data);intervals[0].cb();
+  assert.equal(pulses,1,'a cleared but queued timer cannot issue another request');
+  assert.equal(applyCalls.length,2);
+  es.onerror();cm._disposed=true;timers.at(-1).cb();cm._openSseStream();
+  assert.equal(intervals.length,1);
+  assert.equal(cm._sse,null);
+});
+
+test('an EventSource constructor failure falls back without a dangling stream',()=>{
+  const {ChartManager,sb}=loadChartManager();
+  const cm=makeManager(ChartManager,{symbolInterval:()=>({symbol:'a:SH.000001',interval:'5'})},new Map());
+  sb.EventSource=function(){throw Error('offline');};
+  sb.console={...console,warn(){}};
+  let timer;
+  sb.setInterval=cb=>{timer=cb;return 15;};
+  let pulses=0;
+  cm.udf_datafeed._dataPulseProvider={_updateData(){pulses++;}};
+  cm._openSseStream();timer();
+  assert.equal(pulses,1);
+  cm._closeSseStream();timer();
+  assert.equal(pulses,1);
+});
+
 test('hidden page releases its SSE and fallback timers without clearing valid chart evidence', () => {
   const { ChartManager, sb } = loadChartManager();
   const { widget, calls } = spyWidget();

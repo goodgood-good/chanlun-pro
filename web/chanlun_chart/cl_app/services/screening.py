@@ -25,8 +25,7 @@ from chanlun.screening.rules import (
 )
 from chanlun.screening.runner import DIRECT_STRATEGY
 from chanlun.screening.calculation_revision import source_revision
-from chanlun.persistence.state_snapshot import write_json
-from chanlun.persistence.state_snapshot import read_state_json
+from chanlun.persistence.state_snapshot import decode_json, read_state_json, write_json
 from chanlun.screening.cache import REPLAY_CHECKS
 from chanlun.screening.evaluation import SEMANTIC_REASON_LABELS
 from chanlun.screening.evidence import (
@@ -50,9 +49,6 @@ from . import screening_result_storage
 from .screening_ownership import (
     REASON_LABELS as OWNERSHIP_REASON_LABELS, SourceOwnershipConflict, require_unique_actions,
 )
-
-_RESULT_CACHE_SCHEMA = screening_result_storage.SCHEMA
-_RESULT_CACHE_FILE = screening_result_storage.FILENAME
 
 
 def _report_start_followup_failure(run_id, phase, error):
@@ -86,25 +82,24 @@ def all_periods_failed(result):
     return result.get('error_count',0)>=result['total']
 
 
-def _result_reader_revision():
+def _result_reader_revision(runtime_revision):
     """版本仅解释已保存的筛选运行代码。
 
     一个生成器变化会使运行变得过时。结果缓存也包含source_current，因此之前已验证的载荷无法重新发布该运行。
     磁盘存储有自己的缓存键；其维护不能改变已保存的信号是否被接受，也不能通过重新验证强制刷新实时池。
     """
-    from chanlun.screening.calculation_revision import runtime_source_files, source_digest
+    from chanlun.screening.calculation_revision import source_digest
 
     project = Path(__file__).resolve().parents[4]
     files = [Path(__file__).resolve(),
              Path(__file__).with_name("screening_progress.py"),
              Path(__file__).with_name("screening_ownership.py"),
              Path(__file__).with_name("historical_native_pool.py")]
-    # 运行中的进程按启动时的规则解释证据。
-    files.extend(runtime_source_files(project / "src" / "chanlun", project))
-    return source_digest(files, project)
+    # 一次核对只读取一遍运行源码，保证选股和证据读取使用同一个版本。
+    return source_digest(files, project, prefix=runtime_revision.encode("ascii"))
 
 
-_RESULT_READER_REVISION = _result_reader_revision()
+_RESULT_READER_REVISION = _result_reader_revision(source_revision())
 
 
 def validate_settings(body, *, max_codes=100):
@@ -210,10 +205,11 @@ class ScreeningManager:
         self._results_key = None
         self._results_future = None
         self._progressive_results = None
+        self._committed_cursor = {}
         self._process = None
-        self._revision = None
+        self._revision_lock = threading.Lock()
         self._revision_checked = None
-        self._current_reader_revision = None
+        self._versions = (None, None)
         self._now = now or (lambda: datetime.now(CN))
 
     @property
@@ -250,23 +246,24 @@ class ScreeningManager:
         """
         state = self._runtime_source_status()
         # 通知验证器不得将新生成的磁盘版本视为该进程实际已加载的代码版本。
-        return {"current_source_revision": self._revision if state['runtime_current'] else None}
+        return {"current_source_revision": state['current_source_revision'] if state['runtime_current'] else None}
 
     def _runtime_source_status(self, *, force=False):
-        checked = time.monotonic()
-        if force or self._revision_checked is None or checked - self._revision_checked >= 5:
-            self._revision = source_revision()
-            try:
-                self._current_reader_revision = _result_reader_revision()
-            except OSError:
-                self._current_reader_revision = None
-            self._revision_checked = time.monotonic()
-        current = self._current_reader_revision == _RESULT_READER_REVISION
-        return {'current_source_revision': self._revision, 'result_reader_revision': _RESULT_READER_REVISION,
-                'current_reader_revision': self._current_reader_revision,
+        with self._revision_lock:
+            if force or self._revision_checked is None or time.monotonic() - self._revision_checked >= 5:
+                try:
+                    revision = source_revision()
+                    self._versions = revision, _result_reader_revision(revision)
+                except OSError:
+                    self._versions = None, None
+                self._revision_checked = time.monotonic()
+            revision, reader = self._versions
+        current = reader == _RESULT_READER_REVISION
+        return {'current_source_revision': revision, 'result_reader_revision': _RESULT_READER_REVISION,
+                'current_reader_revision': reader,
                 'runtime_current': current, 'restart_required': not current,
                 'runtime_message': '' if current else ('选股规则文件暂不可核对，请恢复文件后重启应用。'
-                    if self._current_reader_revision is None else '运行中的选股服务尚未加载新版规则，请重启应用后复核结果。')}
+                    if reader is None else '运行中的选股服务尚未加载新版规则，请重启应用后复核结果。')}
 
     def _status(self, directory, *, scheduler=False):
         """读取一个已固定运行；并发启动可能改变 latest.json。"""
@@ -304,7 +301,7 @@ class ScreeningManager:
         if not scheduler:
             state["evidence_version"] = evidence_version(directory)
         state.update(runtime)
-        state["source_current"] = bool(runtime['runtime_current'] and state.get("source_revision")) and state["source_revision"] == self._revision
+        state["source_current"] = bool(runtime['runtime_current'] and state.get("source_revision")) and state["source_revision"] == runtime["current_source_revision"]
         # 源代码的更换会导致内容的再次使用变得不可行，但是，一旦某个本地化版本经过验证，它仍然可以在其“截止时间”之后继续被审查。
         settings = state.get("settings", {})
         state["frozen_native_review"] = bool(
@@ -316,7 +313,7 @@ class ScreeningManager:
         )
         if state['frozen_native_review']:
             from .screening_refresh_schedule import deferred_for
-            state['refresh_at_next_schedule'] = deferred_for(directory, state, self._revision)
+            state['refresh_at_next_schedule'] = deferred_for(directory, state, runtime["current_source_revision"])
         if not scheduler:
             state.update(self._freshness(state))
             state['storage_capacity']=storage_snapshot(self.root)
@@ -521,14 +518,15 @@ class ScreeningManager:
         pinned = {**state, "completed": min(completed, after_completed + limit),
                   "frozen_native_review": False}
         try:
-            result = self._read_results(directory, pinned, after_completed=after_completed)
+            result = self._read_results(directory, pinned, after_completed=after_completed,
+                                        record_cursor=self._committed_cursor)
             if state.get('source_current') is not False and result.get('results_through')!=pinned['completed']:
                 raise ValueError('committed record count mismatch')
         except (OSError,ValueError,TypeError,KeyError,AttributeError,EOFError) as exc:
             raise MonitorResultsReadError(state.get('run_id'),type(exc).__name__) from exc
         return {**result, "completed": completed}
 
-    def _read_results(self, directory, state, *, after_completed=0, record_offset=0):
+    def _read_results(self, directory, state, *, after_completed=0, record_offset=0, record_cursor=None):
         frozen_native_review = state.get("frozen_native_review") is True
         if state.get("source_current") is False and not frozen_native_review:
             # 之前那些递归点运行的结果不得被重新发布为实时中心提示信息，也不得在每个工作台刷新时再次显示。
@@ -549,20 +547,11 @@ class ScreeningManager:
         lifetime_exclusions = 0
         policy_exclusions = 0
         frozen_nonholdings = None
-        if directory is not None and (directory / "results.jsonl").exists():
-            # 只追加的 JSONL 可以以未完成的半行结束。
-            committed = state.get("completed")
-            for index, line in record_lines(directory, committed, after_completed, record_offset):
-                # 工作进程先追加结果行，再发布对应进度。
-                # 在此状态快照之后附加的行属于下一个轮询周期的数据。
-                if committed is not None and index >= committed:
-                    break
-                if index < after_completed:
-                    continue
-                # 并发追加可能在中文UTF-8字符中间结束。仅解码以换行符终止并已提交的记录。
-                if not line.endswith(b"\n"):
-                    continue
-                item = json.loads(line)
+        if directory is not None:
+            # record_lines 仅交付已经提交且以换行结尾的完整记录。
+            for index, line in record_lines(directory, state.get("completed"), after_completed, record_offset,
+                                            cursor=record_cursor):
+                item = decode_json(line)
                 processed_symbols.append({"market": item.get("market", "a"), "code": item["code"]})
                 requested = item.get('requested_frequencies', [])
                 processed_periods.extend({**processed_symbols[-1], 'frequency':frequency}

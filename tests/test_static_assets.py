@@ -2,7 +2,32 @@ import gzip
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from cl_app.services.static_precompress import gzip_is_current, precompress_directory
+from cl_app.services.static_precompress import gzip_is_current, precompress_directory, static_asset_token
+
+
+def test_template_version_sees_asset_changes_but_ignores_tests_and_gzip_files(tmp_path):
+    original = static_asset_token(tmp_path)
+    source = tmp_path / "js" / "tools" / "chart.js"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"1" * 1500)
+    first = static_asset_token(tmp_path)
+    assert first != original
+    ignored = tmp_path / "js" / "__tests__" / "only.test.js"
+    ignored.parent.mkdir()
+    ignored.write_text("test", encoding="utf-8")
+    assert precompress_directory(tmp_path)[:2] == (1, 0)
+    assert static_asset_token(tmp_path) == first
+    previous = source.stat().st_mtime_ns - 2_000_000_000
+    os.utime(source, ns=(previous, previous))
+    rolled_back = static_asset_token(tmp_path)
+    assert rolled_back != first
+    source.write_bytes(b"2" * 1501)
+    os.utime(source, ns=(previous, previous))
+    assert static_asset_token(tmp_path) != rolled_back
+    source.unlink()
+    assert static_asset_token(tmp_path) == original
+    (tmp_path / "favicon.ico").write_bytes(b"icon")
+    assert static_asset_token(tmp_path) != original
 
 
 def test_startup_compresses_only_browser_assets(tmp_path):
@@ -49,6 +74,12 @@ def test_runtime_cache_refreshes_when_source_is_rolled_back(tmp_path):
     assert precompress_directory(static, cache)[:2] == (1, 0)
     assert gzip.decompress(variant.read_bytes()) == script.read_bytes()
     assert precompress_directory(static, cache)[:2] == (0, 1)
+    script.write_bytes(b"3" * 1700)
+    os.utime(script, ns=(previous_time, previous_time))
+    assert not gzip_is_current(script, variant, mirrored=True)
+    assert precompress_directory(static, cache)[:2] == (1, 0)
+    assert gzip.decompress(variant.read_bytes()) == script.read_bytes()
+    assert gzip_is_current(script, variant, mirrored=True)
 
 def test_interactive_charts_preload_kdj_and_macd_from_the_shared_template():
     from html.parser import HTMLParser

@@ -1,14 +1,33 @@
-"""按行情来源确定美股日内 K 线的时间标签，保留原始时间戳。"""
+"""图表时间轴、行情标签和等长数值列。"""
+
+from chanlun.tools.log_util import LogUtil
 
 _US_FREQUENCIES = frozenset({"1m", "5m", "30m"})
 _LABELS = ("start", "end")
+CHART_ARRAY_FIELDS = (
+    "t", "o", "h", "l", "c", "v",
+    "macd_dif", "macd_dea", "macd_hist", "macd_area",
+    "higher_macd_dif", "higher_macd_dea", "higher_macd_hist",
+    "higher_macd_raw_dif", "higher_macd_raw_dea", "higher_macd_raw_hist",
+)
+
+
+def align_value_columns_to_t(chart_data, symbol="", resolution=""):
+    """按时间轴截断或补齐非空数值列，缺列和空列仍表示无数据。"""
+    size = len(chart_data.get("t") or [])
+    for field in CHART_ARRAY_FIELDS[1:]:
+        values = chart_data.get(field) or []
+        if values and len(values) != size:
+            LogUtil.warning("[chart] 列 %s 长 %s != t %s，已对齐 %s %s",
+                            field, len(values), size, symbol, resolution)
+            chart_data[field] = list(values[:size]) + [None] * max(0, size - len(values))
 
 
 def chart_bar_time_fields(chart_data):
     label = chart_data.get("bar_time_label")
     if label is None:
         return {}
-    if label not in ("start", "end"):
+    if label not in _LABELS:
         raise ValueError("chart bar_time_label must be start or end")
     return {"bar_time_label": label}
 

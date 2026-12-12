@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from chanlun.core.centers import center_sources_known
 from chanlun.core.macd_htf import _comparison_leg, compare_comparison_legs
 from chanlun.core.point_evidence import (
-    POINT_EVIDENCE_VERSION, _center_turn, _source_context, _turn_context, comparison_ranges,
+    POINT_EVIDENCE_VERSION, _center_turn, _source_context, _turn_prefixes, comparison_ranges,
     evaluate_source_turn, source_point_ownership, terminal_center_pair,
 )
 from chanlun.core.types.structure import (
@@ -347,10 +347,7 @@ def build_source_turn_points(source, strength):
         return []
     earliest = sorted(pivot['end'] for pivot in context.centers.values())[1] + 3
     points = []
-    from chanlun.core.center_scan import MinimumCenterScanner
-    scanner = MinimumCenterScanner()
-    for end in range(earliest, len(context.units) + 1):
-        prefix = _turn_context(context, end, scanner=scanner)
+    for end, prefix in _turn_prefixes(context, earliest):
         pair = terminal_center_pair(prefix)
         if pair is None:
             continue

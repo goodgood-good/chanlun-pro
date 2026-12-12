@@ -541,6 +541,41 @@ function Abort-AfterWebStop {
     exit 1
 }
 
+function Confirm-WebDeployment {
+    param([int]$ReadyProcessId, [string]$ReadyRevision)
+
+    $verifyOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $verifyScript `
+        -ProjectRoot $ProjectRoot -HealthUri $healthUri -ExpectedRevision $ReadyRevision `
+        -ExpectedSourceRevision $sourceRevision -ExpectedProcessId $ReadyProcessId -SkipFreshnessCheck 2>&1
+    $verifyExit = $LASTEXITCODE
+    foreach ($line in $verifyOutput) { Log ('deploy verify: {0}' -f $line) }
+    if ($verifyExit -ne 0) {
+        Log ('ERROR: deployment verification failed; preserving ready PID={0}' -f $ReadyProcessId)
+        Log '===== web restart ABORTED ====='
+        exit 1
+    }
+    try {
+        Write-WatchdogDeploymentScope -Path $watchdogScopePath -Port $webPort `
+            -FullSymbolCatalogEnabled $EnableFullSymbolCatalog.IsPresent
+    } catch {
+        Log ('ERROR: unable to persist watchdog deployment scope: {0}' -f $_.Exception.Message)
+        Log '===== web restart ABORTED ====='
+        exit 1
+    }
+    if ($SkipWatchdog) { return }
+
+    # 部署锁内仅替换脚本、项目和端口全部匹配的看护进程。
+    $existingWatchdogs = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+        Where-Object {
+            $_.ProcessId -ne $PID -and
+                (Test-WebWatchdogCommand -CommandLine $_.CommandLine -ProjectRoot $ProjectRoot -Port $webPort)
+        }
+    foreach ($existingWatchdog in $existingWatchdogs) {
+        Stop-Process -Id $existingWatchdog.ProcessId -Force -ErrorAction Stop
+        Log ('stopped superseded web watchdog PID={0}' -f $existingWatchdog.ProcessId)
+    }
+}
+
 Log '===== web restart START ====='
 
 # 在停止任何进程前校验全部网页服务前置条件。
@@ -912,71 +947,9 @@ if (Test-CurrentProcessElevated) {
         }
 
         Log ('web project ready under limited token PID={0}; open {1}' -f $handoffPid, $healthUri)
-        $handoffRevision = [string]$handoffHealth.revision
-        $verifyOutput = & powershell.exe `
-            -NoProfile `
-            -ExecutionPolicy Bypass `
-            -File $verifyScript `
-            -ProjectRoot $ProjectRoot `
-            -HealthUri $healthUri `
-            -ExpectedRevision $handoffRevision `
-            -ExpectedSourceRevision $sourceRevision `
-            -ExpectedProcessId $handoffPid `
-            -SkipFreshnessCheck 2>&1
-        $verifyExit = $LASTEXITCODE
-        foreach ($line in $verifyOutput) { Log ('deploy verify: {0}' -f $line) }
-        if ($verifyExit -ne 0) {
-            Log ('ERROR: limited-token deployment verification failed; preserving ready PID={0}' -f $handoffPid)
-            Log '===== web restart ABORTED ====='
-            exit 1
-        }
-        try {
-            Write-WatchdogDeploymentScope `
-                -Path $watchdogScopePath `
-                -Port $webPort `
-                -FullSymbolCatalogEnabled $EnableFullSymbolCatalog.IsPresent
-        } catch {
-            Log ('ERROR: unable to persist watchdog deployment scope: {0}' -f $_.Exception.Message)
-            Log '===== web restart ABORTED ====='
-            exit 1
-        }
+        Confirm-WebDeployment -ReadyProcessId $handoffPid -ReadyRevision $handoffHealth.revision
         if (-not $SkipWatchdog) {
-            # 交接子进程启动 Web 后即退出。核对并替换陈旧的守护实例，再由已安装的受限计划任务读取前面持久化的范围，
-            # 确保 Web 及其恢复过程均以普通用户权限执行。
-            $watchdogScriptToken = '-File {0}' -f $watchdogScript
-            $watchdogRootToken = '-ProjectRoot {0}' -f $ProjectRoot
-            $watchdogPortToken = '-WebPort {0}' -f $webPort
-            $existingWatchdogs = @(
-                Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
-                    Where-Object {
-                        if ([string]::IsNullOrWhiteSpace($_.CommandLine)) {
-                            return $false
-                        }
-                        $unquotedCommandLine = $_.CommandLine.Replace('"', '')
-                        return (
-                            $_.ProcessId -ne $PID -and
-                            $unquotedCommandLine.IndexOf(
-                                $watchdogScriptToken,
-                                [StringComparison]::OrdinalIgnoreCase
-                            ) -ge 0 -and
-                            $unquotedCommandLine.IndexOf(
-                                $watchdogRootToken,
-                                [StringComparison]::OrdinalIgnoreCase
-                            ) -ge 0 -and
-                            $unquotedCommandLine.IndexOf(
-                                $watchdogPortToken,
-                                [StringComparison]::OrdinalIgnoreCase
-                            ) -ge 0
-                        )
-                    }
-            )
-            foreach ($existingWatchdog in $existingWatchdogs) {
-                Stop-Process `
-                    -Id $existingWatchdog.ProcessId `
-                    -Force `
-                    -ErrorAction Stop
-                Log ('stopped superseded web watchdog PID={0}' -f $existingWatchdog.ProcessId)
-            }
+            # 计划任务读取已经持久化的部署范围，以普通用户权限恢复服务。
             $watchdogInstallOutput = & powershell.exe `
                 -NoProfile `
                 -ExecutionPolicy Bypass `
@@ -1054,60 +1027,8 @@ if (-not $healthy) {
 }
 Log ('web project ready PID={0}; open {1}' -f $startedProcess.Id, $healthUri)
 
-$verifyOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $verifyScript -ProjectRoot $ProjectRoot -HealthUri $healthUri -ExpectedRevision $deploymentRevision -ExpectedSourceRevision $sourceRevision -ExpectedProcessId $startedProcess.Id -SkipFreshnessCheck 2>&1
-$verifyExit = $LASTEXITCODE
-foreach ($line in $verifyOutput) { Log ('deploy verify: {0}' -f $line) }
-if ($verifyExit -ne 0) {
-    Log ('ERROR: deployment verification failed; preserving ready PID={0}' -f $startedProcess.Id)
-    Log '===== web restart ABORTED ====='
-    exit 1
-}
-try {
-    Write-WatchdogDeploymentScope `
-        -Path $watchdogScopePath `
-        -Port $webPort `
-        -FullSymbolCatalogEnabled $EnableFullSymbolCatalog.IsPresent
-} catch {
-    Log ('ERROR: unable to persist watchdog deployment scope: {0}' -f $_.Exception.Message)
-    Log '===== web restart ABORTED ====='
-    exit 1
-}
+Confirm-WebDeployment -ReadyProcessId $startedProcess.Id -ReadyRevision $deploymentRevision
 if (-not $SkipWatchdog) {
-    # 守护进程携带本次部署的范围配置。沿用旧实例会在故障恢复时重新使用旧参数。持有部署互斥锁时，只替换根目录和端口都匹配的实例。
-    $watchdogScriptToken = '-File {0}' -f $watchdogScript
-    $watchdogRootToken = '-ProjectRoot {0}' -f $ProjectRoot
-    $watchdogPortToken = '-WebPort {0}' -f $webPort
-    $existingWatchdogs = @(
-        Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
-            Where-Object {
-                if ([string]::IsNullOrWhiteSpace($_.CommandLine)) {
-                    return $false
-                }
-                $unquotedCommandLine = $_.CommandLine.Replace('"', '')
-                return (
-                    $_.ProcessId -ne $PID -and
-                    $unquotedCommandLine.IndexOf(
-                        $watchdogScriptToken,
-                        [StringComparison]::OrdinalIgnoreCase
-                    ) -ge 0 -and
-                    $unquotedCommandLine.IndexOf(
-                        $watchdogRootToken,
-                        [StringComparison]::OrdinalIgnoreCase
-                    ) -ge 0 -and
-                    $unquotedCommandLine.IndexOf(
-                        $watchdogPortToken,
-                        [StringComparison]::OrdinalIgnoreCase
-                    ) -ge 0
-                )
-            }
-    )
-    foreach ($existingWatchdog in $existingWatchdogs) {
-        Stop-Process `
-            -Id $existingWatchdog.ProcessId `
-            -Force `
-            -ErrorAction Stop
-        Log ('stopped superseded web watchdog PID={0}' -f $existingWatchdog.ProcessId)
-    }
     $watchdogArguments = @(
         '-NoProfile',
         '-ExecutionPolicy',
@@ -1137,7 +1058,8 @@ if (-not $SkipWatchdog) {
         try {
             $heartbeat = Get-Content -LiteralPath (Join-Path $watchdogStateRoot 'heartbeat.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             $activeWatchdog = Get-CimInstance Win32_Process -Filter ('ProcessId={0}' -f [int]$heartbeat.watchdog_pid)
-            $watchdogReady = ($null -ne $activeWatchdog -and $activeWatchdog.CommandLine -like ('*' + $watchdogScript + '*') -and
+            $watchdogReady = ($null -ne $activeWatchdog -and
+                (Test-WebWatchdogCommand -CommandLine $activeWatchdog.CommandLine -ProjectRoot $ProjectRoot -Port $webPort) -and
                 [int]$heartbeat.app_pid -eq $startedProcess.Id -and $heartbeat.status -eq 'healthy' -and
                 ((Get-Date) - [datetime]$heartbeat.observed_at).TotalSeconds -lt 30)
         } catch { $watchdogReady = $false }

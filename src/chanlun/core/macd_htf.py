@@ -410,12 +410,13 @@ class CausalPartialHigherMACDCalculator:
         self._last_partial = partial
 
     def _result(self) -> dict:
+        dates = tuple(self.dates)
         return {
             "dif": self.dif,
             "dea": self.dea,
             "hist": self.hist,
-            "dates": tuple(self.dates),
-            "known_at": tuple(self.dates),
+            "dates": dates,
+            "known_at": dates,
             "bucket_keys": tuple(self.keys),
             "algorithm": self.algorithm,
             "source_frequency": self.frequency,

@@ -16,8 +16,7 @@ __tz = pytz.timezone(str(get_localzone()))
 def get_logger(filename=None, level=logging.INFO) -> logging.Logger:
     """获取日志记录器；filename 非空时同时写入文件。重复调用不会重复添加 handler。"""
     log_path = get_data_path() / "logs"
-    if log_path.is_dir() is False:
-        log_path.mkdir(parents=True)
+    log_path.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(f"{filename}")
     logger.setLevel(level)
     fmt = logging.Formatter("%(asctime)s - %(levelname)s : %(message)s")

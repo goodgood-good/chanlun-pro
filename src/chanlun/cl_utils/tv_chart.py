@@ -8,10 +8,47 @@ import pandas as pd
 from chanlun import fun
 from chanlun.core.macd import MACD
 from chanlun.core.macd_htf import interpolate_causal_htf_for_chart
-from chanlun.core.types import Kline
 from chanlun.core.centers import with_geometry_replay
+from chanlun.exchange.kline_completion import bar_epoch_seconds
 from chanlun.tools.log_util import LogUtil
 
+
+def _line_points(line):
+    return [
+        {"time": fun.datetime_to_int(fx.k.date), "price": fx.val}
+        for fx in (line.start, line.end)
+    ]
+
+
+def _chart_bi(bi):
+    locked = bi.is_done()
+    return {
+        "points": _line_points(bi),
+        "linestyle": "0" if locked else "1",
+        "kind": "bi",
+        "state": "locked" if locked else "forming",
+        "locked": locked,
+        "completion_status": bi.completion_status,
+        "completion_is_final": bi.completion_is_final,
+        "selection_pending": bi.selection_pending,
+        "component_index": bi.component_index,
+    }
+
+
+def _chart_xd(xd):
+    locked = bool(xd.is_done())
+    pending = bool(getattr(xd, "selection_pending", False))
+    forming = pending or (not locked and getattr(xd, "forming", False))
+    return {
+        "points": _line_points(xd),
+        "linestyle": "1" if forming else "0",
+        "state": "forming" if forming else "locked" if locked else "formed",
+        "locked": locked,
+        "kind": "xd",
+        "selection_pending": pending,
+        "component_index": getattr(xd, "component_index", 0),
+        "observation_scope_id": getattr(xd, "observation_scope_id", None),
+    }
 
 
 @with_geometry_replay
@@ -40,17 +77,16 @@ def cl_data_to_tv_chart(
     if strict_runtime is None:
         raise TypeError("strict chart runtime is required")
 
-    klines = frame.copy(deep=False)
-    kline_ts = klines["date"].map(fun.datetime_to_int).tolist()
+    kline_ts = bar_epoch_seconds(frame["date"])
     if not _facts_only:
-        kline_cs = klines["close"].tolist()
-        kline_os = klines["open"].tolist()
-        kline_hs = klines["high"].tolist()
-        kline_ls = klines["low"].tolist()
+        kline_cs = frame["close"].tolist()
+        kline_os = frame["open"].tolist()
+        kline_hs = frame["high"].tolist()
+        kline_ls = frame["low"].tolist()
         kline_vs = (
-            klines["volume"].tolist()
-            if "volume" in klines.columns
-            else [0.0] * len(klines)
+            frame["volume"].tolist()
+            if "volume" in frame.columns
+            else [0.0] * len(frame)
         )
 
     def _enabled(name: str) -> bool:
@@ -65,9 +101,10 @@ def cl_data_to_tv_chart(
     bi_chart_data = []
     xd_chart_data = []
     if runtime_available and not _facts_only:
+        bis = strict_cd.get_bis() if _enabled("chart_show_fx") or _enabled("chart_show_bi") else ()
         if _enabled("chart_show_fx"):
             valid_fxs = {}
-            for bi in strict_cd.get_bis():
+            for bi in bis:
                 for fx in (bi.start, bi.end):
                     if fx is not None:
                         valid_fxs[fun.datetime_to_int(fx.k.date)] = fx
@@ -83,72 +120,20 @@ def cl_data_to_tv_chart(
             ]
 
         if _enabled("chart_show_bi"):
-            bi_chart_data = [
-                {
-                    "points": [
-                        {
-                            "time": fun.datetime_to_int(bi.start.k.date),
-                            "price": bi.start.val,
-                        },
-                        {
-                            "time": fun.datetime_to_int(bi.end.k.date),
-                            "price": bi.end.val,
-                        },
-                    ],
-                    "linestyle": "0" if bi.is_done() else "1",
-                    "kind": "bi",
-                    "state": "locked" if bi.is_done() else "forming",
-                    "locked": bi.is_done(),
-                    "completion_status": bi.completion_status,
-                    "completion_is_final": bi.completion_is_final,
-                    "selection_pending": bi.selection_pending,
-                    "component_index": bi.component_index,
-                }
-                for bi in strict_cd.get_bis()
-            ]
+            bi_chart_data = [_chart_bi(bi) for bi in bis]
             bi_chart_data.sort(key=lambda value: value["points"][0]["time"])
 
         if _enabled("chart_show_xd"):
-            xd_chart_data = [
-                {
-                    "points": [
-                        {
-                            "time": fun.datetime_to_int(xd.start.k.date),
-                            "price": xd.start.val,
-                        },
-                        {
-                            "time": fun.datetime_to_int(xd.end.k.date),
-                            "price": xd.end.val,
-                        },
-                    ],
-                    "linestyle": (
-                        "1" if getattr(xd, "selection_pending", False) else "0"
-                        if xd.is_done()
-                        else "1"
-                        if getattr(xd, "forming", False)
-                        else "0"
-                    ),
-                    "state": (
-                        "forming" if getattr(xd, "selection_pending", False) else "locked"
-                        if xd.is_done()
-                        else "forming"
-                        if getattr(xd, "forming", False)
-                        else "formed"
-                    ),
-                    "locked": bool(xd.is_done()),
-                    "kind": "xd",
-                    "selection_pending": bool(getattr(xd, "selection_pending", False)),
-                    "component_index": getattr(xd, "component_index", 0),
-                    "observation_scope_id": getattr(xd, "observation_scope_id", None),
-                }
-                for xd in (strict_cd.get_chart_xds() if hasattr(strict_cd, "get_chart_xds") else strict_cd.get_xds())
-            ]
+            if hasattr(strict_cd, "get_chart_xds"):
+                xd_chart_data = strict_cd.get_chart_xds(project=_chart_xd)
+            else:
+                xd_chart_data = [_chart_xd(xd) for xd in strict_cd.get_xds()]
             xd_chart_data.sort(key=lambda value: value["points"][0]["time"])
 
     if runtime_available:
         macd_idx = strict_cd.get_idx()["macd"]
         if any(
-            len(macd_idx.get(name, ())) != len(klines)
+            len(macd_idx.get(name, ())) != len(frame)
             for name in ("dif", "dea", "hist")
         ):
             raise ValueError(
@@ -159,7 +144,7 @@ def cl_data_to_tv_chart(
             {},
         )
         if strict_htf and any(
-            len(strict_htf.get(name, ())) != len(klines)
+            len(strict_htf.get(name, ())) != len(frame)
             for name in ("dif", "dea", "hist")
         ):
             raise ValueError(
@@ -173,20 +158,7 @@ def cl_data_to_tv_chart(
     else:
         # 结构计算失败时绝不启用其他识别引擎；只按固定生产 MACD 参数保留 K 线显示。
         macd = MACD()
-        macd.process_macd(
-            [
-                Kline(
-                    index=index,
-                    date=row["date"],
-                    h=float(row["high"]),
-                    l=float(row["low"]),
-                    o=float(row["open"]),
-                    c=float(row["close"]),
-                    a=float(row.get("volume") or 0.0),
-                )
-                for index, row in enumerate(klines.to_dict("records"))
-            ]
-        )
+        macd.process_closes(frame["close"])
         macd_idx = macd.get_results()["macd"]
         strict_htf = {}
         chart_htf = None

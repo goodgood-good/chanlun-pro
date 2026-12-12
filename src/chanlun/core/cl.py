@@ -5,9 +5,10 @@ from __future__ import annotations
 
 from chanlun.core import STRUCTURE_ENGINE
 from copy import copy, deepcopy
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 import datetime
+import math
 import threading
 from functools import wraps
 from typing import Any, List, Union
@@ -27,6 +28,7 @@ from chanlun.core.macd_htf import (
 from chanlun.core import STRUCTURE_REVISION, strict_base_config, strict_base_config_revision
 from chanlun.core.types import BI, CLKline, FX, ICL, Kline, XD
 from chanlun.core.xd_calculator import XdCalculator
+from chanlun.exchange.kline_completion import frame_time_metadata, frequency_to_minutes
 
 
 def _strict_runtime_locked(method):
@@ -176,18 +178,7 @@ class CL(ICL):
     @_strict_runtime_locked
     def process_klines(self, klines: pd.DataFrame, *, last_bar_closed: bool = False):
         """行情快照/增量入口；默认末根仍在形成，历史修订显式重建全部依赖。"""
-        klines = self._validated_frame(klines)
-        replacement = self._history_replacement(klines)
-        if replacement is not None:
-            replacement.attrs.update(klines.attrs)
-            last_bar_closed |= (self._stroke_closed_through is not None and
-                                replacement.date.iloc[-1] <= self._stroke_closed_through)
-            return self.process_klines_batch(replacement, last_bar_closed=last_bar_closed)
-        src_klines = self.kline_processor.process_kline(klines)
-        return self._process_src_klines(
-            src_klines, last_bar_closed=last_bar_closed,
-            bar_close_offset=self._bar_close_offset(klines),
-        )
+        return self._ingest_frame(klines, last_bar_closed, validated_prefix=False)
 
     @_strict_runtime_locked
     def process_klines_batch(self, klines: pd.DataFrame, *, last_bar_closed: bool = True):
@@ -213,81 +204,78 @@ class CL(ICL):
         滑窗或任意旧事实变化，必须丢弃本实例而不能使用此入口。
         """
 
-        src_klines = self.kline_processor.process_kline(self._validated_frame(klines))
-        return self._process_src_klines(
-            src_klines,
-            validated_incremental_prefix=True,
-            last_bar_closed=last_bar_closed,
-            bar_close_offset=self._bar_close_offset(klines),
-        )
+        return self._ingest_frame(klines, last_bar_closed, validated_prefix=True)
 
     @_strict_runtime_locked
     def process_kline_values(
         self, date, open_, high, low, close, volume=0.0, *, bar_closed=False
     ):
-        return self.process_klines(
-            pd.DataFrame(
-                [
-                    dict(
-                        date=pd.Timestamp(date),
-                        open=open_,
-                        high=high,
-                        low=low,
-                        close=close,
-                        volume=volume,
-                    )
-                ]
-            ),
-            last_bar_closed=bar_closed,
+        """单根回放只更新未收盘末根或追加新根，已收盘修订仍走完整的历史核对。"""
+        stamp = pd.Timestamp(date)
+        if pd.isna(stamp) or stamp.tzinfo is None:
+            raise ValueError("source bar timestamps must be timezone-aware and non-null")
+        bars = self.kline_processor.klines
+        prices = (open_, high, low, close)
+        if ((bars and stamp < bars[-1].date)
+                or (self._stroke_closed_through is not None and stamp <= self._stroke_closed_through)
+                or not all(isinstance(v, (int, float)) for v in prices)):
+            frame = pd.DataFrame([dict(
+                date=stamp, open=open_, high=high, low=low, close=close, volume=volume,
+            )])
+            frame.attrs.update(self._source_frame_attrs)
+            return self.process_klines(frame, last_bar_closed=bar_closed)
+        if not all(map(math.isfinite, prices)):
+            raise ValueError("source input OHLC must be finite")
+        label = self._source_frame_attrs.setdefault("bar_time_label", "end")
+        updated = self.kline_processor.process_kline_values(stamp, *prices, volume)
+        return self._process_src_klines(
+            updated, last_bar_closed=bar_closed, validated_incremental_prefix=True,
+            bar_close_offset=self._bar_close_offset(label),
         )
 
-    def _validated_frame(self, frame):
-        # 使用行情源给出的完整 OHLC 和可知时刻，保留集合竞价及周期标签。
-        if frame is not None and not frame.empty:
-            dates = pd.DatetimeIndex(frame["date"])
-            if dates.tz is None or dates.hasnans:
-                raise ValueError(
-                    "source bar timestamps must be timezone-aware and non-null"
-                )
-            values = frame[["open", "high", "low", "close"]].to_numpy(dtype=float)
-            if not np.isfinite(values).all():
-                raise ValueError("source input OHLC must be finite")
-            self._source_frame_attrs = {
-                name: deepcopy(frame.attrs[name])
-                for name in ('source_time_contract', 'source_auxiliary_events') if name in frame.attrs
-            }
-            if isinstance(self._source_frame_attrs.get('source_auxiliary_events'), list):
-                supplied = {int(date.timestamp()) for date in dates}
-                self._source_frame_attrs['source_auxiliary_events'] = [
-                    event for event in self._source_frame_attrs['source_auxiliary_events']
-                    if isinstance(event, dict) and type(event.get('time')) is int and event['time'] in supplied
-                ]
-            self._source_frame_attrs["bar_time_label"] = frame.attrs.get("bar_time_label", "end")
-        return frame
+    def _ingest_frame(self, frame, last_bar_closed, *, validated_prefix):
+        if frame is None or frame.empty:
+            return self
+        dates = pd.DatetimeIndex(frame["date"])
+        if dates.tz is None or dates.hasnans:
+            raise ValueError("source bar timestamps must be timezone-aware and non-null")
+        values = frame[["open", "high", "low", "close"]].to_numpy(dtype=float)
+        if not np.isfinite(values).all():
+            raise ValueError("source input OHLC must be finite")
+        label = frame.attrs.get("bar_time_label", "end")
+        offset = self._bar_close_offset(label)
+        if not validated_prefix:
+            replacement = self._history_replacement(frame, dates)
+            if replacement is not None:
+                replacement.attrs.update(frame.attrs)
+                # 收盘声明只属于本次输入的末根，修订旧行情不能提前确认仍在形成的新根。
+                tail = replacement.date.iloc[-1]
+                closed = (self._stroke_closed_through is not None and tail <= self._stroke_closed_through)
+                closed = closed or (last_bar_closed and tail == dates.max())
+                return self.process_klines_batch(replacement, last_bar_closed=closed)
+        metadata = frame_time_metadata(frame)
+        updated = self.kline_processor.process_kline(frame)
+        if not updated:
+            return self
+        self._source_frame_attrs = {**metadata, "bar_time_label": label}
+        return self._process_src_klines(
+            updated, last_bar_closed=last_bar_closed, validated_incremental_prefix=validated_prefix,
+            bar_close_offset=offset,
+        )
 
-    def _history_replacement(self, frame):
+    def _history_replacement(self, frame, dates):
         """不可信全量/重叠输入先核对历史；已认证的实时入口跳过此O(N)检查。
 
         修订是新历史版本，连同MACD、包含、笔和下游重新建立；缺少的旧行
         不代表删除，显式替换整个观察窗口使用process_klines_batch。
         """
         existing = self.kline_processor.klines
-        if not existing or frame is None or frame.empty:
+        if not existing:
             return None
-        dates = pd.to_datetime(frame.date)
-        last = pd.Timestamp(existing[-1].date)
-        if dates.dt.tz is not None and last.tzinfo is None:
-            last = last.tz_localize(dates.dt.tz)
-        elif dates.dt.tz is None and last.tzinfo is not None:
-            last = last.tz_convert('UTC').tz_localize(None)
+        last = existing[-1].date
         mask = dates < last
         if self._stroke_closed_through is not None:
-            mark = pd.Timestamp(self._stroke_closed_through)
-            if dates.dt.tz is not None and mark.tzinfo is None:
-                mark = mark.tz_localize(dates.dt.tz)
-            elif dates.dt.tz is None and mark.tzinfo is not None:
-                mark = mark.tz_convert('UTC').tz_localize(None)
-            mask |= dates <= mark
+            mask |= dates <= self._stroke_closed_through
         if not mask.any():
             return None
         # 使用同一输入规范化器比较，避免字符串数字、NaN填充等造成假修订。
@@ -305,16 +293,13 @@ class CL(ICL):
         history = pd.DataFrame([dict(date=k.date, open=k.o, high=k.h, low=k.l, close=k.c, volume=k.a)
                                 for k in existing])
         revised = frame.copy()
-        revised['date'] = dates
+        revised['date'] = dates.tz_convert(last.tzinfo)
         return pd.concat([history, revised], ignore_index=True).drop_duplicates(
             'date', keep='last',
         ).sort_values('date').reset_index(drop=True)
 
-    def _bar_close_offset(self, frame):
-        """保留源坐标的同时记录实际分钟收盘价。"""
-        from chanlun.exchange.kline_completion import frequency_to_minutes
-
-        label = frame.attrs.get("bar_time_label", "end")
+    def _bar_close_offset(self, label):
+        """保留源坐标，同时按起止标签计算实际收盘时刻。"""
         if label not in {"start", "end"}:
             raise ValueError("bar_time_label must be start or end")
         minutes = frequency_to_minutes(self.frequency)
@@ -444,6 +429,7 @@ class CL(ICL):
     def get_klines(self) -> List[Any]:
         return self.get_cl_klines()
 
+    @_strict_runtime_locked
     def get_cl_klines(self) -> List[CLKline]:
         return list(self.cl_kline_processor.cl_klines)
 
@@ -473,11 +459,12 @@ class CL(ICL):
         return deepcopy(self.xd_calculator.xds)
 
     @_strict_runtime_locked
-    def get_chart_xds(self) -> List[XD]:
-        """图表可显示待接续范围；正式信号只使用已确认的连续线段。"""
-        return deepcopy(list(self.xd_calculator.xds) + [
+    def get_chart_xds(self, *, project=None):
+        """图表可在锁内提取显示字段，直接请求线段时仍返回独立副本。"""
+        lines = list(self.xd_calculator.xds) + [
             xd for observation in self.stroke_observations.observations for xd in observation.segments
-        ])
+        ]
+        return deepcopy(lines) if project is None else [project(line) for line in lines]
 
     @_strict_runtime_locked
     def get_segment_construction_state(self):
@@ -500,7 +487,8 @@ class CL(ICL):
         remaining = pens[tail.start_index:]
         first = remaining[0]
         start_time = first.start.k.date
-        source = [bar for bar in self.kline_processor.klines if bar.date >= start_time]
+        bars = self.kline_processor.klines
+        source = bars[bisect_left(bars, start_time, key=lambda bar: bar.date):]
         if not source:
             return result
         reason = tail.projection_reason or tail.reason

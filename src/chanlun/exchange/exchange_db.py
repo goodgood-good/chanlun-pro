@@ -71,19 +71,7 @@ class ExchangeDB(Exchange):
                 "15m": "15m",
                 "5m": "5m",
             }
-        elif self.market == Market.FUTURES.value:
-            return {
-                "w": "W",
-                "d": "D",
-                "120m": "2H",
-                "60m": "1H",
-                "30m": "30m",
-                "15m": "15m",
-                "10m": "10m",
-                "5m": "5m",
-                "1m": "1m",
-            }
-        elif self.market == Market.NY_FUTURES.value:
+        elif self.market in (Market.FUTURES.value, Market.NY_FUTURES.value):
             return {
                 "w": "W",
                 "d": "D",
@@ -126,19 +114,10 @@ class ExchangeDB(Exchange):
         end_date: str = None,
         args=None,
     ) -> Union[pd.DataFrame, None]:
-        if args is None:
-            args = {}
-
-        limit = 5000
-        if "limit" in args.keys():
-            limit = args["limit"]
-        order = "desc"
-        if "order" in args.keys():
-            order = args["order"]
-
-        # 同时指定起止时间时不限制条数，否则可能截断历史区间
-        if start_date is not None and end_date is not None and "limit" not in args:
-            limit = None
+        args = args or {}
+        # 同时指定起止时间时默认返回完整区间。
+        limit = args.get("limit", None if start_date is not None and end_date is not None else 5000)
+        order = args.get("order", "desc")
         if start_date is not None:
             start_date = fun.str_to_datetime(start_date)
         if end_date is not None:

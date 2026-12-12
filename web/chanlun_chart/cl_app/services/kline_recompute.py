@@ -19,11 +19,13 @@ import json
 import threading
 import time
 from collections import OrderedDict
+from copy import deepcopy
 from typing import Optional
 
 import numpy as np
 import pandas as pd
 
+from chanlun.exchange.kline_completion import bar_epoch_seconds, frame_time_metadata, frequency_to_minutes
 from chanlun.exchange.price_basis import (
     PriceBasisMismatchError,
     copy_price_basis_metadata,
@@ -33,7 +35,7 @@ from chanlun.cl_utils.price_metadata import (
     strict_snapshot_price_metadata,
 )
 from chanlun.tools.log_util import LogUtil
-from .chart_bar_time import chart_bar_time_fields
+from .chart_bar_time import align_value_columns_to_t, chart_bar_time_fields
 
 # 限制并发"全量重算"数量：缠论重算 CPU 密集，多窗口同时全量重算争 CPU/GIL。曾试 1=
 # 完全串行, 但日志证明适得其反——一个慢 full(拉取期 52s)会把后续重算堵在队列上
@@ -92,8 +94,15 @@ def extract_klines_df_from_chart_data(chart_data: dict) -> pd.DataFrame:
         chart_data.get("strict_structure_mode") == "replace"
         and isinstance(strict_structure, dict)
     ) else None
-    # 即使无法使用常见的分钟级结构，所显示的K线仍然可以正常使用。
-    # 他们的价格基础来自显示的源数据帧，与结构成功无关。绝不从新获取中推断其提供者/调整。
+    timing = strict_basis if strict_basis is not None else chart_data.get("_source_time_metadata", {})
+    if not isinstance(timing, dict):
+        raise PriceBasisMismatchError("invalid cached source time metadata")
+    for field in ("source_time_contract", "source_auxiliary_events"):
+        if field in timing:
+            frame.attrs[field] = deepcopy(timing[field])
+    if (chart_data.get("strict_structure_error") or {}).get("code") == "listing_metadata_conflict":
+        frame.attrs["qmt_listing_history_conflict"] = True
+    # 即使结构暂不可用，仍按行情自身的价格基准显示 K 线。
     basis = chart_data.get("price_basis", strict_basis)
     if basis is not None:
         if not isinstance(basis, dict):
@@ -181,8 +190,10 @@ def merge_klines_df(cached: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
     new = _ensure_tz_aware(new)
     old_label = cached.attrs.get("bar_time_label")
     new_label = new.attrs.get("bar_time_label")
-    if old_label != new_label and (old_label is not None or new_label is not None):
+    if old_label != new_label:
         raise PriceBasisMismatchError("chart bar time label changed or is unknown")
+    if cached.attrs.get("source_time_contract") != new.attrs.get("source_time_contract"):
+        raise PriceBasisMismatchError("chart source time contract changed or is unknown")
 
     # 此版本确认了源价格时代的真实性。任何与该时代不符的元数据仍然无效，即使复制了此版本也无法改变这一点。
     for name in (
@@ -205,6 +216,17 @@ def merge_klines_df(cached: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
     combined = combined.sort_values("date").reset_index(drop=True)
     merged = merge_price_basis_metadata(cached, new, combined)
     merged.attrs.update(chart_bar_time_fields(new.attrs))
+    metadata = frame_time_metadata(new)
+    if cached.attrs.get("source_auxiliary_events"):
+        # 新行覆盖同一时刻的旧行，辅助事件也应随对应行一起被替换或撤销。
+        replaced = set(bar_epoch_seconds(new["date"]))
+        events = [event for event in frame_time_metadata(cached)["source_auxiliary_events"]
+                  if event["time"] not in replaced]
+        events.extend(metadata.get("source_auxiliary_events", ()))
+        metadata["source_auxiliary_events"] = sorted(events, key=lambda event: event["time"])
+    merged.attrs.update(metadata)
+    if cached.attrs.get("qmt_listing_history_conflict") or new.attrs.get("qmt_listing_history_conflict"):
+        merged.attrs["qmt_listing_history_conflict"] = True
     return merged
 
 
@@ -243,25 +265,32 @@ def _klines_prefix_fp(klines, upto: int) -> str:
         return "0"
     try:
         required = ("date", "open", "high", "low", "close", "volume")
-        if any(column not in klines.columns for column in required):
+        if upto > len(klines) or any(column not in klines for column in required):
             return ""
-        prefix = klines.iloc[:upto]
-        dates = pd.to_datetime(prefix["date"], errors="coerce", utc=True)
-        numeric = prefix.loc[:, list(required[1:])].apply(
-            pd.to_numeric,
-            errors="coerce",
-        )
-        values = numeric.to_numpy(dtype="float64")
+        prefix = klines if upto == len(klines) else klines.iloc[:upto]
+        raw = prefix["date"]
+        dates = pd.DatetimeIndex(raw) if pd.api.types.is_datetime64_any_dtype(raw) else pd.to_datetime(
+            raw, errors="coerce", utc=True,
+        ).array
+        values = prefix[list(required[1:])].to_numpy(dtype="float64")
         if dates.isna().any() or not np.isfinite(values).all():
             return ""
         digest = hashlib.md5()
-        digest.update(dates.astype("int64").to_numpy().tobytes())
+        digest.update(dates.as_unit("ns").asi8.tobytes())
         digest.update(values.tobytes())
         return digest.hexdigest()
     except Exception:
         return ""
 
 
+def _source_identity(attrs):
+    """即便价格和成交量未变，来源、时间口径或集合竞价标记变化也须重建。"""
+    keys = (
+        "price_basis_revision", "structure_price_quantum", "price_basis_provider",
+        "price_basis_adjustment", "bar_time_label", "qmt_listing_date",
+        "qmt_listing_history_conflict", "source_time_contract", "source_auxiliary_events",
+    )
+    return json.dumps({key: attrs[key] for key in keys if key in attrs}, sort_keys=True, default=str)
 
 
 def recompute_chart_data_from_klines(
@@ -283,46 +312,16 @@ def recompute_chart_data_from_klines(
         klines["date"] = pd.to_datetime(klines["date"], utc=True)
 
     from chanlun.cl_utils.strict_chart_runtime import StrictChartRuntimeResult
-    from chanlun.exchange.kline_completion import drop_unclosed_last_bar, frequency_to_minutes
     from . import chart_compute as _chart_compute
 
     display_frequency = frequency
-    display_klines = klines
-
-    source_attrs = dict(getattr(display_klines, "attrs", {}))
-    completed_klines = display_klines
-    while completed_klines is not None and len(completed_klines) > 0:
-        closed_prefix = drop_unclosed_last_bar(
-            completed_klines,
-            display_frequency,
-            time_label=source_attrs.get("bar_time_label", "end"),
-        )
-        if len(closed_prefix) == len(completed_klines):
-            break
-        completed_klines = closed_prefix
-    if completed_klines is None or len(completed_klines) == 0:
+    display_klines = _chart_compute._completed_chart_bars(klines, market, code, frequency)
+    if display_klines is None:
         return None
-    if len(completed_klines) != len(display_klines):
-        completed_klines = completed_klines.copy(deep=True)
-        completed_klines.attrs.clear()
-        completed_klines.attrs.update(source_attrs)
-    display_klines = completed_klines
+    source_attrs = display_klines.attrs
     completed_input = frequency_to_minutes(display_frequency) is not None
 
-    runtime_key = "|".join(
-        (
-            market,
-            code,
-            display_frequency,
-            str(display_klines.attrs.get("price_basis_revision")),
-            str(display_klines.attrs.get("structure_price_quantum")),
-            str(display_klines.attrs.get("price_basis_provider")),
-            str(display_klines.attrs.get("price_basis_adjustment")),
-            str(display_klines.attrs.get("bar_time_label")),
-            str(display_klines.attrs.get("qmt_listing_date")),
-            str(display_klines.attrs.get("qmt_listing_history_conflict")),
-        )
-    )
+    runtime_key = (market, code, display_frequency, _source_identity(source_attrs))
     first_date = int(display_klines.iloc[0]["date"].timestamp())
     n = len(display_klines)
     fingerprint_started = time.perf_counter()
@@ -344,7 +343,7 @@ def recompute_chart_data_from_klines(
             # 所有被保留的当日K线都已经关闭。对于旧的K线进行修正时，必须重新构建其相关的确认记录，以形成完整的历史记录。
             stable_count = entry["n"] if completed_input else entry["n"] - 1
             stable_fp = entry.get("full_fp" if completed_input else "prefix_fp")
-            if unchanged or (stable_fp and _klines_prefix_fp(display_klines, stable_count) == stable_fp):
+            if unchanged or (stable_count < n and stable_fp and _klines_prefix_fp(display_klines, stable_count) == stable_fp):
                 cd = entry["cl"]
                 reused = True
                 with _cl_pool_lock:
@@ -405,14 +404,17 @@ def recompute_chart_data_from_klines(
         )
     done_at = time.time()
     payload_token = None
-    if isinstance(result, dict) and cd is not None and full_fp:
+    if isinstance(result, dict) and full_fp:
         payload_token = hashlib.sha256(json.dumps(
             (runtime_key, full_fp, serialization_key), separators=(",", ":"),
         ).encode()).hexdigest()
         result["_chart_payload_token"] = payload_token
 
     if cache_key is not None and cd is not None:
-        prefix_fp = entry["prefix_fp"] if unchanged and reused else _klines_prefix_fp(display_klines, n - 1)
+        # 日内输入只保留已收盘的 K 线，整帧指纹就是下次追加时的历史前缀。
+        prefix_fp = full_fp if completed_input else (
+            entry["prefix_fp"] if unchanged else _klines_prefix_fp(display_klines, n - 1)
+        )
         with _cl_pool_lock:
             _cl_pool[cache_key] = {
                 "cl": cd,
@@ -438,30 +440,6 @@ def recompute_chart_data_from_klines(
         f"serialize={(done_at - process_done) * 1000:.0f}ms"
     )
     return result
-
-
-_VALUE_COLUMNS_FOR_ALIGN = (
-    "c", "o", "h", "l", "v",
-    "macd_dif", "macd_dea", "macd_hist", "macd_area",
-    "higher_macd_dif", "higher_macd_dea", "higher_macd_hist",
-    "higher_macd_raw_dif", "higher_macd_raw_dea", "higher_macd_raw_hist",
-)  # 保持与 tv._TV_VALUE_COLUMNS 同步
-
-
-def _align_value_columns_to_t(chart_data: dict) -> None:
-    """把所有按 bar index 的数值列原地对齐到 len(t):过长截断、过短右 pad None。
-
-    仅列非空且长度 != len(t) 时才动(空/缺列保持"无数据"语义)。与 tv._align_value_columns_to_t
-    同款, 搬到源头(prepend)对齐 → SSE 推送/缓存/tv_history tail_gap 全下游拿到等长值列,
-    杜绝前端 feedRealtimeBar/建bars 越界取 undefined → NaN 蜡烛(前端 BUG3)。
-    """
-    _t = chart_data.get("t", []) or []
-    _n = len(_t)
-    for _k in _VALUE_COLUMNS_FOR_ALIGN:
-        _col = chart_data.get(_k) or []
-        if _col and len(_col) != _n:
-            LogUtil.warning(f"[prepend] 值列 {_k} 长 {len(_col)} != t {_n}, 已对齐")
-            chart_data[_k] = list(_col[:_n]) + [None] * max(0, _n - len(_col))
 
 
 def prepend_klines_and_replace_cache(
@@ -531,41 +509,20 @@ def prepend_klines_and_replace_cache(
         )
         return cached_entry.get("data") if cached_entry is not None else None
 
-    # 数据没变(根数与末根 OHLC 都未变)→ 跳过全量重算, 直接复用缓存。
-    # 收盘/非交易时段的标的仍会被前端轮询/SSE 每隔几秒触发, 若不跳过会反复全量
-    # 重算几千根缠论(实测单次 calc 可达 18s)。多标的并发时严重抢 CPU, 把新标的
-    # 首次加载拖到十几~几十秒。实时只会改末根(同 time 的 OHLC 更新)或追加新根
-    # (根数变), 历史根不变; 故比较"根数 + 末根 OHLC"即可判定数据是否停滞。
-    if cached_entry is not None and len(cached_df) > 0 and len(cached_df) == len(merged):
-        _co = cached_df.iloc[-1]
-        _mo = merged.iloc[-1]
-        try:
-            if (
-                _co["date"] == _mo["date"]
-                and _co["open"] == _mo["open"]
-                and _co["high"] == _mo["high"]
-                and _co["low"] == _mo["low"]
-                and _co["close"] == _mo["close"]
-                # 末根相同仍不够：中间 K 线可能被回填或订正，因此还需比对不可变前缀。
-                # 指纹,前缀也一致才是真"数据没变"可跳过;否则继续重算以纳入中间根变更。
-                and _klines_prefix_fp(cached_df, len(merged) - 1)
-                == _klines_prefix_fp(merged, len(merged) - 1)
-            ):
-                _data = cached_entry.get("data")
-                # 仅对体积进行更新可以保留几何形状，但必须发布一个新的数值列，这样正在运行的读取器仍能保持原有的框架。
-                if _data and _data.get("v") and _co["volume"] != _mo["volume"]:
-                    _data = {**_data, "v": [*_data["v"][:-1], float(_mo["volume"])]}
-                    for field in ("_chart_payload_token", "_completed_structure_build_id",
-                                  "_initial_structure_build_id", "_initial_structure_cache_key"):
-                        _data.pop(field, None)
-                    _chart_cache._set_chart_cache_entry(
-                        cache_key, _data, is_full_snapshot=cached_entry.get("is_full_snapshot", True),
-                    )
-                else:
-                    _chart_cache._mark_chart_cache_validated(cache_key)
-                return _data
-        except (KeyError, IndexError):
-            pass
+    # 成交量也是结构输入摘要的一部分。指纹缺失或任一根修订时必须重新发布完整快照。
+    if (cached_entry is not None and len(cached_df) == len(merged)
+            and _source_identity(cached_df.attrs) == _source_identity(merged.attrs)):
+        cached_fp = _klines_prefix_fp(cached_df, len(cached_df))
+        if cached_fp and cached_fp == _klines_prefix_fp(merged, len(merged)):
+            from .chart_compute import _with_history_source_deadline
+            data = _with_history_source_deadline(cached_entry["data"], merged.attrs)
+            if data is cached_entry["data"]:
+                _chart_cache._mark_chart_cache_validated(cache_key, cached_entry)
+            else:
+                _chart_cache._set_chart_cache_entry(
+                    cache_key, data, is_full_snapshot=cached_entry.get("is_full_snapshot", True),
+                )
+            return data
 
     new_chart_data = recompute_chart_data_from_klines(
         market, code, frequency, cl_config, merged,
@@ -574,9 +531,8 @@ def prepend_klines_and_replace_cache(
     if new_chart_data is None:
         return None
 
-    # 前端 BUG3: 值列长度 != len(t) 时前端越界取 undefined → NaN 蜡烛。源头对齐,
-    # 缓存/SSE 推送/tv_history 全下游安全(tv._align 为读端二道防御)。
-    _align_value_columns_to_t(new_chart_data)
+    # 写入前统一数值列长度，防止缓存和推送中的指标错位。
+    align_value_columns_to_t(new_chart_data, code, frequency)
 
     _chart_cache._set_chart_cache_entry(cache_key, new_chart_data, is_full_snapshot=True)
     return new_chart_data

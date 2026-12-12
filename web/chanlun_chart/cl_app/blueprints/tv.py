@@ -5,6 +5,7 @@ TradingView 相关接口蓝图。
 以及图表/模板/画线存取和自定义 Marks 支持。
 """
 import pytz
+import msgspec
 import gzip
 import hashlib
 import json
@@ -14,7 +15,7 @@ import os
 import re
 import time
 import threading
-from collections import OrderedDict
+from cachetools import LRUCache
 from decimal import Decimal
 from contextlib import nullcontext
 
@@ -23,7 +24,7 @@ try:
 except ImportError:  # 可选加速；gzip 仍为便携式回退方案。
     _brotli = None
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from flask_login import current_user, login_required
 from ..services.quote_symbols import QuoteLookup
 
@@ -50,7 +51,7 @@ from ..services.constants import (
     market_types,
 )
 from ..services.account_preferences import chart_storage_identity
-from ..services.chart_bar_time import chart_bar_time_fields
+from ..services.chart_bar_time import align_value_columns_to_t, chart_bar_time_fields
 
 tv_bp = Blueprint("tv", __name__)
 
@@ -70,8 +71,19 @@ try:
     )
 except (TypeError, ValueError):
     _TV_HISTORY_BROTLI_QUALITY = 4
-_tv_history_gzip_cache: OrderedDict[bytes, bytes] = OrderedDict()
+# 压缩后的大图仍可能超过 1 MB，同时限制条数和实际字节数。
+_tv_history_gzip_cache = LRUCache(maxsize=64 * 1024 * 1024, getsizeof=len)
 _tv_history_gzip_cache_lock = threading.Lock()
+
+
+def _history_json(value):
+    """直接生成图表的 UTF-8 响应。非标准字段继续交给应用的 JSON 提供器。"""
+    try:
+        raw = msgspec.json.encode(value)
+    except TypeError:
+        return jsonify(value)
+    return current_app.response_class(raw, mimetype="application/json")
+
 
 def _gzip_tv_history_response(response):
     """压缩大型 UDF 历史数据载荷并重用相同编码。
@@ -101,14 +113,9 @@ def _gzip_tv_history_response(response):
         raw = response.get_data()
         if len(raw) < _TV_HISTORY_GZIP_MIN_BYTES:
             return response
-        digest = selected_encoding.encode("ascii") + hashlib.blake2b(
-            raw,
-            digest_size=16,
-        ).digest()
+        digest = selected_encoding, hashlib.sha256(raw).digest()
         with _tv_history_gzip_cache_lock:
-            compressed = _tv_history_gzip_cache.pop(digest, None)
-            if compressed is not None:
-                _tv_history_gzip_cache[digest] = compressed
+            compressed = _tv_history_gzip_cache.get(digest)
         cache_hit = compressed is not None
         if compressed is None:
             if selected_encoding == "br":
@@ -125,10 +132,11 @@ def _gzip_tv_history_response(response):
                 )
             if len(compressed) >= len(raw):
                 return response
-            with _tv_history_gzip_cache_lock:
-                _tv_history_gzip_cache[digest] = compressed
-                while len(_tv_history_gzip_cache) > _TV_HISTORY_GZIP_CACHE_CAPACITY:
-                    _tv_history_gzip_cache.popitem(last=False)
+            if len(compressed) <= _tv_history_gzip_cache.maxsize:
+                with _tv_history_gzip_cache_lock:
+                    _tv_history_gzip_cache[digest] = compressed
+                    if len(_tv_history_gzip_cache) > _TV_HISTORY_GZIP_CACHE_CAPACITY:
+                        _tv_history_gzip_cache.popitem()
         response.set_data(compressed)
         response.headers["Content-Encoding"] = selected_encoding
         response.headers["X-Chart-Compression"] = "hit" if cache_hit else "miss"
@@ -180,24 +188,9 @@ from ..services.chart_cache import (  # noqa: E402
     _get_chart_cache_entry,
     _get_chart_cache_entry_ram_only,
     _set_chart_cache_entry,
-    cache_lock,
     evaluate_cache_for_tv_history,
 )
 
-
-# ---------------------------------------------------------------------------
-# tv_history 响应列对齐（按 bar index 的数值列必须与 t 等长）
-# ---------------------------------------------------------------------------
-# 前端按 index 取 c/o/h/l/v[i] 与 macd_*[i]/higher_macd_*[i]（上界 = t.length），任一列短于 t →
-# 越界处取到 undefined → 静默 NaN（K 线缺口 / MACD 面板空洞，无异常无日志，最难排查）。正常计算路径
-# 恒等长，但不完整磁盘缓存经 slice / 合并后可能错位。基础形态对象数组
-# （fxs/bis/xds）长度本就 != bar 数，不在此列。
-_TV_VALUE_COLUMNS = (
-    "c", "o", "h", "l", "v",
-    "macd_dif", "macd_dea", "macd_hist", "macd_area",
-    "higher_macd_dif", "higher_macd_dea", "higher_macd_hist",
-    "higher_macd_raw_dif", "higher_macd_raw_dea", "higher_macd_raw_hist",
-)
 
 _MACD_DELTA_SCALE = 1_000_000
 _MACD_COLUMNS = (
@@ -209,22 +202,6 @@ _MACD_COLUMNS = (
     "higher_macd_hist",
 )
 _JAVASCRIPT_SAFE_INTEGER = (1 << 53) - 1
-
-
-def _align_value_columns_to_t(cl_chart_data, symbol="", resolution=""):
-    """把所有按 bar index 的数值列原地对齐到 len(t)：过长截断、过短右 pad None。
-
-    仅当列非空且长度 != len(t) 时才动（空 / 缺列保持"无数据"语义，与既有 OHLCV 守卫一致）。
-    """
-    _t_col = cl_chart_data.get("t", []) or []
-    _n_bars = len(_t_col)
-    for _col_k in _TV_VALUE_COLUMNS:
-        _col = cl_chart_data.get(_col_k) or []
-        if _col and len(_col) != _n_bars:
-            LogUtil.warning(
-                f"[tv_history] 列 {_col_k} 长 {len(_col)} != t {_n_bars}, 已对齐 {symbol} {resolution}"
-            )
-            cl_chart_data[_col_k] = list(_col[:_n_bars]) + [None] * max(0, _n_bars - len(_col))
 
 
 def _delta_encode_numeric_column(values, *, scale: int):
@@ -929,32 +906,21 @@ def tv_search():
     prefix_hits = []
     contains_hits = []
     for stock in processed_stocks:
-        code_l = stock['code_lower']
-        name_l = stock['name_lower']
-        pinyin_l = stock['pinyin_initials']
-
-        if is_currency:
-            if query_lower == code_l:
-                exact_hits.append(stock)
-            elif code_l.startswith(query_lower):
-                prefix_hits.append(stock)
-            elif query_lower in code_l:
-                contains_hits.append(stock)
-        else:
-            if query_lower == code_l or query_lower == name_l:
-                exact_hits.append(stock)
-            elif (code_l.startswith(query_lower)
-                  or pinyin_l.startswith(query_lower)
-                  or name_l.startswith(query_lower)):
-                prefix_hits.append(stock)
-            elif (query_lower in code_l
-                  or query_lower in name_l
-                  or query_lower in pinyin_l):
-                contains_hits.append(stock)
-
-        # 早停：精确+前缀已经够用就不再扫剩下的，节省 CPU。
-        if len(exact_hits) + len(prefix_hits) >= limit:
-            break
+        code = stock["code_lower"]
+        name = "" if is_currency else stock["name_lower"]
+        if query_lower == code or query_lower == name:
+            exact_hits.append(stock)
+            if len(exact_hits) == limit:
+                break
+            continue
+        # 即使前缀已填满一页，后面仍可能出现优先级更高的精确匹配。
+        if len(prefix_hits) >= limit:
+            continue
+        initials = "" if is_currency else stock["pinyin_initials"]
+        if code.startswith(query_lower) or name.startswith(query_lower) or initials.startswith(query_lower):
+            prefix_hits.append(stock)
+        elif len(contains_hits) < limit and (query_lower in code or query_lower in name or query_lower in initials):
+            contains_hits.append(stock)
 
     res_stocks = (exact_hits + prefix_hits + contains_hits)[:limit]
 
@@ -1047,7 +1013,7 @@ def tv_history():
                 end=_normalize_unix_ts(request.args.get("to", "0")),
                 market=market,
             )
-            response = jsonify(result)
+            response = _history_json(result)
             response.headers["Cache-Control"] = "private, no-store"
             return response
         except (ValueError, KeyError, OSError) as exc:
@@ -1148,9 +1114,6 @@ def tv_history():
         # 使用稳定 hash 构造 cache_key（不受 PYTHONHASHSEED 影响，进程重启后仍一致）
         cache_key = _build_cache_key(market, code, frequency, cl_config)
 
-        cl_chart_data = None
-        is_cache_hit = False
-        cache_miss_reason = "cache_empty"
         is_range_request = (
             firstDataRequest == "false"
             and _from > 0
@@ -1163,83 +1126,37 @@ def tv_history():
             # 不改行为(非 range 分支自带 stale 兜底)。
             LogUtil.debug(f"[tv_history] false 但非 range from={_from} to={_to} {code} {frequency}")
 
-        if is_range_request and _to > 0:
-            # TradingView 在图表获取完整缓存历史后，立即请求一个小型指标预热窗口，该窗口位于最旧K线之后。
-            # 一次过时的重新验证或SSE重新计算可能使每个符号的计算锁持有数十秒；仅仅等待该锁以发现请求的窗口早于缓存，会使图表在加载遮罩消失后很久才添加K线。
-            # A RAM-only snapshot 是足够用于相同无数据边界检查，该检查已在下方的计算锁中重复进行。RAM 缺失和重叠范围保持权威锁定路径。
-            _range_floor_entry = _get_chart_cache_entry_ram_only(cache_key)
-            if (
-                _range_floor_entry is not None
-                and _range_floor_entry.get("min_time") is not None
-                and _to <= _range_floor_entry["min_time"]
-            ):
-                return {"s": "no_data"}
+        def before_history(entry):
+            # 翻页区间右端不包含在结果中。更早的空窗口不能延长最新 K 线的有效期。
+            return (is_range_request and entry is not None and entry.get("min_time") is not None
+                    and _to <= entry["min_time"])
 
-        # 注意：必须先 get 出 RLock 对象再 with，确保整个临界区内引用持续存在
-        # （_SafeLockRegistry 用 WeakValueDictionary 存储锁，无强引用会被 GC）
-        # 方向2: 交易时段决定 serve-stale 的过期阈值(盘中短/收盘长)。在锁外算
-        # (带 30s TTL 缓存), 不占用 cache_lock 临界区。
-        _market_trading = (
-            market_now_trading(market)
-        )
-        _needs_refresh = False
+        # 仅首屏的过期阈值依赖交易时段。轮询和翻页直接按时间范围检查。
+        market_trading = True if is_range_request else market_now_trading(market)
 
-        # 已发布缓存项为不可变快照。评估前需先检查缓存项：背景重新验证或SSE工作可能持有该锁数秒，而完整快照命中必须立即可读。
-        # 旧的锁优先顺序使 stale-while-revalidate 变为等待重新验证。
-        cache_entry = _get_chart_cache_entry(cache_key)
-        with cache_lock:
-            is_cache_hit, cl_chart_data, miss_reason, _needs_refresh = (
-                evaluate_cache_for_tv_history(
-                    cache_entry, _from, _to, is_range_request,
-                    market_is_trading=_market_trading,
-                    force_refresh=force_refresh,
-                    **({"refresh_if_stale": True} if refresh_if_stale else {}),
-                )
+        def evaluate(entry):
+            return evaluate_cache_for_tv_history(
+                entry, _from, _to, is_range_request, market_is_trading=market_trading,
+                force_refresh=force_refresh, refresh_if_stale=refresh_if_stale,
             )
-            if not is_cache_hit:
-                cache_miss_reason = miss_reason
 
-        # 只有真正的错误才会进入计算关键部分。在获取结果后请重新阅读，因为可能在此请求等待期间，另一个请求已经填充了缓存（已进行双重锁定检查）。
-        _calc_guard = (
-            nullcontext()
-            if is_cache_hit
-            else chart_calc_locks.get(cache_key)
-        )
-        with _calc_guard:
+        cache_entry = _get_chart_cache_entry_ram_only(cache_key) if is_range_request else None
+        if before_history(cache_entry):
+            return {"s": "no_data"}
+        if cache_entry is None:
+            cache_entry = _get_chart_cache_entry(cache_key)
+        is_cache_hit, cl_chart_data, cache_miss_reason, _needs_refresh = evaluate(cache_entry)
+
+        # 快照不可变。只有未命中时才等待同一图表的计算锁，等待后重新检查版本。
+        guard = nullcontext() if is_cache_hit else chart_calc_locks.get(cache_key)
+        with guard:
             if not is_cache_hit:
-                # A RAM miss 可能同步恢复一个 pickle。将该 I/O 操作放在进程级缓存锁之外；每个键的锁仍会序列化该图表标识的所有写入操作。
                 cache_entry = _get_chart_cache_entry(cache_key)
-                with cache_lock:
-                    is_cache_hit, cl_chart_data, miss_reason, _needs_refresh = (
-                        evaluate_cache_for_tv_history(
-                            cache_entry, _from, _to, is_range_request,
-                            market_is_trading=_market_trading,
-                            force_refresh=force_refresh,
-                            **({"refresh_if_stale": True} if refresh_if_stale else {}),
-                        )
-                    )
-                    if not is_cache_hit:
-                        cache_miss_reason = miss_reason
-
-            # 在锁内读取本次图表缓存的完整性标志，避免与随后更新的缓存混用。
+                is_cache_hit, cl_chart_data, cache_miss_reason, _needs_refresh = evaluate(cache_entry)
             _src_is_full = bool(cache_entry and cache_entry.get("is_full_snapshot", False))
 
             if not is_cache_hit:
-                # 早返: 请求范围完全早于(或刚好接到)缓存最早时间 -> 必无数据.
-                # TradingView UDF 翻页时下一次请求的 _to 正好等于上次的 cache_min_time,
-                # 用 <= 才能覆盖这种边界. 切片逻辑 bisect_left 是左闭右开, _to == min_time
-                # 时切片 [0:0] 仍为空, 语义一致.
-                # 不早返会触发行情拉取和严格结构计算。
-                if (
-                    is_range_request
-                    and _to > 0
-                    and cache_entry is not None
-                    and cache_entry.get("min_time") is not None
-                    and _to <= cache_entry["min_time"]
-                ):
-                    # 此处不 mark validated:"请求窗口早于缓存最早时间"只证明这个窄窗口无数据,
-                    # 不证明整条 entry 末端新鲜。进程重启后命中过期磁盘 entry 时若误标 fresh,
-                    # 随后的 tail_gap polling 会命中缺停机期 K 线的旧数据、绕过 stale 兜底(审查 H-2)。
+                if before_history(cache_entry):
                     return {"s": "no_data"}
 
                 LogUtil.debug(f"[tv_history] Cache miss ({cache_miss_reason}) req={req_tag}")
@@ -1289,27 +1206,10 @@ def tv_history():
                 _cache_already_written = _fetch_result["cache_already_written"]
 
                 if not _cache_already_written:
-                    # 全量重算结果直接替换 existing_entry，避免保留失效形态。
-                    # 这里走到的都是 MISS 全量重算(cache_empty/cache_partial_snapshot/
-                    # cache_stale_snapshot 等), cl_chart_data 本身就是基于完整回看窗口的
-                    # 全量权威结果。existing_entry 可能是几分钟到几天前的陈旧快照——
-                    # too_stale(cache_stale_snapshot)分支存在的目的就是防止把陈旧未完成
-                    # 笔/线段/中枢泄漏给用户, 若仍用"起点身份并集"合并, 陈旧快照里起点
-                    # 已被新行情证伪的形态会被原样保留、和新数据一起返回, 安全网形同虚设。
-                    _set_chart_cache_entry(
-                        cache_key,
-                        cl_chart_data,
-                        # cache_empty 已按全量回看拉取(见上方 kline_args 分支),
-                        # 与非范围请求同样是完整快照,标 is_full_snapshot=True。
-                        # ⚠ 不再继承 existing_entry 的 is_full_snapshot:range-miss 是窄窗口结果,
-                        # 继承会把"窄范围 merge 进旧全量"误标成完整快照,令 firstDataRequest 命中
-                        # 只有几根 K 线的假全量(审查 H-1,目前仅靠 tail_gap 改道 prepend 侥幸不触发)。
-                        is_full_snapshot=_src_is_full,
-                    )
+                    # 用本次计算的完整性标志整体替换，窄窗口不可继承旧图的完整状态。
+                    _set_chart_cache_entry(cache_key, cl_chart_data, is_full_snapshot=_src_is_full)
 
-        # 方向1 (stale-while-revalidate): firstDataRequest 命中"过期全量快照"已即时
-        # 返回旧快照(秒显), 这里派去重的后台重验证拉全新数据写回缓存, 经现有
-        # SSE 推送 / TV polling 自愈到前端。submit 非阻塞, 不影响本次响应延迟。
+        # 轻度过期的完整快照先返回，再由后台刷新。
         if is_cache_hit and _needs_refresh:
             submit_revalidation(market, code, frequency, cl_config, cache_key)
 
@@ -1415,7 +1315,7 @@ def tv_history():
         )
 
         if args.get("structure_only") == "1":
-            return {
+            return _history_json({
                 "s": "ok",
                 "symbol": symbol,
                 "resolution": resolution,
@@ -1423,13 +1323,13 @@ def tv_history():
                 "initial_structure_build_id": _strict_source_data.get("_initial_structure_build_id"),
                 **chart_bar_time_fields(cl_chart_data),
                 **_strict_history_fields,
-            }
+            })
 
         # 按 bar index 的数值列（OHLCV + macd_* + higher_macd_*）必须与 t 等长，否则前端越界取
-        # undefined → 静默 NaN（无异常无日志，最难排查，审查 F-1/MED-3）。统一对齐见 _align_value_columns_to_t。
-        _align_value_columns_to_t(cl_chart_data, symbol, resolution)
+        # undefined → 静默 NaN（无异常无日志，最难排查，审查 F-1/MED-3）。统一对齐见 align_value_columns_to_t。
+        align_value_columns_to_t(cl_chart_data, symbol, resolution)
 
-        return {
+        return _history_json({
             "s": "ok",
             **_history_time_payload(
                 cl_chart_data.get("t", []),
@@ -1459,7 +1359,7 @@ def tv_history():
             "initial_structure_build_id": _strict_source_data.get("_initial_structure_build_id"),
             **chart_bar_time_fields(cl_chart_data),
             **_strict_history_fields,
-        }
+        })
     except LongbridgeConnectionLimitError as exc:
         LogUtil.warning("[tv_history] Longbridge connection capacity unavailable")
         return {

@@ -1,15 +1,36 @@
 """确定监听标的的独立周期及需要优先处理的成员。"""
 
-def independent_monitor_periods(state, key):
-    """按本标的已启用的独立周期复核，行情专用标的不参加选股。"""
-    from chanlun.screening import SCREENING_PERIODS
-    from .monitor_exclusions import quote_only_symbols
-    if key in quote_only_symbols():
-        return set()
-    periods = set((state.get('seed') or {}).get('settings', {}).get('frequencies', ()))
-    periods.update(plan['frequency'] for plan in state.get('holding_risk_plans', {}).values()
-                   if isinstance(plan, dict) and plan.get('active') and _symbol(plan) == key)
-    return periods.intersection(SCREENING_PERIODS)
+from chanlun.screening import SCREENING_PERIODS
+from .monitor_exclusions import quote_only_symbols
+
+
+class MonitorPeriods:
+    """同一轮读取共用持仓绑定。修改计划后重建，停牌和来源阻断按当前状态判断。"""
+
+    def __init__(self, state):
+        self.state = state
+        self.excluded = quote_only_symbols()
+        settings = (state.get('seed') or {}).get('settings', {})
+        self.base = set(SCREENING_PERIODS).intersection(settings.get('frequencies', ()))
+        self.risk = {}
+        for plan in state.get('holding_risk_plans', {}).values():
+            if isinstance(plan, dict) and plan.get('active') and plan.get('frequency') in SCREENING_PERIODS:
+                self.risk.setdefault(_symbol(plan), set()).add(plan['frequency'])
+
+    def bound(self, key):
+        return self.risk.get(key, set())
+
+    def enabled(self, key):
+        return set() if key in self.excluded else self.base | self.bound(key)
+
+    def active(self, key):
+        return self.enabled(key).difference(self.state.get('suspended_periods', {}).get(key, {}))
+
+    def available(self, key, revision):
+        """只跳过同一源码版本明确阻断的周期。"""
+        blocked = self.state.get('contract_blocks', {})
+        return {frequency for frequency in self.active(key)
+                if not revision or blocked.get(f'{key}:{frequency}', {}).get('revision') != revision}
 
 
 def _symbol(row):

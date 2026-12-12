@@ -831,10 +831,18 @@ class DingTalkOutbox:
     def _deliver_one(self, *, skip_waiting=False):
         """处理一个回执，或在未到时间时返回下次尝试时间。"""
         from .notification_decisions import clock_rejections, detail, record as record_decision
-        from .notification_retention import maintain
+        from .notification_retention import maintain, maintenance_due
         if not self.path.is_file():
             return
         stamp = self.now()
+        if not skip_waiting:
+            # 空闲轮询只读索引。已接收回执在进入此处前恢复，未完成的发送和到期维护仍走原事务。
+            with self._read_connect() as db:
+                active = db.execute("SELECT 1 FROM outbox WHERE status IN ('pending','retry','sending') LIMIT 1")
+                if active.fetchone() is None and not maintenance_due(db, stamp):
+                    request = db.execute("SELECT value FROM delivery_settings WHERE key='request_inflight'").fetchone()
+                    if not request or not request[0]:
+                        return
         holding_symbols = self._holding_snapshot()
         ready_only = ("AND o.error NOT IN ('等待信号有效性复核','等待图文消息生成') " if skip_waiting else "")
         with self._lock, self._connect(holding_symbols=holding_symbols) as db:
@@ -1014,7 +1022,7 @@ class DingTalkOutbox:
                 if priority_retry and next_due is not None and next_due <= self.now():
                     return self._deliver_one(skip_waiting=True)
                 return next_due
-        error = ""
+        error = None
         # 在进行有效性检查或图像生成时，切换开关可能导致该租约失效。请不要尝试恢复该交付任务。
         # 生产者可以在普通验证运行时发布持有通知。仅重新读取有上限的成员提示，超出SQLite和队列锁范围后，再释放并尝试进行HTTP操作。
         holding_symbols = self._holding_snapshot()
@@ -1098,13 +1106,13 @@ class DingTalkOutbox:
                 request_started = self.now()
                 transport.send(text)
         except DeliveryError as exc:
-            error = str(exc)
+            error = str(exc).strip() or "通知发送失败，未收到成功回执"
             if not getattr(exc, 'request_attempted', True):
                 request_started = None
         except Exception as exc:
             error = f"通知发送失败（{type(exc).__name__}）"
         finished = self.now()
-        if not error:
+        if error is None:
             from .notification_dedup import semantic_key
             from .notification_receipts import save as save_receipt
             self._accepted_receipt = {

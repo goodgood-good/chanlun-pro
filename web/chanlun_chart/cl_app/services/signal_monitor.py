@@ -26,9 +26,9 @@ from chanlun.screening.markets import CN
 from chanlun.screening.rules import POINT_TYPES
 from chanlun.screening.compute_capacity import (cpu_capacity, MAX_WORKERS,
                                                budget_request, publish_monitor_demand, role_limits)
-from chanlun.persistence.state_snapshot import write_json
+from chanlun.persistence.state_snapshot import read_state_json, write_state_copies
 from chanlun.screening.markets import closed_bar_cutoff, holding_symbols, watchlist_symbols
-from .screening import ScreeningManager, MonitorResultsReadError, manager as screening_manager, read_state_json, validate_settings, all_periods_failed
+from .screening import ScreeningManager, MonitorResultsReadError, manager as screening_manager, validate_settings, all_periods_failed
 from .dingtalk_notifications import signal_status_key, signal_reference
 from .notification_handoff import retain as retain_notifications, pending_events, evidence_references
 from .notification_freshness import notification_deadline, notification_is_live, point_clocks, stamp_notification, NOTIFICATION_LIFETIME
@@ -43,7 +43,7 @@ from .screening_pool_recovery import (
     BUY_POOL_POLICY, buy_exits, buy_handoff, confirmed_pool_buy, covers_buy_proof, independent_members,
     live_buy_verdict, merge_buy_proofs, pending_members, reconcile_buy_pool, resolve_pending, screens_pool_period, suspend_pending,
 )
-from .monitor_scope import monitor_scope_index, independent_monitor_periods
+from .monitor_scope import MonitorPeriods, monitor_scope_index
 from chanlun.screening import SCREENING_PERIODS
 from .monitor_exclusions import quote_only_symbols
 from .monitor_fairness import SERVICE_SECONDS, plan_batch, remember_pending, record_costs, service_pressure, live_batch_waves
@@ -89,6 +89,52 @@ def _tick_inputs(raw):
     }) if enabled else None}
 
 
+def _read_monitor_state(path):
+    """主副本经相同的最小结构检查后才能进入迁移和内存缓存。"""
+    state = read_state_json(path)
+    if (not isinstance(state, dict) or type(state.get("enabled")) is not bool
+            or any(type(state.get(key, False)) is not bool for key in ("force", "dingtalk_enabled"))
+            or not isinstance(state.get("settings"), dict)
+            or not isinstance(state["settings"].get("screening"), dict)
+            or "seed" not in state or (state["seed"] is not None and not isinstance(state["seed"], dict))
+            or not isinstance(state.get("events"), list)
+            or any(not isinstance(row, dict) for row in state["events"])
+            or any(not isinstance(state.get(key, {}), dict)
+                   for key in ("signals", "known", "selection_checks", "daily", "holding_risk_plans"))):
+        raise ValueError("监听状态缺少必需字段或字段类型无效")
+    seed = state["seed"] or {}
+    if (not isinstance(seed.get("symbols", []), list)
+            or any(not isinstance(item, dict) or not item.get("code") for item in seed.get("symbols", []))
+            or seed and not isinstance(seed.get("settings"), dict)):
+        raise ValueError("监听标的或设置无效")
+    state.setdefault("signals", {})
+    state.setdefault("known", {})
+    return state
+
+
+def _restore_monitor_state(root, now):
+    path = root / "state.json"
+    try:
+        return _read_monitor_state(path), None
+    except (ValueError, FileNotFoundError) as exc:
+        missing = isinstance(exc, FileNotFoundError)
+        try:
+            state = _read_monitor_state(root / "state.backup.json")
+        except FileNotFoundError as error:
+            if missing:
+                return None, None
+            raise ValueError("监听状态无效且没有备份") from error
+        except ValueError as error:
+            raise ValueError("监听状态和备份均无效，已保留原文件") from error
+        if not missing:
+            damaged = root / f"state.corrupt.{int(now().timestamp())}.{uuid4().hex[:8]}.json"
+            try:
+                shutil.copy2(path, damaged)
+            except OSError:
+                LOG.warning("could not preserve corrupt monitor state %s", path)
+        return state, "missing" if missing else "damaged"
+
+
 def _symbol_key(symbol):
     return f"{symbol.get('market', 'a')}:{symbol['code']}"
 
@@ -122,22 +168,6 @@ def _holding_risk_expected(records, observed):
 def _holding_risk_view_key(inputs, revision, expected):
     return hashlib.sha256(json.dumps([inputs, revision, expected], sort_keys=True,
                                      separators=(',', ':')).encode()).hexdigest()
-
-
-def _bound_risk_periods(state, key):
-    return {plan['frequency'] for plan in state.get('holding_risk_plans',{}).values()
-            if plan.get('active') and plan.get('frequency') in SCREENING_PERIODS and _symbol_key(plan)==key}
-
-
-def _monitor_periods(state, key):
-    return independent_monitor_periods(state, key)-set(state.get('suspended_periods',{}).get(key,{}))
-
-
-def _available_monitor_periods(state, key, revision):
-    """只有已知且未更改的源合同才能暂停自动重试。"""
-    blocked = state.get('contract_blocks', {})
-    return {frequency for frequency in _monitor_periods(state, key)
-            if not revision or blocked.get(f'{key}:{frequency}', {}).get('revision') != revision}
 
 
 def monitor_settings(state, source_settings):
@@ -181,9 +211,10 @@ def configure_periods(state, frequencies, stamp):
             state[name] = {key: item for key, item in state.get(name, {}).items()
                            if key.rsplit(':', 1)[-1] not in removed
                            or state.get('holding_risk_plans', {}).get(key, {}).get('active')}
+        schedule = MonitorPeriods(state)
         state['monitor_pending_deadlines'] = {key: value for key, value in state.get('monitor_pending_deadlines', {}).items()
             if key.rsplit(':', 1)[-1] not in removed
-            or key.rsplit(':', 1)[-1] in _bound_risk_periods(state, key.rsplit(':', 1)[0])}
+            or key.rsplit(':', 1)[-1] in schedule.bound(key.rsplit(':', 1)[0])}
         state['errors'] = [item for item in state.get('errors', [])
                            if item.get('frequency') not in removed
                            or state.get('holding_risk_plans', {}).get(
@@ -727,6 +758,7 @@ class SignalMonitor:
 
     def _pending_notification_symbols(self, state, now, screening_due=()):
         pool=set((state.get('seed') or {}).get('codes',[]))
+        schedule = MonitorPeriods(state)
         for key, request in list(self._notification_rechecks.items()):
             symbol, frequency=key
             check=state['selection_checks'].get(f'{symbol}:{frequency}',{})
@@ -738,31 +770,18 @@ class SignalMonitor:
                 complete = all(identity in state['signals']
                                and state['signals'][identity].get('source_closed_at') == check.get('cutoff')
                                for identity in identities)
-            if symbol not in pool or frequency not in _monitor_periods(state, symbol) or request['expires']<=now or complete:
+            if symbol not in pool or frequency not in schedule.active(symbol) or request['expires']<=now or complete:
                 self._notification_rechecks.pop(key,None)
         urgent={symbol for symbol,_ in self._notification_rechecks} | set(screening_due)
         self._notification_retry_after={key:value for key,value in self._notification_retry_after.items() if key in urgent}
         return urgent
 
     def _load(self):
-        if self._state is None:
-            path = self.root / "state.json"
-            recovered = False
-            if path.is_file():
-                try:
-                    self._state = read_state_json(path)
-                except (ValueError, UnicodeError):
-                    backup = self.root / "state.backup.json"
-                    self._state = read_state_json(backup)
-                    if not isinstance(self._state, dict) or not {"enabled", "settings", "seed", "events"}.issubset(self._state):
-                        raise ValueError("监听备份状态缺少必需字段")
-                    damaged = self.root / f"state.corrupt.{int(self.now().timestamp())}.json"
-                    try:
-                        shutil.copy2(path, damaged)
-                    except OSError:
-                        LOG.warning("could not preserve corrupt monitor state %s", path)
-                    recovered = True
-            else:
+        if self._state is not None:
+            return self._state
+        try:
+            self._state, recovered = _restore_monitor_state(self.root, self.now)
+            if self._state is None:
                 self._state = {
                     "enabled": False,
                     "settings": {"morning_after_close": MORNING_AFTER_CLOSE, "after_close": "15:10",
@@ -772,9 +791,6 @@ class SignalMonitor:
                     "daily": {}, "last_attempt_key": None, "processed_run": None,
                     "last_check_at": None, "last_error": "", "force": False,
                 }
-            if recovered:
-                self._save()
-                LOG.warning("monitor state restored from durable backup after invalid JSON")
             # 旧版本为整个候选运行存储一个市场时钟。
             # 只迁移那些真正属于“目标池”中的对象，而不是那些新添加的、“自选列表”中的成员——这些成员仍然需要先进行检查。
             if "attempted_cutoffs" not in self._state:
@@ -788,8 +804,8 @@ class SignalMonitor:
                 if not isinstance(clocks, dict):
                     clocks = {}
                 self._state["attempted_cutoffs"] = {
-                    _symbol_key(s): clocks[s["market"]] for s in seed.get("symbols", [])
-                    if type(clocks.get(s["market"])) is int
+                    _symbol_key(s): clocks[s.get("market", "a")] for s in seed.get("symbols", [])
+                    if type(clocks.get(s.get("market", "a"))) is int
                 }
             self._state.setdefault("checked_cutoffs", {})
             self._state.setdefault("retry_symbols", {})
@@ -882,8 +898,17 @@ class SignalMonitor:
                 retain_notifications(self._state,self.now().timestamp())
             maintenance = recover_warning_rechecks(self._state, _clear_period_retries)
             maintenance |= prune_diagnostics(self._state)
-            if policy_migrated or maintenance:
+            if recovered == "missing":
+                # 旧版迁移可能要求立即复核。主文件被移走时只恢复数据，任务仍保持暂停。
+                self._state.update(enabled=False, force=False, dingtalk_enabled=False,
+                                   last_error="监听主文件缺失，已从备份恢复数据，自动任务与推送保持暂停。")
+            if recovered:
+                LOG.warning("monitor state restored from durable backup")
+            if recovered or policy_migrated or maintenance:
                 self._save()
+        except Exception:
+            self._state = None
+            raise
         return self._state
 
     def _save(self):
@@ -896,10 +921,7 @@ class SignalMonitor:
             # 普通信号提交时不会修改此小控制文件。
             self._source_prefetch_control = publish_control(
                 self.root / 'runs', control, getattr(self, '_source_prefetch_control', None))
-            from chanlun.persistence.state_snapshot import compact_state
-            snapshot=compact_state(self._state)
-            write_json(self.root / "state.json", snapshot, durable=True)
-            write_json(self.root / "state.backup.json", snapshot, durable=True)
+            write_state_copies(self.root, self._state)
         except Exception:
             # 后续的读者必须重新加载真正被存储到磁盘上的数据，而不要在提交失败之后，只将那些仅存在于内存中的事件进行发布。
             # 这一点同样适用于在写入操作之前发生的encoding/compression故障。
@@ -915,9 +937,11 @@ class SignalMonitor:
         expected_cutoffs={}
         if page_options is not None:
             with self._lock:
-                seed=self._load().get('seed') or {}
+                raw = self._load()
+                schedule = MonitorPeriods(raw)
+                seed=raw.get('seed') or {}
                 identities=[(s.get('market','a'),s['code']) for s in seed.get('symbols',[])]
-                periods={f'{market}:{code}': _monitor_periods(self._load(), f'{market}:{code}') for market,code in identities}
+                periods={f'{market}:{code}': schedule.active(f'{market}:{code}') for market,code in identities}
             observed=self.now()
             # 日历操作不得持有监控程序的共享状态锁。
             for market, code in identities:
@@ -2109,10 +2133,10 @@ class SignalMonitor:
             frequencies = set(seed.get("settings", {}).get("frequencies", []))
             point_types = set(seed.get("settings", {}).get("point_types", []))
             scope_pruned = quote_changed
-            scope_state = {**state, 'holding_symbols': held_keys}
+            schedule = MonitorPeriods(state)
             for name in ("signals", "unverified_signals"):
                 kept = {key: item for key, item in state[name].items()
-                        if _symbol_key(item) in pool and item.get("frequency") in _monitor_periods(scope_state, _symbol_key(item))
+                        if _symbol_key(item) in pool and item.get("frequency") in schedule.active(_symbol_key(item))
                         and (_symbol_key(item) in held_keys if item.get("signal_type") == "consolidation_divergence"
                              else item.get("point_type") in (set(POINT_TYPES) if _symbol_key(item) in held_keys else point_types))}
                 scope_pruned |= len(kept) != len(state[name])
@@ -2123,7 +2147,7 @@ class SignalMonitor:
                 state[name] = kept
             previous_errors = state.get('errors', [])
             kept_errors = [item for item in previous_errors if not item.get('frequency')
-                           or item['frequency'] in _monitor_periods(scope_state, _symbol_key(item))]
+                           or item['frequency'] in schedule.active(_symbol_key(item))]
             scope_pruned |= len(kept_errors) != len(previous_errors)
             if 'errors' in state:
                 state['errors'] = kept_errors
@@ -2393,8 +2417,9 @@ class SignalMonitor:
 
                     revision = status.get('current_source_revision') or status.get('source_revision')
                     screening_due = due_point_checks(state, revision, now.timestamp())
+                    schedule = MonitorPeriods(state)
                     for symbol in seed.get('symbols',[]):
-                        available = _available_monitor_periods(state, _symbol_key(symbol), revision)
+                        available = schedule.available(_symbol_key(symbol), revision)
                         if not available:
                             continue
                         frequency = next(f for f in SCREENING_PERIODS if f in available)
@@ -2448,11 +2473,10 @@ class SignalMonitor:
                 waiting = False
                 priority_waiting = []
                 checking_notification = False
-
-
+                schedule = MonitorPeriods(state)
                 for symbol in seed.get('symbols', []):
                     key = _symbol_key(symbol)
-                    for frequency in _available_monitor_periods(state, _symbol_key(symbol), revision):
+                    for frequency in schedule.available(_symbol_key(symbol), revision):
                         try:
                             target = closed_bar_cutoff(symbol['market'], symbol['code'], now, frequency)
                         except (ValueError, OSError):
@@ -2524,11 +2548,12 @@ class SignalMonitor:
     def _refresh_suspension_status(self,state,now):
         from chanlun.screening.sse_suspensions import fund_halt
         paused={}
+        schedule = MonitorPeriods(state)
         for symbol in (state.get('seed') or {}).get('symbols',[]):
             if symbol.get('market','a')!='a' or not symbol['code'].startswith('SH.5'):
                 continue
             key=_symbol_key(symbol)
-            for period in independent_monitor_periods(state,key):
+            for period in schedule.enabled(key):
                 try:
                     target=closed_bar_cutoff('a',symbol['code'],now,period)
                 except (ValueError,OSError):
@@ -2673,11 +2698,12 @@ class SignalMonitor:
             revision_only_periods = {}
             scope_index = monitor_scope_index(state)
             schedulable_periods = {}
+            schedule = MonitorPeriods(state)
 
             previous_calendar_errors = {_symbol_key(error) for error in state.get("schedule_errors", [])}
             for symbol in seed["symbols"]:
                 key = _symbol_key(symbol)
-                available = _available_monitor_periods(state, _symbol_key(symbol), revision)
+                available = schedule.available(_symbol_key(symbol), revision)
                 if not available:
                     continue
                 schedulable_periods[key] = available
@@ -2854,7 +2880,7 @@ class SignalMonitor:
                 'now':now.timestamp(), 'capacity':workers, 'cursor':state.get('monitor_fair_cursor', 0),
                 'state':{name:state.get(name, {}) for name in ('selection_checks', 'attempted_cutoffs',
                     'monitor_pending_deadlines', 'attempted_monitor_periods', 'holding_symbols', 'monitor_critical_cursor')},
-                'risk_periods':{key:sorted(_bound_risk_periods(state,key)) for key in planned_periods}})
+                'risk_periods':{key:sorted(schedule.bound(key)) for key in planned_periods}})
             fair_plan['state']['notification_priority_periods'] = notification_priority_periods(state, now=now.timestamp())
             fair_plan['urgent_periods'] = {key: periods for key, periods in due_notification_periods.items() if periods}
             manual_at = state.get('manual_check_at')
@@ -2873,7 +2899,7 @@ class SignalMonitor:
             settings = {**seed["settings"], "scope": "symbols", "codes": [], "symbols": pending,
                         "workers": workers}
             settings.pop('watch_groups', None)
-            runtime_periods = {_symbol_key(symbol): sorted(_bound_risk_periods(state, _symbol_key(symbol))) for symbol in pending}
+            runtime_periods = {_symbol_key(symbol): sorted(schedule.bound(_symbol_key(symbol))) for symbol in pending}
             runtime_periods={k:v for k,v in runtime_periods.items() if set(v)-set(seed['settings']['frequencies'])}
             due_periods={task['key']: [task['frequency']] for task in tasks}
             subset=any(set(due_periods[_symbol_key(s)]) != (set(seed['settings']['frequencies'])|set(runtime_periods.get(_symbol_key(s),[])))
@@ -3338,13 +3364,14 @@ class SignalMonitor:
             current_frequencies = set((state.get('seed') or {}).get('settings',{}).get('frequencies',[]))
             launched_frequencies = set(result.get('settings',{}).get('frequencies',[]) or current_frequencies)
             frequencies = launched_frequencies & current_frequencies
+            schedule = MonitorPeriods(state)
             requested={_symbol_key(symbol):set(symbol.get('_monitor_periods',
-                           launched_frequencies | _bound_risk_periods(state, _symbol_key(symbol))))
+                           launched_frequencies | schedule.bound(_symbol_key(symbol))))
                        for symbol in result.get('settings',{}).get('symbols',[])}
             if not result.get('source_current'):
                 requested={}
             def periods_for(symbol):
-                return requested.get(symbol, launched_frequencies | _bound_risk_periods(state, symbol)) & _monitor_periods(state, symbol)
+                return requested.get(symbol, launched_frequencies | schedule.bound(symbol)) & schedule.active(symbol)
             def touched(item, symbols):
                 return _symbol_key(item) in symbols and item.get('frequency') in periods_for(_symbol_key(item))
             if (result["status"] not in ACTIVE | {"completed"} and not yielded) or not result.get("source_current"):
@@ -3514,15 +3541,15 @@ class SignalMonitor:
                         'error': error.get('error', '')}
             retry_keys = ({_symbol_key(error) for error in result.get('errors', [])
                            if not error.get('frequency') or error['frequency'] in
-                               _available_monitor_periods(state, _symbol_key(error), revision)} | risk_retries) & checked
-            retry_keys = {key for key in retry_keys if _available_monitor_periods(state, key, revision)}
+                               schedule.available(_symbol_key(error), revision)} | risk_retries) & checked
+            retry_keys = {key for key in retry_keys if schedule.available(key, revision)}
             preparation_keys = {key for key in retry_keys - risk_retries
                                 if all(error.get('reasons') == ['DATA_SOURCE_PREPARING']
                                        for error in result.get('errors', []) if _symbol_key(error) == key)}
             self._record_source_preparation(preparation_keys, result.get('errors', []), stamp, result['run_id'])
             self._record_failures(retry_keys - preparation_keys,
                                    stamp, result["run_id"])
-            suspended = {key for key in checked if not _available_monitor_periods(state, key, revision)}
+            suspended = {key for key in checked if not schedule.available(key, revision)}
             if suspended:
                 state['force_pending_symbols'] = [key for key in state.get('force_pending_symbols', [])
                                                   if key not in suspended]
@@ -3886,6 +3913,8 @@ class SignalMonitor:
                     stamp_notification(change, stamp)
                     events.insert(0,change)
                     risk_changes.append(change)
+            if risk_results:
+                schedule = MonitorPeriods(state)
             for error in result.get("errors", []):
                 if error.get("signal_type") == "consolidation_divergence":
                     continue

@@ -979,6 +979,7 @@ class ExchangeChangQiao(Exchange):
             api_cursor = history_api_cursor(symbol, period, time_cursor)
             wait_history_request(priority=priority,
                 timeout=30. if deadline is None else max(0,deadline-time.monotonic()))
+            request_started = time.perf_counter()
             # 第一个历史响应需要初始认证的套接字。
             # 允许在单次 20s 握手预算剩余部分而非每 5s 发送重复页面，直到该套接字连接完成。
             # 连接请求保留其原始 5s/8s 截止时间。
@@ -1006,11 +1007,12 @@ class ExchangeChangQiao(Exchange):
                 ),
                     timeout=timeout if deadline is None else max(.001,min(timeout,deadline-time.monotonic())),
                 )
-            LogUtil.info(f"[history_page] {symbol} period={period} attempt={attempt_number} "
-                         f"quota={(quota_done - quota_started) * 1000:.0f}ms "
-                         f"request={(time.perf_counter() - quota_done) * 1000:.0f}ms "
-                         f"connecting={connecting} rows={len(result)}")
-            # 记录本次成功的 symbol 进入本月配额集合
+            # 保留重试、建连和慢请求的现场。常规分页仅在 DEBUG 下记录。
+            elapsed = time.perf_counter() - request_started
+            log = LogUtil.info if attempt_number > 1 or connecting or elapsed >= call_timeout else LogUtil.debug
+            log("[history_page] %s period=%s attempt=%d quota=%.0fms queue=%.0fms request=%.0fms "
+                "connecting=%s rows=%d", symbol, period, attempt_number, (quota_done - quota_started) * 1000,
+                (request_started - quota_done) * 1000, elapsed * 1000, connecting, len(result))
             tracker.add_symbol(symbol)
             return result
 

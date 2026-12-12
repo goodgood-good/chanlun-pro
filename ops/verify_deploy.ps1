@@ -150,8 +150,8 @@ try {
             try {
                 $heartbeat = Get-Content -LiteralPath (Join-Path $resolvedRoot '.cache\chanlun_web_watchdog\heartbeat.json') -Raw -Encoding UTF8 | ConvertFrom-Json
                 $watchdog = Get-CimInstance Win32_Process -Filter ('ProcessId={0}' -f [int]$heartbeat.watchdog_pid)
-                $watchdogScript = Join-Path $resolvedRoot 'ops\watch_web.ps1'
-                if ($null -eq $watchdog -or $watchdog.CommandLine -notlike ('*' + $watchdogScript + '*') -or
+                if ($null -eq $watchdog -or
+                    -not (Test-WebWatchdogCommand -CommandLine $watchdog.CommandLine -ProjectRoot $resolvedRoot -Port ([Uri]$HealthUri).Port) -or
                     [int]$heartbeat.app_pid -ne [int]$health.pid -or $heartbeat.status -ne 'healthy' -or
                     ((Get-Date) - [datetime]$heartbeat.observed_at).TotalSeconds -gt 60) {
                     throw 'watchdog is absent, stale or following a different application process'

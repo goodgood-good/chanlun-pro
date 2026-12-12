@@ -142,8 +142,7 @@ def get_data_path():
     data_path = pathlib.Path(DATA_PATH)
     if DATA_PATH.startswith("."):
         data_path = pathlib.Path().home() / DATA_PATH
-    if data_path.is_dir() is False:
-        data_path.mkdir(parents=True)
+    data_path.mkdir(parents=True, exist_ok=True)
     return data_path
 
 

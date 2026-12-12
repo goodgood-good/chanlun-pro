@@ -1,14 +1,10 @@
 """按出现顺序选择分型和笔。未完成的端点可重选，已确认的笔保留其端点与确认时刻。"""
 
-from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import datetime
-from operator import attrgetter
 
 from chanlun.core.stroke_rules import is_strictly_more_extreme
 from chanlun.core.types import FX
-
-_COMPLETION_START = attrgetter("start")
 
 
 @dataclass(frozen=True)
@@ -129,6 +125,8 @@ class StrokeResolver:
 
     def confirm_through(self, closed_through):
         self.closed_through = closed_through
+        if len(self.completions) >= len(self._path) - 3:
+            return
         completed = list(self.completions)
         while len(completed) < len(self._path) - 3:
             i = len(completed)
@@ -145,41 +143,23 @@ class StrokeResolver:
         protected = len(self.completions) + 1
         return proposed[:protected] == self._path[:protected]
 
-    def _has_completed_edge(self, start, end):
-        # 完成记录遵循递增的端点索引。回退恢复更早的元组，因此不需要单独的可变索引。
-        position = bisect_left(self.completions, start, key=_COMPLETION_START)
-        return (position < len(self.completions)
-                and self.completions[position].start == start
-                and self.completions[position].end == end)
+    def _record_selection(self, index, witness):
+        # advance 只会从尾部撤回若干端点再接入当前分型。首笔重选时没有保留边。
+        if len(self._path) < 2:
+            return 0
+        stable = len(self._path) - 2
+        last = StrokeQualification(self._path[-2], index, self._witnesses[index], witness, index)
+        self.qualifications = self.qualifications[:stable] + (last,)
 
-    def _record_selection(self, previous, index, witness):
-        selected = self.edges()
-        stable = 0
-        for old, new in zip(previous, selected):
-            if old != new:
-                break
-            stable += 1
-        qualifications = list(self.qualifications[:stable])
-        for a, b in selected[stable:]:
-            qualifications.append(StrokeQualification(a, b, self._witnesses[b], witness, index))
-        self.qualifications = tuple(qualifications)
-        # 延续使用两个相邻的合格边。在稳定前，两条边保持相同 1，因此其现有记录可直接保留。仅重建边界和更改的后缀；边对在选定端点路径中是唯一的。
-        prefix = max(0, stable - 1)
-        previous_continuations = self._continuations
-        changed_continuations = previous_continuations[prefix:]
-        prior = {(c.start, c.end, c.following_end): c for c in changed_continuations}
-        prior_edges = {(c.start, c.end): c for c in changed_continuations}
-        continuations = list(previous_continuations[:prefix])
-        for i in range(prefix, max(0, len(selected) - 1)):
-            current, following = self.qualifications[i:i + 2]
-            key = (current.start, current.end, following.end)
-            # 完成事件已保存当时的反向后继；尾部重选不能改写该笔的
-            # 历史承接时间，否则相同完成证据会错误地使下游缓存失效。
-            retained = (prior_edges.get(key[:2]) if self._has_completed_edge(*key[:2]) else prior.get(key))
-            continuations.append(retained or StrokeContinuation(
-                *key, max(current.selected_at, following.selected_at),
-            ))
-        self._continuations = tuple(continuations)
+        # 仅倒数第二条边获得新的后继。已完成笔必须保留原来的反向后继与承接时间。
+        if stable > len(self.completions):
+            previous = self.qualifications[-2]
+            continuation = StrokeContinuation(
+                previous.start, previous.end, index, max(previous.selected_at, witness),
+            )
+            self._continuations = self._continuations[:stable - 1] + (continuation,)
+        else:
+            self._continuations = self._continuations[:stable]
         self.confirm_through(self.closed_through)
         return stable
 
@@ -250,12 +230,11 @@ class StrokeResolver:
         blocked = proposed != old and not self._preserves_completed(proposed)
         if blocked:
             proposed, action = old, "await_completed_boundary"
-        previous_edges = self.edges() if proposed != old else ()
         self.nodes.append(StrokeEndpoint(fx, proposed[-2] if len(proposed) > 1 and proposed[-1] == index else -1,
                                          proposed[0] if proposed else index))
         self._witnesses.append(witness)
         self._path = proposed
-        revised_from = self._record_selection(previous_edges, index, witness) if proposed != old else None
+        revised_from = self._record_selection(index, witness) if proposed != old else None
         if blocked:
             self.blocked_at = self.blocked_at or witness
         elif proposed != old:

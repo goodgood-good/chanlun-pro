@@ -88,8 +88,7 @@ class LogUtil:
         # CHANLUN_LOG_DIR 可覆盖为固定/绝对路径,避免从不同 cwd 运行时日志散落
         # 各处(repo根/src/xuangu/web 各建一份,见 dir_structure_audit)。
         log_dir = os.environ.get("CHANLUN_LOG_DIR", "logs")
-        if not os.path.exists(log_dir):
-            os.makedirs(log_dir)
+        os.makedirs(log_dir, exist_ok=True)
 
         log_path = os.path.join(log_dir, 'app.log')
 

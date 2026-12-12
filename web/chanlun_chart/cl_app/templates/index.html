@@ -104,7 +104,7 @@
             user-select: none;
           "></div>
         {#
-          收起按钮：仅在右栏「收起」状态下显示（贴屏幕右侧边缘，提示用户点击展开）
+          展开按钮仅在右栏收起时显示，桌面贴右侧，手机位于图表下方。
           展开状态下不需要它——展开状态有右栏顶部内置的收起按钮 #chart_menu_inline_collapse
         #}
         <button
@@ -136,7 +136,8 @@
             box-shadow: -1px 0 4px rgba(0,0,0,0.15);
             transition: background 0.15s;
           ">
-          <i class="layui-icon layui-icon-left"></i>
+          <i class="layui-icon layui-icon-left" aria-hidden="true"></i>
+          <span class="cp-chart-expand-label">展开结构解盘</span>
         </button>
         <style>
           /* 分隔条 hover/拖拽时显示一条蓝色线，提供视觉反馈 */
@@ -1614,7 +1615,7 @@
       }
 
       // 应用宽度到 DOM。collapsed=true 时右栏隐藏；展开状态由右栏内嵌的按钮控制收起，
-      // 收起后由屏幕右侧贴边的 #chart_menu_toggle 控制展开。
+      // 收起后由 #chart_menu_toggle 控制展开。
       function applyWidth(px, collapsed) {
         var menu = document.getElementById('chart_menu');
         var container = document.getElementById('chart_container');

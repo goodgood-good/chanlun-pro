@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 import json
 from pathlib import Path
 from typing import Mapping
@@ -94,10 +96,10 @@ def _strict_date(value: object, field_name: str) -> date:
     return parsed
 
 
-def _read_json_mapping(path: Path, field_name: str) -> dict[str, object]:
+def _json_mapping(raw: str, field_name: str) -> dict[str, object]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
         raise ValueError(f"{field_name} is unavailable or invalid") from exc
     if not isinstance(value, dict):
         raise ValueError(f"{field_name} must be a JSON object")
@@ -222,53 +224,13 @@ def _validated_official_documents(
     )
 
 
-def _build_official_trading_session_evidence(
-    *,
-    session: date,
-    observed_at: datetime,
-    calendar_document: Mapping[str, object],
-    source_document: Mapping[str, object],
-) -> dict[str, object] | None:
-    observed = normalize_datetime(observed_at, "observed_at").astimezone(_CN)
-    (
-        calendar,
-        source,
-        published_on,
-        coverage_start,
-        coverage_end,
-        trading_days,
-    ) = _validated_official_documents(calendar_document, source_document)
-    # 年度公告发布后可以界定未来交易日，但证据只能证明发布日期，不能证明日内时刻。
-    # 因此从次日才视为因果可用，确保发布日期 00:01 的观测绝不会借用稍后发布的公告。
-    if observed.date() <= published_on or not (
-        coverage_start <= session <= coverage_end
-    ):
-        return None
-    is_trading = session in frozenset(trading_days)
-    stable: dict[str, object] = {
-        "schema": OFFICIAL_TRADING_SESSION_EVIDENCE_SCHEMA,
-        "market": "SH",
-        "timezone": "Asia/Shanghai",
-        "session": session.isoformat(),
-        "observed_at": observed.isoformat(),
-        "classification": (
-            "TRADING_SESSION" if is_trading else "NON_TRADING_SESSION"
-        ),
-        "reason_code": (
-            "SSE_TRADING_SESSION_CONFIRMED"
-            if is_trading
-            else "SSE_NON_TRADING_SESSION_CONFIRMED"
-        ),
-        "source_method": "SSE_OFFICIAL_ANNUAL_CALENDAR",
-        "source_document": source,
-        "calendar_document": calendar,
-        "minimum_market_data_frequency": "1m",
-        "tick_data_used": False,
-        "real_account_accessed": False,
-        "real_order_transport_enabled": False,
-        "live_status": "LIVE_DISABLED",
-    }
-    return {**stable, "content_sha256": sha256_json(stable)}
+@lru_cache(maxsize=8)
+def _verified_calendar(calendar_text, source_text):
+    """按两份文件的实际内容复用核验结果，文件被同名替换也必须重新核验。"""
+    return _validated_official_documents(
+        _json_mapping(calendar_text, "official calendar"),
+        _json_mapping(source_text, "official calendar source"),
+    )
 
 
 def official_trading_session_evidence(
@@ -290,17 +252,46 @@ def official_trading_session_evidence(
             return None
     else:
         path = Path(calendar_path).expanduser().absolute()
-    calendar = _read_json_mapping(path, "official calendar")
-    source = _read_json_mapping(
-        path.with_suffix(".source.json"),
-        "official calendar source",
+    try:
+        calendar_text = path.read_text(encoding="utf-8")
+        source_text = path.with_suffix(".source.json").read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("official calendar or source is unavailable or invalid") from exc
+    observed = normalize_datetime(observed_at, "observed_at").astimezone(_CN)
+    calendar, source, published_on, coverage_start, coverage_end, trading_days = _verified_calendar(
+        calendar_text, source_text,
     )
-    return _build_official_trading_session_evidence(
-        session=session,
-        observed_at=observed_at,
-        calendar_document=calendar,
-        source_document=source,
-    )
+    # 年度公告发布后可以界定未来交易日，但证据只能证明发布日期，不能证明日内时刻。
+    # 因此从次日才视为因果可用，确保发布日期 00:01 的观测绝不会借用稍后发布的公告。
+    if observed.date() <= published_on or not (
+        coverage_start <= session <= coverage_end
+    ):
+        return None
+    is_trading = session in trading_days
+    stable: dict[str, object] = {
+        "schema": OFFICIAL_TRADING_SESSION_EVIDENCE_SCHEMA,
+        "market": "SH",
+        "timezone": "Asia/Shanghai",
+        "session": session.isoformat(),
+        "observed_at": observed.isoformat(),
+        "classification": (
+            "TRADING_SESSION" if is_trading else "NON_TRADING_SESSION"
+        ),
+        "reason_code": (
+            "SSE_TRADING_SESSION_CONFIRMED"
+            if is_trading
+            else "SSE_NON_TRADING_SESSION_CONFIRMED"
+        ),
+        "source_method": "SSE_OFFICIAL_ANNUAL_CALENDAR",
+        "source_document": deepcopy(source),
+        "calendar_document": deepcopy(calendar),
+        "minimum_market_data_frequency": "1m",
+        "tick_data_used": False,
+        "real_account_accessed": False,
+        "real_order_transport_enabled": False,
+        "live_status": "LIVE_DISABLED",
+    }
+    return {**stable, "content_sha256": sha256_json(stable)}
 
 
 __all__ = (

@@ -1,5 +1,7 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
+
+import pytest
 
 from chanlun.screening import compute_capacity, source_prefetch, worker_host, worker_pool
 
@@ -94,8 +96,32 @@ def test_idle_host_samples_then_gives_new_runs_priority(tmp_path, monkeypatch):
     monkeypatch.setattr(worker_host, 'read_optional', lambda path:
                         ({} if clock[0] >= 6 else None) if path.name == worker_host.STOP_FILE else {})
     monkeypatch.setattr(worker_host, 'write_json', lambda *args, **kwargs: None)
-    worker_host.serve(tmp_path, 'g', poll_seconds=.5, revision_reader=lambda: 'r', pool_factory=lambda _: pool,
+    revisions = []
+
+    def revision():
+        revisions.append((clock[0], worker_host.DISPATCH_LOCK in active_locks))
+        return 'r'
+
+    worker_host.serve(tmp_path, 'g', poll_seconds=.5, revision_reader=revision, pool_factory=lambda _: pool,
                       run=lambda *args, **kwargs: launched.append(clock[0]))
     assert observations == [2, 3, 4, 5]
     assert releases == [2, 3]
     assert launched == [0, 5]
+    assert [stamp for stamp, locked in revisions if locked] == launched
+    assert [stamp for stamp, locked in revisions if not locked] == [0, 5]
+
+
+def test_changed_source_rejects_work_before_next_idle_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker_host, 'os', SimpleNamespace(name='nt', getpid=lambda: 123))
+    monkeypatch.setattr(worker_host, 'process_identity', lambda _: {'alive': True, 'birth': 'test'})
+    monkeypatch.setattr(worker_host, 'interprocess_file_lock', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(worker_host, 'read_optional', lambda path: None)
+    request = {'worker_runtime': {'schema': worker_host.SCHEMA, 'generation': 'g', 'source_revision': 'r'}}
+    monkeypatch.setattr(worker_host, 'pending_run', lambda root: (root / 'run', request))
+    statuses = []
+    monkeypatch.setattr(worker_host, 'write_json', lambda path, value: statuses.append(value['status']))
+    pool = SimpleNamespace(slots=[], snapshot=lambda: {}, close=lambda: None)
+    revisions = iter(('r', 'changed'))
+    worker_host.serve(tmp_path, 'g', revision_reader=lambda: next(revisions), pool_factory=lambda _: pool,
+                      run=lambda *args, **kw: pytest.fail('旧版本不得接单'))
+    assert statuses == ['idle', 'stopping', 'stopped']

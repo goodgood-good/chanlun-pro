@@ -21,28 +21,30 @@ class ZiXuan(object):
 
     def __init__(self, market_type):
         self.market_type = market_type
-        self.zixuan_list = self.get_zx_groups()
+        self._reload_groups()
 
-        self.zx_names = [_zx["name"] for _zx in self.zixuan_list]
+    def _reload_groups(self):
+        self.zixuan_list = self.get_zx_groups()
+        self.zx_names = [group["name"] for group in self.zixuan_list]
 
     def get_zx_groups(self):
         zx_groups = db.zx_get_global_groups()
         names = {group.zx_group for group in zx_groups}
-        for required_group in SYSTEM_ZX_GROUPS:
-            if required_group in names:
-                continue
+        missing = [name for name in SYSTEM_ZX_GROUPS if name not in names]
+        for required_group in missing:
             try:
                 db.zx_add_global_group(required_group)
             except IntegrityError:
                 # 并发构造时，另一请求可能已经创建了同一个全局组。
                 pass
-        zx_groups = db.zx_get_global_groups()
-        return [{"name": _g.zx_group} for _g in zx_groups]
+        if missing:
+            zx_groups = db.zx_get_global_groups()
+        return [{"name": group.zx_group} for group in zx_groups]
 
     def add_zx_group(self, zx_group_name):
         if zx_group_name in SYSTEM_ZX_GROUPS:
             return False
-        if zx_group_name in [_z["name"] for _z in self.zixuan_list]:
+        if zx_group_name in self.zx_names:
             return False
         try:
             created = db.zx_add_global_group(zx_group_name)
@@ -51,8 +53,7 @@ class ZiXuan(object):
             return False
         if not created:
             return False
-        self.zixuan_list = self.get_zx_groups()
-        self.zx_names = [_zx["name"] for _zx in self.zixuan_list]
+        self._reload_groups()
         return True
 
     def del_zx_group(self, zx_group_name):
@@ -60,36 +61,27 @@ class ZiXuan(object):
             return False
         if zx_group_name not in self.zx_names:
             return False
-        db.zx_del_global_group(zx_group_name)
-        self.zixuan_list = self.get_zx_groups()
-        self.zx_names = [_zx["name"] for _zx in self.zixuan_list]
-        return True
+        deleted = db.zx_del_global_group(zx_group_name)
+        self._reload_groups()
+        return deleted
 
     def zx_stocks(self, zx_group) -> List[Dict[str, object]]:
-        """
-        根据自选名称，获取其中的 代码列表
-        """
-        if zx_group not in self.zx_names:
-            return []
-        stocks = db.zx_get_global_group_stocks(zx_group)
-        result: List[Dict[str, object]] = []
-        seen: set[tuple[str, str]] = set()
-        for stock in stocks:
-            identity = (stock.market, stock.stock_code)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            result.append(
-                {
-                    "market": stock.market,
-                    "code": stock.stock_code,
-                    "name": stock.stock_name,
-                    "color": stock.stock_color,
-                    "memo": stock.stock_memo,
-                    "add_datetime": stock.add_datetime,
+        return self.stocks_by_group({zx_group}).get(zx_group, [])
+
+    def stocks_by_group(self, groups):
+        """一次查询多个分组，保留原分组顺序和每组内同市场同代码的第一条。"""
+        members = {name: {} for name in self.zx_names if name in groups}
+        if not members:
+            return {}
+        for stock in db.zx_get_global_group_stocks(tuple(members)):
+            group = members[stock.zx_group]
+            key = stock.market, stock.stock_code
+            if key not in group:
+                group[key] = {
+                    "market": stock.market, "code": stock.stock_code, "name": stock.stock_name,
+                    "color": stock.stock_color, "memo": stock.stock_memo, "add_datetime": stock.add_datetime,
                 }
-            )
-        return result
+        return {name: list(rows.values()) for name, rows in members.items()}
 
     def add_stock(
         self, zx_group: str, code: str, name: str, location="bottom", color="", memo=""
@@ -125,10 +117,9 @@ class ZiXuan(object):
                     f"market={self.market_type} code={code}, fallback name=code, err={exc}"
                 )
                 name = code
-        db.zx_add_group_stock(
+        return db.zx_add_group_stock(
             self.market_type, zx_group, code, name, memo, color, location
         )
-        return True
 
     def del_stock(self, zx_group, code):
         """
@@ -148,15 +139,13 @@ class ZiXuan(object):
         """
         将股票排在最上面
         """
-        db.zx_stock_sort_top(self.market_type, zx_group, code)
-        return True
+        return zx_group in self.zx_names and db.zx_stock_sort_top(self.market_type, zx_group, code)
 
     def sort_bottom_stock(self, zx_group, code):
         """
         将股票排在最下面
         """
-        db.zx_stock_sort_bottom(self.market_type, zx_group, code)
-        return True
+        return zx_group in self.zx_names and db.zx_stock_sort_bottom(self.market_type, zx_group, code)
 
     def replace_zx_stocks(self, zx_group: str, stocks: List[Dict[str, str]]) -> bool:
         """解析标的名称后，以单事务完整替换目标自选组。"""
@@ -168,8 +157,7 @@ class ZiXuan(object):
         for stock in stocks:
             stock_market = stock.get("market")
             if stock_market is not None and stock_market != self.market_type:
-        # ``replace_zx_stocks`` 仍是供特定市场选股或导入任务使用的有范围写入；
-        # 数据库操作会保留同一全局分组中其他市场的成员。
+                # 本次替换只影响指定市场。
                 continue
             code = stock["code"]
             name = stock.get("name")

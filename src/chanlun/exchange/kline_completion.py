@@ -2,7 +2,33 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pandas as pd
+
+
+def bar_epoch_seconds(dates):
+    """整秒行情批量转为 Unix 秒，其他输入保留原有的逐值时间戳语义。"""
+    if isinstance(dates.dtype, pd.DatetimeTZDtype) and not dates.hasnans:
+        seconds = dates.array.as_unit("s")
+        if seconds.as_unit(dates.dtype.unit).equals(dates.array):
+            return seconds.asi8.tolist()
+    return [int(stamp.timestamp()) for stamp in dates]
+
+
+def frame_time_metadata(frame):
+    """只复制行情源明确提供的时间口径和本帧实际包含的辅助事件。"""
+    metadata = {}
+    if "source_time_contract" in frame.attrs:
+        metadata["source_time_contract"] = deepcopy(frame.attrs["source_time_contract"])
+    if "source_auxiliary_events" in frame.attrs:
+        events = frame.attrs["source_auxiliary_events"]
+        stamps = set(bar_epoch_seconds(pd.DatetimeIndex(frame["date"]))) if events else set()
+        metadata["source_auxiliary_events"] = [
+            deepcopy(event) for event in events
+            if isinstance(event, dict) and type(event.get("time")) is int and event["time"] in stamps
+        ]
+    return metadata
 
 
 def frequency_to_minutes(frequency: str) -> int | float | None:
@@ -31,7 +57,10 @@ def _timestamp_at(value: object | None, reference: pd.Timestamp) -> pd.Timestamp
             if reference.tz is not None
             else pd.Timestamp.now()
         )
-    observed = pd.Timestamp(value)
+    try:
+        observed = pd.Timestamp(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("as_of must be a valid datetime") from exc
     if pd.isna(observed):
         raise ValueError("as_of must be a valid datetime")
     if reference.tz is None:
@@ -60,19 +89,27 @@ def drop_unclosed_last_bar(
     minutes = frequency_to_minutes(frequency)
     if minutes is None or frame is None or len(frame) == 0:
         return frame
-    step = pd.Timedelta(minutes=minutes)
-    end = len(frame)
-    while end > 0:
-        try:
-            last = pd.Timestamp(frame["date"].iloc[end - 1])
-            observed = _timestamp_at(as_of, last)
-        except Exception:
-            return frame
-        completed_at = last if time_label == "end" else last + step
-        if observed >= completed_at:
+    dates = frame["date"]
+    last = pd.Timestamp(dates.iloc[-1])
+    if pd.isna(last):
+        raise ValueError("bar timestamps must be valid datetimes")
+    # 一次裁剪只读取一次时钟，以免计算过程中跨过下一收盘边界。
+    observed = _timestamp_at(as_of, last)
+    cutoff = observed if time_label == "end" else observed - pd.Timedelta(minutes=minutes)
+    if last <= cutoff:
+        return frame
+    if pd.api.types.is_datetime64_any_dtype(dates) and dates.is_monotonic_increasing:
+        return frame.iloc[:dates.searchsorted(cutoff, side="right")]
+
+    end = len(frame) - 1
+    while end:
+        stamp = pd.Timestamp(dates.iloc[end - 1])
+        if pd.isna(stamp):
+            raise ValueError("bar timestamps must be valid datetimes")
+        if stamp <= _timestamp_at(cutoff, stamp):
             break
         end -= 1
-    return frame if end == len(frame) else frame.iloc[:end]
+    return frame.iloc[:end]
 
 
 def normalize_completed_bar_labels(
@@ -104,6 +141,8 @@ def normalize_completed_bar_labels(
 
 
 __all__ = (
+    "bar_epoch_seconds",
+    "frame_time_metadata",
     "drop_unclosed_last_bar",
     "frequency_to_minutes",
     "normalize_completed_bar_labels",

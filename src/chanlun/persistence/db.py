@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import datetime
 import hashlib
 import json
@@ -20,6 +21,7 @@ from sqlalchemy import (
     create_engine,
     func,
     inspect,
+    text,
 )
 from sqlalchemy.dialects.mysql import LONGTEXT as MySQLLongText, insert
 from sqlalchemy.engine import URL
@@ -185,8 +187,7 @@ class DB(object):
     def __init__(self) -> None:
         if config.DB_TYPE == "sqlite":
             db_path = get_data_path() / "db"
-            if db_path.is_dir() is False:
-                db_path.mkdir(parents=True)
+            db_path.mkdir(parents=True, exist_ok=True)
             self.engine = create_engine(
                 f"sqlite:///{str(db_path / f'{config.DB_DATABASE}.sqlite')}",
                 echo=False,
@@ -311,15 +312,8 @@ class DB(object):
             table_name = f"{market}_klines_{stock_code[-3:]}"
         elif market == Market.A.value:
             table_name = f"{market}_klines_{stock_code[:7]}"
-        elif market == Market.US.value:
-            table_name = f"{market}_klines_{stock_code}"
-        elif market == Market.FX.value:
-            table_name = f"{market}_klines_{stock_code}"
-        elif market == Market.CURRENCY.value:
-            table_name = f"{market}_klines_{stock_code}"
-        elif market == Market.CURRENCY_SPOT.value:
-            table_name = f"{market}_klines_{stock_code}"
-        elif market == Market.FUTURES.value:
+        elif market in {Market.US.value, Market.FX.value, Market.CURRENCY.value,
+                        Market.CURRENCY_SPOT.value, Market.FUTURES.value, Market.NY_FUTURES.value}:
             table_name = f"{market}_klines_{stock_code}"
         else:
             raise Exception(f"市场错误：{market}")
@@ -374,7 +368,7 @@ class DB(object):
                 TableByKlines = type(orm_class_name, (Base,), table_attributes)
 
             if precision_revision is None:
-                Base.metadata.create_all(self.engine)
+                TableByKlines.__table__.create(self.engine, checkfirst=True)
             else:
                 from chanlun.persistence.file_lock import interprocess_file_lock
                 identity = self.engine.url.render_as_string(hide_password=True) + '|' + table_name
@@ -439,7 +433,7 @@ class DB(object):
                 query = query.limit(limit)
             rows = query.all()
             if auto_reverse and order == "desc":
-                rows = list(reversed(rows))
+                rows.reverse()
             return rows
 
     def klines_last_datetime(self, market, code, frequency, *, precision_revision=None):
@@ -490,111 +484,51 @@ class DB(object):
     def klines_insert(
         self, market: str, code: str, frequency: str, klines: pd.DataFrame, *, precision_revision=None
     ):
-        """
-        插入k线 (性能优化版)
-        """
+        """按唯一键批量写入。只更新本次提供的列，保留未随行情返回的持仓量。"""
         precision_table_name('', market, precision_revision)
         if klines.empty:
             return True
 
-        # 1. 数据预处理 (Pandas 向量化操作，替代 iterrows)
-        df = klines.copy()
+        dates = klines["date"]
+        if not pd.api.types.is_datetime64_any_dtype(dates):
+            dates = pd.to_datetime(dates, errors="coerce", utc=False)
+        if dates.isna().any():
+            raise ValueError(f"klines_insert({market},{code},{frequency}) 中存在无法解析的 date 值")
+        if dates.dt.tz is not None:
+            dates = dates.dt.tz_localize(None)
 
-        # 统一处理时间：去除时区信息。鲁棒化处理：
-        # - 列已经是 tz-aware datetime 时，做 tz_localize(None)
-        # - 列是 tz-naive datetime 时，原样返回
-        # - 列是 object/混合类型时，用 pd.to_datetime 统一标准化
-        date_col = df["date"]
-        if not pd.api.types.is_datetime64_any_dtype(date_col):
-            date_col = pd.to_datetime(date_col, errors="coerce", utc=False)
-        if getattr(date_col.dt, "tz", None) is not None:
-            date_col = date_col.dt.tz_localize(None)
-        df["dt"] = date_col
-        # 异常 date 值不能写入 DB（主键），直接抛出让调用方处理。
-        if df["dt"].isna().any():
-            raise ValueError(
-                f"klines_insert({market},{code},{frequency}) 中存在无法解析的 date 值"
+        names = {"open": "o", "close": "c", "high": "h", "low": "l", "volume": "v"}
+        if market == Market.FUTURES.value:
+            names["position"] = "p"
+        values = klines.rename(columns=names, copy=False)
+        supplied = [column for column in names.values() if column in values]
+        if not supplied:
+            raise ValueError("K 线写入缺少行情数值列")
+        data = values[supplied].copy()
+        data["code"], data["dt"], data["f"] = code, dates, frequency
+        table = self.klines_tables(market, code, precision_revision=precision_revision).__table__
+
+        if self.engine.dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+            stmt = sqlite_insert(table)
+            upsert = stmt.on_conflict_do_update(
+                index_elements=["code", "dt", "f"],
+                set_={name: stmt.excluded[name] for name in supplied},
             )
+        else:
+            stmt = insert(table)
+            upsert = stmt.on_duplicate_key_update(**{name: stmt.inserted[name] for name in supplied})
 
-        rename_map = {
-            "open": "o",
-            "close": "c",
-            "high": "h",
-            "low": "l",
-            "volume": "v",
-            "position": "p",
-        }
-        df.rename(columns=rename_map, inplace=True)
-
-        df["code"] = code
-        df["f"] = frequency
-
-        db_columns = ["code", "dt", "f", "o", "c", "h", "l", "v"]
-        if "p" in df.columns:
-            db_columns.append("p")
-
-        # 只保留实际存在的列，防止上游未传 position 时出现 KeyError
-        final_columns = [col for col in db_columns if col in df.columns]
-        data_to_insert = df[final_columns].to_dict(orient="records")
-
-        with self.Session() as session:
-            table = (self.klines_tables(market, code) if precision_revision is None else
-                     self.klines_tables(market, code, precision_revision=precision_revision))
-
-            # SQLite 也用方言级原子 upsert(on_conflict_do_update),与下方 MySQL 分支对齐:
-            # 原"逐行 query→add/update"在多 worker(default 池 10 线程)并发写同一 (code,dt,f)
-            # 时,两线程都 query 到 None → 都 add → 第二个 commit 撞 UniqueConstraint → 整批
-            # 回滚失败(审查 F4)。on_conflict 按唯一键 (code,dt,f) 原子"插入或更新",无竞态。
-            if config.DB_TYPE == "sqlite":
-                from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-
-                batch_size = self.KLINES_INSERT_BATCH_SIZE
-                try:
-                    for i in range(0, len(data_to_insert), batch_size):
-                        batch = data_to_insert[i : i + batch_size]
-                        insert_stmt = sqlite_insert(table).values(batch)
-                        # 主键/唯一键列不参与 update(与 MySQL 分支同口径)
-                        update_columns = {
-                            x.name: x
-                            for x in insert_stmt.excluded
-                            if x.name not in ("code", "dt", "f")
-                        }
-                        upsert_stmt = insert_stmt.on_conflict_do_update(
-                            index_elements=["code", "dt", "f"],
-                            set_=update_columns,
-                        )
-                        session.execute(upsert_stmt)
-                    session.commit()
-                    # 必须在 commit 返回后失效；否则并发读可在提交窗口把旧值重新写回缓存。
-                    if precision_revision is None:
-                        self._invalidate_last_dt_cache(market, code, frequency)
-                except Exception as e:
-                    session.rollback()
-                    LogUtil.error(f"SQLite Batch Upsert Error: {e}")
-                    raise
-                return True
-
-            # MySQL 批量 upsert
-            batch_size = self.KLINES_INSERT_BATCH_SIZE
-            try:
-                for i in range(0, len(data_to_insert), batch_size):
-                    batch = data_to_insert[i : i + batch_size]
-                    insert_stmt = insert(table).values(batch)
-                    # 主键/唯一索引列不参与 update
-                    update_columns = {
-                        x.name: x
-                        for x in insert_stmt.inserted
-                        if x.name not in ("code", "dt", "f")
-                    }
-                    upsert_stmt = insert_stmt.on_duplicate_key_update(**update_columns)
-                    session.execute(upsert_stmt)
-                session.commit()
-            except Exception as e:
-                session.rollback()
-                LogUtil.error(f"Batch Insert Error: {e}")
-                raise
-
-        # MySQL 分支同样只在提交成功后失效；失败回滚时保留原缓存仍与数据库一致。
+        # 每批只构造本批的参数，复用同一条语句，所有批次在一个事务内提交。
+        size = self.KLINES_INSERT_BATCH_SIZE
+        try:
+            with self.Session.begin() as session:
+                for start in range(0, len(data), size):
+                    session.execute(upsert, data.iloc[start:start + size].to_dict(orient="records"))
+        except Exception:
+            LogUtil.exception("K 线批量写入失败 %s %s %s", market, code, frequency)
+            raise
+        # 提交成功后再失效，回滚时旧缓存仍与数据库一致。
         if precision_revision is None:
             self._invalidate_last_dt_cache(market, code, frequency)
         return True
@@ -640,63 +574,38 @@ class DB(object):
             )
 
     def zx_add_global_group(self, zx_group: str) -> bool:
-        """创建一个与市场无关的组定义。
-
-        新的定义使用了专用的存储命名空间。成员行保持其真实的市场特性，因为这一特性对于处理图表和报价非常重要；它并不属于该组的身份特征之一。
-        """
-
-        with self.Session() as session:
-            try:
-                exists = (
-                    session.query(TableByZxGroup)
-                    .filter(
-                        TableByZxGroup.market == "__global__",
-                        TableByZxGroup.zx_group == zx_group,
-                    )
-                    .first()
-                )
-                if exists is not None:
-                    return False
-                session.add(
-                    TableByZxGroup(
-                        market="__global__",
-                        zx_group=zx_group,
-                        add_dt=datetime.datetime.now(),
-                    )
-                )
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
+        """创建全局分组，成员保留各自的真实市场。"""
+        with self.Session.begin() as session:
+            if session.get(TableByZxGroup, ("__global__", zx_group)) is not None:
+                return False
+            session.add(TableByZxGroup(
+                market="__global__", zx_group=zx_group, add_dt=datetime.datetime.now(),
+            ))
         return True
 
-    def zx_del_global_group(self, zx_group: str) -> bool:
-        """删除一个全局组及其所有跨市场成员。"""
+    @contextmanager
+    def _write_group(self, zx_group):
+        """同组写操作先锁定分组，避免并发排序取到相同位置或删除后留下孤立成员。"""
+        with self.Session.begin() as session:
+            if session.get_bind().dialect.name == "sqlite":
+                session.execute(text("BEGIN IMMEDIATE"))
+            group = session.get(TableByZxGroup, ("__global__", zx_group), with_for_update=True)
+            yield session if group is not None else None
 
-        with self.Session() as session:
-            try:
-                member_count = (
-                    session.query(TableByZixuan)
-                    .filter(TableByZixuan.zx_group == zx_group)
-                    .delete(synchronize_session=False)
-                )
-                group_count = (
-                    session.query(TableByZxGroup)
-                    .filter(
-                        TableByZxGroup.market == "__global__",
-                        TableByZxGroup.zx_group == zx_group,
-                    )
-                    .delete(synchronize_session=False)
-                )
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
-        return bool(member_count or group_count)
+    def zx_del_global_group(self, zx_group: str) -> bool:
+        """删除全局组及其所有跨市场成员。"""
+        with self._write_group(zx_group) as session:
+            if session is None:
+                return False
+            session.query(TableByZixuan).filter_by(zx_group=zx_group).delete(synchronize_session=False)
+            session.query(TableByZxGroup).filter_by(
+                market="__global__", zx_group=zx_group,
+            ).delete(synchronize_session=False)
+        return True
 
     def zx_get_global_group_stocks(
         self,
-        zx_group: str,
+        zx_group: str | tuple[str, ...],
         *,
         limit: int | None = None,
         markets: tuple[str, ...] | None = None,
@@ -724,14 +633,15 @@ class DB(object):
             if not market_scope:
                 return []
 
+        groups = zx_group if isinstance(zx_group, tuple) else (zx_group,)
+        if not groups:
+            return []
         with self.Session() as session:
-            query = session.query(TableByZixuan).filter(
-                TableByZixuan.zx_group == zx_group
-            )
+            query = session.query(TableByZixuan).filter(TableByZixuan.zx_group.in_(groups))
             if market_scope is not None:
                 query = query.filter(TableByZixuan.market.in_(market_scope))
             query = query.order_by(
-                TableByZixuan.position.asc(),
+                func.coalesce(TableByZixuan.position, 0).asc(),
                 TableByZixuan.add_datetime.asc(),
                 TableByZixuan.market.asc(),
                 TableByZixuan.stock_code.asc(),
@@ -740,208 +650,110 @@ class DB(object):
                 query = query.limit(limit)
             return query.all()
 
+    @staticmethod
+    def _group_position(session, zx_group, *, top=False):
+        """位置属于整个自选组。移动一条记录无需重写其余成员。"""
+        edge = func.min if top else func.max
+        position = session.query(edge(func.coalesce(TableByZixuan.position, 0))).filter(
+            TableByZixuan.zx_group == zx_group,
+        ).scalar()
+        return 0 if position is None else position + (-1 if top else 1)
+
     def zx_add_group_stock(
-        self,
-        market: str,
-        zx_group: str,
-        stock_code: str,
-        stock_name: str,
-        memo: str = "",
-        color: str = "",
-        location: str = "bottom",
+        self, market: str, zx_group: str, stock_code: str, stock_name: str,
+        memo: str = "", color: str = "", location: str = "bottom",
     ):
-        with self.Session() as session:
-            try:
-                # 先删后插实现幂等：避免重复添加同一标的
-                session.query(TableByZixuan).filter(
-                    TableByZixuan.market == market,
-                    TableByZixuan.zx_group == zx_group,
-                    TableByZixuan.stock_code == stock_code,
-                ).delete()
-
-                position = 0
-                if location == "top":
-                    # 自选组的股票位置+1
-                    session.query(TableByZixuan).filter(
-                        TableByZixuan.market == market,
-                        TableByZixuan.zx_group == zx_group,
-                    ).update(
-                        {TableByZixuan.position: TableByZixuan.position + 1},
-                        synchronize_session=False,
-                    )
-                else:
-                    # 获取自选组的 position 最大值
-                    max_position = (
-                        session.query(func.max(TableByZixuan.position))
-                        .filter(TableByZixuan.market == market)
-                        .filter(TableByZixuan.zx_group == zx_group)
-                        .scalar()
-                    )
-                    position = max_position + 1 if max_position is not None else 0
-                zx_stock = TableByZixuan(
-                    market=market,
-                    zx_group=zx_group,
-                    stock_code=stock_code,
-                    stock_name=stock_name,
-                    stock_color=color,
-                    position=position,
-                    stock_memo=memo,
-                    add_datetime=datetime.datetime.now(),
-                )
-                session.add(zx_stock)
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
-
+        with self._write_group(zx_group) as session:
+            if session is None:
+                return False
+            session.query(TableByZixuan).filter_by(
+                market=market, zx_group=zx_group, stock_code=stock_code,
+            ).delete(synchronize_session=False)
+            session.add(TableByZixuan(
+                market=market, zx_group=zx_group, stock_code=stock_code, stock_name=stock_name,
+                stock_color=color, stock_memo=memo, add_datetime=datetime.datetime.now(),
+                position=self._group_position(session, zx_group, top=location == "top"),
+            ))
         return True
 
     def zx_del_group_stock(self, market: str, zx_group: str, stock_code: str):
-        with self.Session() as session:
-            try:
-                session.query(TableByZixuan).filter(
-                    TableByZixuan.market == market
-                ).filter(TableByZixuan.zx_group == zx_group).filter(
-                    TableByZixuan.stock_code == stock_code
-                ).delete()
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
-
+        with self.Session.begin() as session:
+            session.query(TableByZixuan).filter_by(
+                market=market, zx_group=zx_group, stock_code=stock_code,
+            ).delete(synchronize_session=False)
         return True
 
-    def zx_update_stock_color(
-        self, market: str, zx_group: str, stock_code: str, color: str
-    ):
-        with self.Session() as session:
-            try:
-                session.query(TableByZixuan).filter(
-                    TableByZixuan.market == market
-                ).filter(TableByZixuan.zx_group == zx_group).filter(
-                    TableByZixuan.stock_code == stock_code
-                ).update({"stock_color": color}, synchronize_session=False)
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
-
+    def zx_update_stock_color(self, market: str, zx_group: str, stock_code: str, color: str):
+        with self.Session.begin() as session:
+            session.query(TableByZixuan).filter_by(
+                market=market, zx_group=zx_group, stock_code=stock_code,
+            ).update({"stock_color": color}, synchronize_session=False)
         return True
+
+    def _move_stock(self, market, zx_group, stock_code, *, top):
+        with self._write_group(zx_group) as session:
+            if session is None:
+                return False
+            position = self._group_position(session, zx_group, top=top)
+            moved = session.query(TableByZixuan).filter_by(
+                market=market, zx_group=zx_group, stock_code=stock_code,
+            ).update({"position": position}, synchronize_session=False)
+        return bool(moved)
 
     def zx_stock_sort_top(self, market: str, zx_group: str, stock_code: str):
-        with self.Session() as session:
-            try:
-                session.query(TableByZixuan).filter(
-                    TableByZixuan.market == market
-                ).filter(TableByZixuan.zx_group == zx_group).update(
-                    {"position": TableByZixuan.position + 1}, synchronize_session=False
-                )
-                session.query(TableByZixuan).filter(
-                    TableByZixuan.market == market
-                ).filter(TableByZixuan.zx_group == zx_group).filter(
-                    TableByZixuan.stock_code == stock_code
-                ).update({"position": 0}, synchronize_session=False)
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
-
-        return True
+        return self._move_stock(market, zx_group, stock_code, top=True)
 
     def zx_stock_sort_bottom(self, market: str, zx_group: str, stock_code: str):
-        with self.Session() as session:
-            try:
-                max_position = (
-                    session.query(func.max(TableByZixuan.position))
-                    .filter(TableByZixuan.market == market)
-                    .filter(TableByZixuan.zx_group == zx_group)
-                    .scalar()
-                )
-                session.query(TableByZixuan).filter(
-                    TableByZixuan.market == market
-                ).filter(TableByZixuan.zx_group == zx_group).filter(
-                    TableByZixuan.stock_code == stock_code
-                ).update(
-                    {"position": (max_position or 0) + 1},  # 空组最大值为 None 时按零处理
-                    synchronize_session=False,
-                )
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
-
-        return True
+        return self._move_stock(market, zx_group, stock_code, top=False)
 
     def zx_replace_group_stocks(
         self, market: str, zx_group: str, stocks: List[dict]
     ) -> bool:
-        """在单个事务中用完整快照替换自选组内容。"""
-        with self.Session() as session:
-            try:
-                session.query(TableByZixuan).filter(
-                    TableByZixuan.market == market,
-                    TableByZixuan.zx_group == zx_group,
-                ).delete(synchronize_session=False)
-                now = datetime.datetime.now()
-                for position, stock in enumerate(stocks):
-                    code = stock["code"]
-                    session.add(
-                        TableByZixuan(
-                            market=market,
-                            zx_group=zx_group,
-                            stock_code=code,
-                            stock_name=stock.get("name") or code,
-                            position=position,
-                            add_datetime=now,
-                            stock_color=stock.get("color", ""),
-                            stock_memo=stock.get("memo", ""),
-                        )
-                    )
-                session.commit()
-            except Exception:
-                session.rollback()
-                raise
+        """只替换指定市场，保留其他市场的顺序和信息。"""
+        with self._write_group(zx_group) as session:
+            if session is None:
+                return False
+            session.query(TableByZixuan).filter_by(
+                market=market, zx_group=zx_group,
+            ).delete(synchronize_session=False)
+            now = datetime.datetime.now()
+            for position, stock in enumerate(stocks, self._group_position(session, zx_group)):
+                code = stock["code"]
+                session.add(TableByZixuan(
+                    market=market, zx_group=zx_group, stock_code=code, stock_name=stock.get("name") or code,
+                    position=position, add_datetime=now, stock_color=stock.get("color", ""),
+                    stock_memo=stock.get("memo", ""),
+                ))
         return True
 
     def zx_merge_group_stocks(self, zx_group: str, stocks: List[dict]) -> dict:
-        """合并跨市场的显式身份，原子化操作，保留元数据。"""
-        from sqlalchemy import text
-        with self.Session() as session:
-            try:
-                if session.get_bind().dialect.name == "sqlite":
-                    session.execute(text("BEGIN IMMEDIATE"))
-                groups = session.query(TableByZxGroup).filter(
-                    TableByZxGroup.zx_group == zx_group).with_for_update().all()
-                if not groups:
-                    raise ValueError("自选组不存在或已删除")
-                existing = session.query(TableByZixuan).filter(
-                    TableByZixuan.zx_group == zx_group).all()
-                by_identity, positions = {}, {}
-                for member in existing:
-                    by_identity.setdefault((member.market, member.stock_code), []).append(member)
-                    positions[member.market] = max(positions.get(member.market, -1), member.position or 0)
-                added = updated = 0
-                for stock in stocks:
-                    market, code, name = stock["market"], stock["code"], stock["name"]
-                    members = by_identity.get((market, code))
-                    if members:
-                        for member in members:
-                            member.stock_name = name
-                        updated += 1
-                    else:
-                        positions[market] = positions.get(market, -1) + 1
-                        member = TableByZixuan(
-                            market=market, zx_group=zx_group, stock_code=code, stock_name=name,
-                            position=positions[market], add_datetime=datetime.datetime.now(),
-                            stock_color="", stock_memo="")
-                        session.add(member)
-                        by_identity[(market, code)] = [member]
-                        added += 1
-                session.commit()
-                return {"added": added, "updated": updated}
-            except Exception:
-                session.rollback()
-                raise
+        """按导入顺序追加跨市场标的，已有成员只更新名称。"""
+        with self._write_group(zx_group) as session:
+            if session is None:
+                raise ValueError("自选组不存在或已删除")
+            existing = session.query(TableByZixuan).filter_by(zx_group=zx_group).all()
+            by_identity = {}
+            for member in existing:
+                by_identity.setdefault((member.market, member.stock_code), []).append(member)
+            position = max((member.position or 0 for member in existing), default=-1)
+            added = updated = 0
+            for stock in stocks:
+                market, code, name = stock["market"], stock["code"], stock["name"]
+                members = by_identity.get((market, code))
+                if members:
+                    for member in members:
+                        member.stock_name = name
+                    updated += 1
+                else:
+                    position += 1
+                    member = TableByZixuan(
+                        market=market, zx_group=zx_group, stock_code=code, stock_name=name,
+                        position=position, add_datetime=datetime.datetime.now(), stock_color="", stock_memo="",
+                    )
+                    session.add(member)
+                    by_identity[market, code] = [member]
+                    added += 1
+        return {"added": added, "updated": updated}
 
     def zx_query_group_by_code(self, market: str, stock_code: str) -> List[str]:
         """查询指定标的所在的所有自选分组名称列表。"""

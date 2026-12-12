@@ -118,9 +118,10 @@ def service_pressure(state, periods, targets, recent, now, capacity, *, recurrin
     costs = state.get('monitor_period_costs', {})
     recurring_keys = recent if recurring_keys is None else recurring_keys
     recurring, due_work, oldest = 0., 0., 0.
-    from .monitor_scope import independent_monitor_periods
+    from .monitor_scope import MonitorPeriods
+    schedule = MonitorPeriods(state)
     for key in recent:
-        for frequency in independent_monitor_periods(state, key) if key in recurring_keys else ():
+        for frequency in schedule.enabled(key) if key in recurring_keys else ():
             seconds = costs.get(frequency, {}).get('seconds', .25)
             cadence = int(frequency[:-1]) * 60
             recurring += seconds / cadence

@@ -33,70 +33,34 @@ class MACD:
         self.slow_alpha = 2 / (self.slow_period + 1)
         self.signal_alpha = 2 / (self.signal_period + 1)
 
-        self.dif: List[float] = []
-        self.dea: List[float] = []
-        self.hist: List[float] = []
-        self.hist_area: List[float] = []
-
-        # _val 为当前最后一根 K 线 EMA 值(N)，_prev 为倒数第二根(N-1)；
-        # Tick 更新最后一根时需要回到 N-1 重算 N。
-        self._ema_fast_val: float = 0.0
-        self._ema_fast_val_prev: float = 0.0
-
-        self._ema_slow_val: float = 0.0
-        self._ema_slow_val_prev: float = 0.0
-
-        self._dea_val: float = 0.0
-        self._dea_val_prev: float = 0.0
-
-        # 记录上次处理的数据长度，用于判断是"新增"还是"更新"
-        self._last_kline_count = 0
+        self._reset_data()
 
     def process_macd(self, klines: List[Kline]):
-        """
-        执行MACD计算 (支持增量)
-        """
-        current_count = len(klines)
-
-        if current_count == 0:
+        """首根没有前置 EMA。其余更新都先重算旧末根，再计算新增的 K 线。"""
+        count = len(klines)
+        if not count:
             self._reset_data()
             return
 
-        if self._last_kline_count == 0 or current_count < self._last_kline_count:
-            # 模式A：全量计算（初始化或历史数据变动）
-            self._full_calculation(klines)
+        previous = self._last_kline_count
+        if previous < 2 or count < previous:
+            self.process_closes([k.c for k in klines])
+            return
+        self._rollback_state()
+        self._incremental_calculation(klines[previous - 1])
+        for k in klines[previous:]:
+            self._ema_fast_val_prev = self._ema_fast_val
+            self._ema_slow_val_prev = self._ema_slow_val
+            self._dea_val_prev = self._dea_val
+            self._incremental_calculation(k)
+        self._last_kline_count = count
 
-        elif current_count == self._last_kline_count:
-            # 模式B：Tick 更新最后一根，先回滚到倒数第二根再重算
-            self._rollback_state()
-            self._incremental_calculation(klines[-1])
-
-        elif current_count > self._last_kline_count:
-            # 模式C：新增 Bar。一次更新可能同时"重绘旧末根 + 追加新根"
-            # （polling 在 bar 边界很常见：上一根 bar 收定使 close 变化，同时新
-            # bar 开启）。process_macd 仅凭 len(klines) 判断模式，若只算新追加
-            # 的 bar，被重绘的旧末根 close 变化不会反映 → EMA 基准被污染。
-            # 故先回滚旧末根、以"更新末根"语义重算它，再逐根追加新 Bar。
-            if self._last_kline_count < 2:
-                # 仅 1 根历史时旧末根是 bar0（无前驱），增量重算边界不成立，
-                # 直接全量重算，避开 bar0 的退化情形。
-                self._full_calculation(klines)
-            else:
-                self._rollback_state()
-                self._incremental_calculation(klines[self._last_kline_count - 1])
-                for k in klines[self._last_kline_count:]:
-                    # 计算新 Bar 前，当前的 val 变成 prev
-                    self._ema_fast_val_prev = self._ema_fast_val
-                    self._ema_slow_val_prev = self._ema_slow_val
-                    self._dea_val_prev = self._dea_val
-
-                    self._incremental_calculation(k)
-
-        self._last_kline_count = current_count
-
-    def _full_calculation(self, klines: List[Kline]):
-        """全量 Pandas 计算 (初始化用)"""
-        close_prices = pd.Series([k.c for k in klines], dtype='float64')
+    def process_closes(self, closes):
+        """使用收盘序列全量初始化，首屏预览和正式图表共用。"""
+        if not len(closes):
+            self._reset_data()
+            return
+        close_prices = pd.Series(closes, dtype="float64", copy=False)
 
         ema_fast = close_prices.ewm(span=self.fast_period, adjust=False).mean()
         ema_slow = close_prices.ewm(span=self.slow_period, adjust=False).mean()
@@ -104,37 +68,24 @@ class MACD:
         dif_series = ema_fast - ema_slow
         dea_series = dif_series.ewm(span=self.signal_period, adjust=False).mean()
 
-        self.dif = dif_series.fillna(0).tolist()
-        self.dea = dea_series.fillna(0).tolist()
-
-        hist_series = pd.Series(self.dif) - pd.Series(self.dea)
-
-        if self.china_mode:
-            hist_series *= 2
-
+        dif_series = dif_series.fillna(0)
+        dea_series = dea_series.fillna(0)
+        self.dif = dif_series.tolist()
+        self.dea = dea_series.tolist()
+        hist_series = (dif_series - dea_series) * (2 if self.china_mode else 1)
         self.hist = hist_series.fillna(0).tolist()
 
-        # 缓存 EMA 状态，供后续增量计算续接
-        if len(klines) > 0:
-            self._ema_fast_val = ema_fast.iloc[-1]
-            self._ema_slow_val = ema_slow.iloc[-1]
-            self._dea_val = dea_series.iloc[-1]
-
-            if len(klines) > 1:
-                self._ema_fast_val_prev = ema_fast.iloc[-2]
-                self._ema_slow_val_prev = ema_slow.iloc[-2]
-                self._dea_val_prev = dea_series.iloc[-2]
-            else:
-                # 只有 1 根 K 线时无前值，prev 设为同值；
-                # 第 1 根的 Tick 更新本就走重算，不依赖 prev。
-                self._ema_fast_val_prev = self._ema_fast_val
-                self._ema_slow_val_prev = self._ema_slow_val
-                self._dea_val_prev = self._dea_val
-
-            # §2.1: 记录最后一根有限 close,供增量路径遇 NaN/Inf 坏 bar 顶替(防 EMA 中毒)。
-            self._last_finite_close = next(
-                (k.c for k in reversed(klines) if math.isfinite(k.c)), None
-            )
+        self._ema_fast_val = ema_fast.iloc[-1]
+        self._ema_slow_val = ema_slow.iloc[-1]
+        self._dea_val = dea_series.iloc[-1]
+        if len(close_prices) > 1:
+            self._ema_fast_val_prev = ema_fast.iloc[-2]
+            self._ema_slow_val_prev = ema_slow.iloc[-2]
+            self._dea_val_prev = dea_series.iloc[-2]
+        self._last_finite_close = next(
+            (price for price in reversed(close_prices.to_numpy()) if math.isfinite(price)), None
+        )
+        self._last_kline_count = len(close_prices)
 
         self.hist_area = []
         self._calculate_hist_area_incremental(self.hist, start_index=0)
@@ -188,67 +139,18 @@ class MACD:
             self.hist_area.pop()
 
     def _calculate_hist_area_incremental(self, hist_data: List[float], start_index: int):
-        """
-        增量计算面积
-        :param start_index: 开始计算的索引。
-        """
-        if start_index == 0:
-            current_area = 0.0
-            direction = 0
-            self.hist_area = [0.0] * len(hist_data)
-        else:
-            # 增量模式：继承前一个索引的面积与方向状态
-            prev_idx = start_index - 1
-            if prev_idx >= 0:
-                current_area = self.hist_area[prev_idx]
-                # direction 必须回溯到最近一个"非零"hist 的符号:循环内
-                # |val| < 1e-9 会被当作 0（只 carry 面积、不改方向），增量
-                # 重建若只看 hist[prev_idx] 单根原始符号，遇到它接近 0（尤其
-                # 与主趋势反号的微小值）会误判方向，导致同向柱被错误重置面积，
-                # 增量结果与全量不一致。
-                direction = 0
-                for j in range(prev_idx, -1, -1):
-                    vj = hist_data[j]
-                    if abs(vj) < 1e-9:
-                        continue
-                    direction = 1 if vj > 0 else -1
-                    break
-            else:
-                current_area = 0.0
-                direction = 0
-
-            # 补齐数组长度
-            if len(self.hist_area) < len(hist_data):
-                self.hist_area.extend([0.0] * (len(hist_data) - len(self.hist_area)))
-
+        """同号累加、反向重置。零柱沿用前值，面积本身的符号即最近非零柱的方向。"""
+        area = self.hist_area[start_index - 1] if start_index else 0.0
         for i in range(start_index, len(hist_data)):
-            val = hist_data[i]
-
-            if abs(val) < 1e-9:
-                val = 0.0
-
-            if val == 0:
-                self.hist_area[i] = current_area
-                continue
-
-            current_dir = 1 if val > 0 else -1
-
-            if direction == 0:
-                direction = current_dir
-                current_area = val
-            elif current_dir == direction:
-                # 同向累加
-                current_area += val
-            else:
-                # 反向重置：新周期的开始，面积等于当前值
-                direction = current_dir
-                current_area = val
-
-            self.hist_area[i] = current_area
+            value = hist_data[i]
+            if abs(value) >= 1e-9:
+                area = area + value if (area > 0) == (value > 0) else value
+            self.hist_area.append(area)
 
     def _reset_data(self):
         self.dif, self.dea, self.hist, self.hist_area = [], [], [], []
         self._last_kline_count = 0
+        self._last_finite_close = None
         self._ema_fast_val = 0.0
         self._ema_fast_val_prev = 0.0
         self._ema_slow_val = 0.0

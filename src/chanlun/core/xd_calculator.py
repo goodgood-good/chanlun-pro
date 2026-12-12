@@ -161,14 +161,6 @@ def _merge_two(prev: dict, cur: dict, direction: str) -> dict:
     }
 
 
-def _process_inclusion(elems: List[dict], direction: str) -> List[dict]:
-    """按时间顺序合并互相包含的特征元素，方向取最近的非包含关系，缺少前项时使用传入的初始方向。"""
-    result = []
-    for elem in elems:
-        _append_feature(result, elem, direction)
-    return result
-
-
 def _append_feature(result, element, initial_direction):
     """用最近一对非包含元素的方向处理新元素，已处理的区间保持原来的合并方向。"""
     if not result or not _has_inclusion(result[-1], element):
@@ -925,24 +917,24 @@ class XdCalculator:
             return candidate
         return result
 
-    def _try_completed_reverse_segment(self, values, start, direction, first,
-                                       result, predecessor, *, latest_witness=None):
-        """从固定起点独立核验反向线段，再用它的结束证据确认前段。"""
+    def _completed_segment_proof(self, values, start, direction, first, result, predecessor,
+                                 *, proof_start, latest_witness):
+        """从指定起点找独立的完成证据，且必须早于原方向延伸和已有证明。"""
         if predecessor is None or predecessor.end_index + 1 != start:
-            return result
-        if first < start + 3 or first + 5 >= len(values):
-            return result
+            return None
+        if first < start + 3 or proof_start + 5 >= len(values):
+            return None
         if isinstance(result, _GapConfirmationInvalidated):
-            return result
+            return None
         if isinstance(result, PendingBoundary) and result.reason != 'waiting-first-feature':
-            return result
+            return None
         limit = len(values) - 1 if latest_witness is None else latest_witness
         if isinstance(result, _CandidateExtension):
             limit = min(limit, result.witness_index - 1)
         elif isinstance(result, tuple):
             current = self._proofs[(start, result[0], direction)]
             if current.second_sequence or current.parent_key is not None:
-                return result
+                return None
             # 见证时刻相同时，已完成的原有证明优先，无需再检查该见证时刻及其后的数据。
             limit = min(limit, current.witness_index - 1)
         reversal, reference = values[first], values[first - 2]
@@ -951,13 +943,19 @@ class XdCalculator:
         net = endpoint > values[start].start.val if direction == 'up' else endpoint < values[start].start.val
         if not (strong and net and _overlap(reversal, reference)
                 and _overlap(reversal, values[first + 2])):
-            return result
+            return None
         returned_at = self._reverse_extensions[first - 1]
         if returned_at is not None:
             limit = min(limit, returned_at - 1)
-        if limit < first + 5:
-            return result
-        child = self._standalone_first_proof(values, first, limit)
+        return self._standalone_first_proof(values, proof_start, limit)
+
+    def _try_completed_reverse_segment(self, values, start, direction, first,
+                                       result, predecessor, *, latest_witness=None):
+        """从固定起点独立核验反向线段，再用它的结束证据确认前段。"""
+        child = self._completed_segment_proof(
+            values, start, direction, first, result, predecessor,
+            proof_start=first, latest_witness=latest_witness,
+        )
         if child is None:
             return result
         proof = SegmentEvidence(
@@ -994,32 +992,10 @@ class XdCalculator:
     def _try_completed_return_segment(self, values, start, direction, first,
                                       result, predecessor, *, latest_witness=None):
         """从破坏笔之后核验同向返回段。返回结束且未越过破坏笔起点时，可作为前段结束的证据。"""
-        if predecessor is None or predecessor.end_index + 1 != start:
-            return result
-        if first < start + 3 or first + 6 >= len(values):
-            return result
-        if isinstance(result, _GapConfirmationInvalidated):
-            return result
-        if isinstance(result, PendingBoundary) and result.reason != 'waiting-first-feature':
-            return result
-        limit = len(values) - 1 if latest_witness is None else latest_witness
-        if isinstance(result, _CandidateExtension):
-            limit = min(limit, result.witness_index - 1)
-        elif isinstance(result, tuple):
-            current = self._proofs[(start, result[0], direction)]
-            if current.second_sequence or current.parent_key is not None:
-                return result
-            limit = min(limit, current.witness_index - 1)
-        reversal, reference = values[first], values[first - 2]
-        strong = reversal.low < reference.low if direction == 'up' else reversal.high > reference.high
-        net = reversal.start.val > values[start].start.val if direction == 'up' else reversal.start.val < values[start].start.val
-        if not (strong and net and _overlap(reversal, reference)
-                and _overlap(reversal, values[first + 2])):
-            return result
-        returned_at = self._reverse_extensions[first - 1]
-        if returned_at is not None:
-            limit = min(limit, returned_at - 1)
-        support = self._standalone_first_proof(values, first + 1, limit)
+        support = self._completed_segment_proof(
+            values, start, direction, first, result, predecessor,
+            proof_start=first + 1, latest_witness=latest_witness,
+        )
         if support is None:
             return result
         support_chain = (support,)
