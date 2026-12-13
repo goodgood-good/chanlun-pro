@@ -1,13 +1,12 @@
 """按市场证据的可知时刻计算提醒有效期，重算沿用原截止时间。
 
-现有的30分钟交付时限实际上是一个固定的预算限制，其中包括了市场休息时间。当前的筛选结果在达到这个预算限制后仍然可以显示；
-仅仅因为某个员工后来发现了这个结果，它就不会变成新的实时警报了。
+30 分钟包含休市时间。结果仍可在选股页查看，延后发现或重算不能延长提醒窗口。
 """
 
 import math
 
 from chanlun.screening.interval_evidence import NONHOLDING_BUY
-from chanlun.screening import NOTIFICATION_LIFETIME
+from chanlun.screening import NOTIFICATION_LIFETIME, POLICY
 
 
 def _timestamp(value):
@@ -69,8 +68,29 @@ def _joint_trade_clock(event):
     return joint
 
 
+def _independent_clock(event):
+    """独立周期的入选时间必须等于点位首次可知时间，且对应已有收盘证据。"""
+    confirmed, known, selected, available, cutoff = (
+        event.get(key) for key in ("point_confirmed_at", "point_available_at",
+                                   "selection_available_at", "available_at", "source_closed_at")
+    )
+    if (all(_timestamp(t) for t in (confirmed, known, selected, available, cutoff))
+            and confirmed <= known == selected == available <= cutoff):
+        return confirmed
+    return None
+
+
+def independent_deadline(row):
+    """仅表示原结构允许的最晚提醒时间，不表示已有通知或成功回执。"""
+    origin = _independent_clock(point_clocks(row))
+    return origin + NOTIFICATION_LIFETIME if origin is not None else None
+
+
 def _clocks(event):
     values = [event.get(key) for key in ('recorded_at', 'source_closed_at', 'available_at')]
+    if (event.get("timeframe_policy") == POLICY and event.get("point_status") == "confirmed"
+            and event.get("stage") == "confirmed"):
+        return [*values, _independent_clock(event)]
     if event.get('confirmation_mode') == NONHOLDING_BUY:
         confirmed, available, cutoff = (event.get(key) for key in
                                         ('point_confirmed_at', 'point_available_at', 'source_closed_at'))
@@ -97,11 +117,7 @@ def _clocks(event):
     return values
 
 
-def notification_deadline(event):
-    """保持最早的证据截止时间，包括之前冻结的。"""
-    values = _clocks(event)
-    if not all(_timestamp(value) for value in values):
-        return 0
+def _deadline(event, values):
     deadline = min(values) + NOTIFICATION_LIFETIME
     if 'notification_expires_at' in event:
         frozen = event['notification_expires_at']
@@ -111,23 +127,37 @@ def notification_deadline(event):
     return deadline
 
 
+def notification_deadline(event):
+    """保持最早的证据截止时间，包括之前冻结的。"""
+    values = _clocks(event)
+    return _deadline(event, values) if all(_timestamp(value) for value in values) else 0
+
+
 def notification_is_live(event, stamp):
-    return (_timestamp(stamp) and notification_deadline(event) > stamp
-            and all(value <= stamp for value in _clocks(event)))
+    return notification_rejection(event, stamp) is None
 
 
 def notification_rejection(event, stamp):
-    if not _timestamp(stamp) or not all(_timestamp(value) for value in _clocks(event)):
-        return 'INVALID_MARKET_CLOCK'
-    if any(value>stamp for value in _clocks(event)):
-        return 'FUTURE_MARKET_CLOCK'
-    return 'MARKET_EVENT_EXPIRED' if notification_deadline(event)<=stamp else None
+    return _assess(event, stamp)[1]
+
+
+def _assess(event, stamp):
+    values = _clocks(event)
+    if not all(_timestamp(value) for value in values):
+        return 0, 'INVALID_MARKET_CLOCK'
+    deadline = _deadline(event, values)
+    if not _timestamp(stamp):
+        return deadline, 'INVALID_MARKET_CLOCK'
+    if any(value > stamp for value in values):
+        return deadline, 'FUTURE_MARKET_CLOCK'
+    return deadline, 'MARKET_EVENT_EXPIRED' if deadline <= stamp else None
 
 
 def stamp_notification(event, stamp):
     """保存实际到期或抑制发送的原因，结果仍可查看。"""
-    event['notification_expires_at'] = notification_deadline(event)
-    if not notification_is_live(event, stamp):
+    deadline, reason = _assess(event, stamp)
+    event['notification_expires_at'] = deadline
+    if reason:
         event['external_notifications'] = False
-        event.setdefault('notification_suppressed_reason', notification_rejection(event,stamp))
+        event.setdefault('notification_suppressed_reason', reason)
     return event

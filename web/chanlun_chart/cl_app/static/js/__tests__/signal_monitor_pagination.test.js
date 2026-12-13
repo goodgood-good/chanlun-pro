@@ -16,7 +16,8 @@ const wait=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(fetcher,overrides={}){
   const elements=new Map(),timers=[],requests=[];
   const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
-  const context={document:{getElementById:get,createElement:tag=>new Element(tag),querySelector:()=>({content:'csrf'})},
+  const context={PointExitInfo:require('../point_exit_info.js'),
+    document:{getElementById:get,createElement:tag=>new Element(tag),querySelector:()=>({content:'csrf'})},
     URLSearchParams,Date,AbortController,setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:()=>{},
     fetch:(url,options)=>{requests.push({url,options});return fetcher(url,options);},...overrides};
   vm.runInNewContext(source,context);return {get,timers,requests};
@@ -67,10 +68,13 @@ test('an active buy-only pool distinguishes its automatic members from manual ho
 test('discovery coverage is distinct from the actual live pool count',async()=>{
   const data=payload();
   data.intraday_discovery={phase:'scanning',outside:5200,checked_today:500,checked_recent:270,
-    batch_completed:17,batch_total:128,as_of:1795058400};
+    batch_completed:17,batch_total:128,as_of:1795058400,checked_bar:12,bar_cutoff:1795058100,
+    next_bar_batch:5,next_bar_unassigned:8,next_bar_price_deadline:1795058700};
   const app=fixture(async()=>({ok:true,json:async()=>data}));await wait();
   assert.match(app.get('intraday-discovery-summary').textContent,/池外 5200 只，今日已核验 500 只，最近 30 分钟内已核验 270 只/);
   assert.match(app.get('intraday-discovery-summary').textContent,/17\/128/);
+  assert.match(app.get('intraday-discovery-summary').textContent,/已核验 12\/5200.*5 只优先复核.*8 只待优先复核/);
+  assert.match(app.get('intraday-discovery-summary').textContent,/最早提醒截止.*2026/);
   assert.equal(String(app.get('pool-count').textContent),'125');
 });
 
@@ -397,8 +401,8 @@ test('the holdings shortcut opens reference setup and selecting a point previews
   const bind=card.children.find(el=>el.tag==='button');assert.equal(bind.disabled,true);
   select.value='0';select.handlers.change();
   const preview=card.children.find(el=>el.className==='monitor-risk-preview');
-  assert.equal(preview.children[0].textContent,'参考买点：5m 三买 · 12');
-  assert.equal(preview.children[1].textContent,'结构止损参考：10');
+  assert.equal(preview.children[0].textContent,'参考买点：5m 三买 · 12.00');
+  assert.equal(preview.children[1].textContent,'结构止损参考：10.00');
   assert.match(preview.children[2].textContent,/数据截止/);
   assert.match(preview.children.at(-1).href,/frequency=5m/);
   assert.equal(bind.disabled,false);
@@ -413,6 +417,33 @@ const riskFixture=()=>({holding_source_current:true,monitor_enabled:true,holding
     {signal_id:'second',frequency:'5m',point_type:'3buy',available_at:900,source_closed_at:1000,anchor_price:12,stop_price:10}]}]});
 const riskSelect=card=>card.children.find(el=>el.tag==='label').children[0];
 const riskButton=(card,label)=>card.children.find(el=>el.tag==='button'&&el.textContent===label);
+
+test('自动任务暂停时，未绑定的参考点不会显示为已保存或正在跟踪',async()=>{
+  const risk=riskFixture();risk.monitor_enabled=false;risk.holdings[0].plans=[];
+  const app=fixture(async url=>riskResponse(url.startsWith('/monitor/holding-risk')?risk:payload()));
+  await settle();app.get('holding-risk-open').handlers.click();app.get('holding-risk-panel').handlers.toggle();await settle();
+  const card=app.get('holding-risk-list').children[0];
+  assert.match(app.get('holding-risk-message').textContent,/暂停.*可先选择/);
+  assert.ok(riskButton(card,'保存参考'));
+  assert.equal(riskButton(card,'绑定并跟踪'),undefined);
+  const select=riskSelect(card);select.value='0';select.handlers.change();
+  const preview=card.children.find(child=>child.className==='monitor-risk-preview');
+  assert.ok(preview.children.some(c=>c.textContent.includes('不会启动自动任务')));
+});
+
+test('风险参考同时呈现首次越界与反向点，不把两类事件互相覆盖',async()=>{
+  const risk=riskFixture();risk.dingtalk_enabled=false;
+  Object.assign(risk.holdings[0].plans[0],{status:'stop_triggered',available_at:400,known_close:10.52,
+    bound_cutoff:600,stop_triggered_at:800,stop_trigger_price:9.97,reverse_at:900,
+    reverse_price:11.75,reverse_point_type:'3sell'});
+  const app=fixture(async url=>riskResponse(url.startsWith('/monitor/holding-risk')?risk:payload()));
+  await settle();app.get('holding-risk-open').handlers.click();app.get('holding-risk-panel').handlers.toggle();await settle();
+  const texts=app.get('holding-risk-list').children[0].children.map(c=>c.textContent).join(' ');
+  assert.match(texts,/首次可知.*10.52/);
+  assert.match(texts,/首次跌破.*9.97/);
+  assert.match(texts,/三卖确认.*11.75/);
+  assert.match(app.get('holding-risk-message').textContent,/钉钉推送未开启/);
+});
 
 for(const action of ['bind','unbind'])test('a '+action+' click during an automatic risk refresh is submitted once',async()=>{
   const status={...payload(),business_health:{risk_revision:'first'}};let risk=riskFixture(),release;

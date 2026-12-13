@@ -134,11 +134,22 @@
 
         <div id="selected-detail" hidden>
           <p id="candidate-detail-state" class="muted" role="status"></p>
-          <div class="decision"><div><small>当前结构结论</small><strong id="decision-title"></strong><p id="decision-detail"></p></div><dl><div><dt>原买卖点</dt><dd id="anchor-price">—</dd></div><div><dt>结构失效边界</dt><dd id="invalidation-price">—</dd></div><div><dt>本周期止损参考</dt><dd id="stop-loss-price">—</dd></div><div><dt>本周期止盈 / 退出参考</dt><dd id="take-profit-price">—</dd></div><div><dt>本次截止收盘</dt><dd id="close-price">—</dd></div><div><dt>最新行情 / 涨跌幅</dt><dd id="live-quote">—</dd></div></dl></div>
+          <div class="decision">
+            <div><small>当前结构结论</small><strong id="decision-title"></strong><p id="decision-detail"></p></div>
+            <dl>
+              <div><dt>价格拐点</dt><dd id="anchor-price">—</dd></div>
+              <div id="known-close-field" hidden><dt>首次可知收盘</dt><dd id="known-close-price">—</dd></div>
+              <div id="invalidation-field"><dt>结构失效边界</dt><dd id="invalidation-price">—</dd></div>
+              <div><dt>本周期止损参考</dt><dd id="stop-loss-price">—</dd></div>
+              <div><dt>本周期止盈 / 退出参考</dt><dd id="take-profit-price">—</dd></div>
+              <div><dt>本次截止收盘</dt><dd id="close-price">—</dd></div>
+              <div><dt>最新行情 / 涨跌幅</dt><dd id="live-quote">—</dd></div>
+            </dl>
+          </div>
           <p class="exit-reference-note">止损按结构边界触发；止盈等待本周期已确认的反向买卖点。这里展示退出参考，不会自动下单。</p>
           <details class="exit-price-detail"><summary>止盈止损触发条件</summary><ul id="exit-price-detail"></ul><ul id="confirmation-exit-detail"></ul></details>
           <div id="chart-periods" class="period-path" aria-label="图表周期切换（不改变候选筛选）"><button data-frequency="1m">1m <small>历史证据</small></button><button data-frequency="5m" class="active">5m</button><button data-frequency="30m">30m</button><button data-frequency="d">日线 <small>图表参照</small></button></div>
-          <div class="toolbar chart-toolbar"><label>图表行情<select id="chart-source"><option value="live">当前行情</option><option value="evidence">本次筛选证据</option></select></label><label>布局<select id="chart-layout"><option value="single">单图</option><option value="horizontal-2">上下双图</option><option value="vertical-2">左右双图</option><option value="horizontal-7-3">上下双图 7:3</option><option value="three">三图</option><option value="four">四图</option></select></label><span id="chart-frequency" class="muted" aria-live="polite">图表周期：5m</span><button id="chart-reload">重新加载图表</button><button id="chart-reset-size">适应窗口</button><span id="chart-status" class="muted"></span></div>
+          <div class="toolbar chart-toolbar"><label>图表行情<select id="chart-source"><option value="live">当前行情</option><option value="evidence">本次筛选证据</option></select></label><label>布局<select id="chart-layout"><option value="single">单图</option><option value="horizontal-2">上下双图</option><option value="vertical-2">左右双图</option><option value="horizontal-7-3">上下双图 7:3</option><option value="three">三图</option><option value="four">四图</option></select></label><span id="chart-frequency" class="muted" aria-live="polite">图表周期：5m</span><button type="button" id="chart-locate-point" hidden>定位首次可知</button><button id="chart-reload">重新加载图表</button><button id="chart-reset-size">适应窗口</button><span id="chart-status" class="muted" role="status"></span></div>
           <div class="chart-stage" id="chart-stage" data-chart-layout="single"><iframe id="chart-frame" src="about:blank" title="个股缠论多周期图表"></iframe></div>
           <p id="chart-context" class="muted">与缠论结构解盘共用图表和显示设置；当前行情可能与选股截止时刻不同。</p>
           <details class="evidence"><summary>结构证据与风险边界</summary><div class="evidence-grid"><section><h3>成立证据</h3><ul id="evidence-established"></ul></section><section><h3>人工复核项</h3><ul id="evidence-missing"></ul></section><section><h3>失效边界与后续行情</h3><ul id="evidence-risk"></ul></section></div><details><summary>完整提醒记录</summary><pre id="raw-evidence"></pre></details></details>

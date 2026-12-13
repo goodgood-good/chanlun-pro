@@ -122,6 +122,8 @@ def test_first_and_second_points_use_adjacent_centers(side, overlapping_envelope
     assert [point["point_type"] for point in points_at(13)] == ["1" + side]
     first, second = points_at(len(units))
     assert (first["point_type"], first["anchor_tick"]) == ("1" + side, ticks[13])
+    assert (first["divergence"]["macd_area_a"], first["divergence"]["macd_area_c"],
+            first["divergence"]["macd_area_ratio"]) == (10, 2, 0.2)
     assert (second["point_type"], second["anchor_tick"]) == ("2" + side, ticks[15])
     assert second["parent_point_id"] == first["point_id"]
     assert second["source_turn_witness"]["parent_witness"] == first["source_turn_witness"]
@@ -243,3 +245,9 @@ def test_valid_third_points_are_symmetric_without_first_center_proof(tmp_path, f
     saved, = view["selected"]
     assert saved["point"] == candidate["point"] and saved["selection_status"] == "confirmed"
     assert saved["center_sequence"]["state"] != "first"
+    assert saved["confirmation_timing"]["known_close"] == saved["exit_plan"]["known_close"] == frame.close.iat[-1]
+    candidate["confirmation_timing"]["known_close"] += 1
+    (tmp_path / "results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf8")
+    damaged = reader._read_results(tmp_path, {"run_id":"a"*32, "status":"completed", "source_current":True,
+                                              "completed":1, "settings":settings, "source_revision":"fixture"})
+    assert not damaged["selected"] and damaged["errors"][0]["reasons"] == ["EVIDENCE_MISSING"]

@@ -2,6 +2,49 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const Analysis=require('../chart_analysis.js');
 
+test('复核视窗由真实 K 线坐标定位，跨休市不按自然时间推算',()=>{
+  const raw=Array.from({length:80},(_,i)=>1000+i*300+(i>=40?86400:0));
+  const data={times:raw.map(t=>t*1000),chart_times:raw.map(t=>t-300)};
+  const point={anchor_at:raw[37]};
+  const plan={review:{known_bar_at:raw[45],first_break_bar_at:raw[78]}};
+  assert.deepEqual(Analysis.reviewRange(data,point,plan,'locate'),{range:{from:raw[23]-300,to:raw[59]-300},time:raw[45]-300});
+  assert.deepEqual(Analysis.reviewRange(data,point,plan,'break'),{range:{from:raw[64]-300,to:raw[79]-300},time:raw[78]-300});
+  assert.equal(Analysis.reviewRange(data,{anchor_at:raw[37]+1},plan,'locate'),null);
+  assert.equal(Analysis.reviewRange({...data,chart_times:[]},point,plan,'locate'),null);
+  assert.equal(Analysis.reviewRange(data,point,{},'break'),null);
+});
+
+test('证据图定位指定的较早点位，批次或周期不匹配时不动视窗',async t=>{
+  const previous=Object.fromEntries(['document','__cm','__CHANLUN_SCREENING_EVIDENCE','PointExitInfo']
+    .map(key=>[key,globalThis[key]]));
+  t.after(()=>Object.assign(globalThis,previous));
+  const node=()=>({children:[],appendChild(el){this.children.push(el);},
+    replaceChildren(...items){this.children=items;},querySelector:()=>null});
+  const elements=Object.fromEntries(['point-exits','point-details','review-point','review-picker','review-actions',
+    'review-break','review-restore'].map(key=>['ca-'+key,node()]));
+  globalThis.document={getElementById:id=>elements[id],createElement:node,querySelectorAll:()=>[]};
+  globalThis.PointExitInfo=require('../point_exit_info.js');
+  globalThis.__CHANLUN_SCREENING_EVIDENCE={source:'run',point:'earlier',frequency:'5m'};
+  const points=['earlier','newer'].map((point_id,i)=>({point_id,point_type:'3buy',status:'confirmed',
+    anchor_at:100,available_at:200+i*100}));
+  const data={times:[100000,200000,300000],chart_times:[90,190,290],strict_structure_mode:'replace',
+    strict_structure:{source_frequency:'5m',levels:[{points}],point_exit_plans:{
+      earlier:{review:{known_bar_at:200}},newer:{review:{known_bar_at:300}}}}};
+  const drawn=[];
+  globalThis.__cm={one:{id:1,chart:{async setVisibleRange(){}},getChartData:()=>({barsResult:data}),
+    showPointReviewMarker(time){drawn.push(time);return true;}}};
+  elements['ca-point-details'].open=true;
+  Analysis.refresh();
+  assert.equal(elements['ca-review-point'].value,'earlier');
+  for(const args of [['old','earlier','5m'],['run','newer','5m'],['run','earlier','30m']])
+    assert.equal(await Analysis.locateEvidencePoint(...args),undefined);
+  assert.match(await Analysis.locateEvidencePoint('run','earlier','5m'),/蓝色虚线/);
+  assert.deepEqual(drawn,[190]);
+  data.strict_structure.screening_focus_point_id='newer';
+  Analysis.refresh();
+  assert.equal(elements['ca-review-point'].value,'newer');
+});
+
 function nativeCenter(overrides={}) {
  const ticks=[90,120,100,110,90,120];
  const roles=ticks.slice(1).map((end,i)=>({unit_id:`u${i+1}`, direction:end>ticks[i]?'up':'down',

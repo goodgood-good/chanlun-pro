@@ -205,8 +205,11 @@ def evidence_confirmation_catalog(directory, code, frequency, manifest):
 
 def _current_level_catalog(snapshot):
     level = next((item for item in snapshot["levels"] if item.get("structural_level", 0) == 0), {})
-    return ({p["point_id"]: p for p in level.get("points", ())},
-            {c["center_id"]: c for c in level.get("centers", ())})
+    points = {p["point_id"]: p for p in level.get("points", ())}
+    centers = {c["center_id"]: c for c in level.get("centers", ())}
+    if len(points) != len(level.get("points", ())) or len(centers) != len(level.get("centers", ())):
+        raise ValueError("冻结证据的点位或中枢标识重复")
+    return points, centers
 
 
 @lru_cache(maxsize=128)
@@ -250,9 +253,7 @@ def _native_signal_catalog(path, size, mtime_ns, ctime_ns, expected_digest):
     if snapshot.get("analysis_scope") != "native_centers" or not isinstance(units, list):
         raise ValueError("本周期买卖点缺少完整线段来源证据")
     points, centers = _current_level_catalog(snapshot)
-    check = PointSourceValidator(snapshot, centers, units).valid
-    valid = {point_id: check(point)
-             for point_id, point in points.items()}
+    valid = PointSourceValidator(snapshot, centers, units).validate_all(points.values())
     return (snapshot["symbol"], snapshot["source_frequency"], snapshot["source_closed_at"],
             points, centers, valid)
 
@@ -391,7 +392,20 @@ def _exit_catalog(path, size, mtime_ns, ctime_ns, expected_digest):
     snapshot = _nested_snapshot(path, size, mtime_ns, ctime_ns, expected_digest)
     valid = (_native_signal_catalog(path, size, mtime_ns, ctime_ns, expected_digest)[-1]
              if snapshot.get("analysis_scope") == "native_centers" else None)
-    return snapshot["symbol"], snapshot["source_frequency"], build_point_exit_plans(snapshot, native_source_valid=valid)
+    plans = build_point_exit_plans(snapshot, native_source_valid=valid)
+    if valid and plans:
+        # 仅引用通过摘要校验的收盘记录。边界和反向点仍从已核验的线段重新推导。
+        saved = _catalog_snapshot(path, size, mtime_ns, ctime_ns, expected_digest).get("point_exit_plans") or {}
+        for key, plan in plans.items():
+            original = saved.get(key) or {}
+            review = original.get("review") or {}
+            close = review.get("known_close")
+            if (original.get("point_id") == key and original.get("known_at") == plan["known_at"]
+                    and review.get("known_bar_at") == plan["known_at"]
+                    and review.get("checked_through") == snapshot["source_closed_at"]
+                    and type(close) in (float, int) and math.isfinite(close) and close > 0):
+                plan["known_close"] = close
+    return snapshot["symbol"], snapshot["source_frequency"], plans
 
 
 def evidence_exit_catalog(directory, code, frequency, manifest):

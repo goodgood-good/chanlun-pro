@@ -5,13 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import cached_property
 from zoneinfo import ZoneInfo
 
 from chanlun.core import STRUCTURE_ENGINE
 
 
 # 格式版本只用于核验保存的证据。点位和提醒的持久身份由各自的结构成员生成。
-POINT_EVIDENCE_VERSION = 7
+POINT_EVIDENCE_VERSION = 8
 CONSOLIDATION_EVIDENCE_VERSION = 3
 
 
@@ -26,9 +27,34 @@ def _matches_version(record, current, legacy_family, allow_older=False):
     return any(legacy == f"{legacy_family}_v{version}" for version in accepted)
 
 
-def point_evidence_supported(point, *, allow_older=False):
-    """历史格式可用于恢复待复核名单，当前入选只接受现行版本。"""
-    return _matches_version(point, POINT_EVIDENCE_VERSION, "user_declared_native_center_macd", allow_older)
+def point_evidence_supported(point, *, allow_older=False, frozen=False):
+    """当前入选要求完整证据。冻结回看兼容未记录一类柱面积的第七版，更早版本只恢复待复核名单。"""
+    family = "user_declared_native_center_macd"
+    return (_matches_version(point, POINT_EVIDENCE_VERSION, family, allow_older)
+            or frozen and _matches_version(point, 7, family))
+
+
+def native_point_id(basis, kind, center_id, related_unit_ids):
+    """由中枢和成员确定点位身份，证据格式升级时仍能定位同一个点。"""
+    from chanlun.core.types.structure import stable_structure_id
+    return stable_structure_id("native-center-signal-v3", basis, kind, center_id, tuple(related_unit_ids))
+
+
+def point_coordinates_match(point, owner, quantum):
+    """按原始档位和成员复算展示价格、画线坐标以及用作提醒去重的标识。"""
+    related = point.get("related_unit_ids")
+    if (not isinstance(related, list) or not all(isinstance(key, str) for key in related)
+            or point["point_id"] != native_point_id(point["price_basis_revision"], point["point_type"],
+                                                    owner["center_id"], related)):
+        return False
+    for key in ("anchor", "invalidation", "center_zd", "center_zg"):
+        tick, price = point.get(key + "_tick"), point.get(key + "_price")
+        if type(tick) is not int or type(price) not in (int, float) or price != float(tick * quantum):
+            return False
+    core = owner["core"]
+    return (point["center_zd_tick"] == core["zd_tick"] and point["center_zg_tick"] == core["zg_tick"]
+            and point.get("points") == [{"time": point["anchor_at"], "price_tick": point["anchor_tick"],
+                                         "price": point["anchor_price"]}])
 
 
 def consolidation_evidence_supported(alert):
@@ -192,6 +218,23 @@ class _Context:
     pivot_clocks: dict | None = None
     canonical_material: dict | None = None
 
+    @cached_property
+    def center_scan(self):
+        """每份冻结材料只回放一次完整中枢。前缀使用独立的上下文。"""
+        from chanlun.core.center_scan import segment_center_pivots
+        return segment_center_pivots(self.canonical_units, self.raw["overlays"]["segments"], self.quantum)
+
+    @cached_property
+    def center_ordinals(self):
+        from chanlun.core.centers import center_sources_known
+        from chanlun.core.points import third_class_ordinals
+        centers = self.center_scan[0].centers
+        by_id = {unit.unit_id: unit for unit in self.canonical_units}
+        cutoff = datetime.fromtimestamp(self.cutoff, timezone.utc)
+        valid = {center.center_id for center in centers
+                 if center.center_id in self.centers and center_sources_known(center, by_id, cutoff)}
+        return third_class_ordinals(centers, valid)
+
 
 def _result(reason=None, *, status="rejected", witness=None, earliest=None, **details):
     return {
@@ -245,7 +288,7 @@ def _snapshot_context(snapshot):
     for unit in units:
         for key in ("start_time", "end_time"):
             stamp = datetime.fromtimestamp(unit[key], timezone.utc)
-            clock.observed[clock.encode(stamp)] = stamp
+            clock.observe(stamp)
     level = next(level for level in snapshot["levels"] if level["structural_level"] == 0)
     return _Context(
         raw=snapshot["native_result"], units=units,
@@ -582,16 +625,16 @@ def evaluate_source_turn(point, source, *, parent_point=None):
     """评估生成的点，不改变其几何结构或时钟信息。"""
     try:
         return _evaluate(point, _source_context(source), parent_point)
-    except (KeyError, TypeError, ValueError, AttributeError, IndexError, StopIteration, ArithmeticError):
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, StopIteration, ArithmeticError, OSError):
         return _result("SOURCE_TREND_SOURCE_MISMATCH")
 
 
-def evaluate_snapshot_turn(point, snapshot, *, parent_point=None):
+def evaluate_snapshot_turn(point, snapshot, *, parent_point=None, context=None):
     """从被冻结的源图中重新生成相同的所有权见证节点。"""
     try:
         if parent_point is None and point.get("parent_point_id"):
             parent_point = next((candidate for level in snapshot["levels"] for candidate in level["points"]
                                  if candidate["point_id"] == point["parent_point_id"]), None)
-        return _evaluate(point, _snapshot_context(snapshot), parent_point)
-    except (KeyError, TypeError, ValueError, AttributeError, IndexError, StopIteration, ArithmeticError):
+        return _evaluate(point, context if context is not None else _snapshot_context(snapshot), parent_point)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, StopIteration, ArithmeticError, OSError):
         return _result("SOURCE_TREND_SOURCE_MISMATCH")

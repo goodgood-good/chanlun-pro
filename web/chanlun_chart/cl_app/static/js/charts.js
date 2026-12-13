@@ -2235,6 +2235,7 @@ class ChartManager {
     }
 
     _resetDataReadyContext() {
+        this.clearPointReviewMarker();
         this._cancelInitialHistoryRetry();
         this._cancelChartStableReady();
         this._cancelDefaultViewWork();
@@ -4420,6 +4421,49 @@ class ChartManager {
         }
     }
 
+    clearPointReviewMarker() {
+        this._pointReviewRequest = null;
+        const id = this._pointReviewId;
+        this._pointReviewId = null;
+        if (id != null) void this._removeAutoEntityId(id);
+    }
+
+    async showPointReviewMarker(time, broken, clock, compact = false) {
+        this.clearPointReviewMarker();
+        const chart = this.chart;
+        if (this._disposed || !Number.isInteger(time) || !chart?.createShape) return false;
+        const request = {};
+        this._pointReviewRequest = request;
+        const color = broken ? '#c2410c' : '#2563eb';
+        const title = broken ? '首次越界' : '首次可知';
+        this._automaticShapeCreateCount = (this._automaticShapeCreateCount || 0) + 1;
+        try {
+            const id = await ChartUtils.createShape(chart, {time}, {
+                shape: 'vertical_line', text: compact ? '' : clock ? title + ' · ' + clock + ' 收盘' : title,
+                overrides: {linecolor: color, linewidth: 2, linestyle: 2,
+                    showTime: false, showLabel: !compact, textcolor: color, fontsize: 12, bold: true,
+                    textOrientation: 'horizontal', horzLabelsAlign: 'left', vertLabelsAlign: 'bottom'},
+            });
+            if (id == null) return false;
+            if (this._disposed || chart !== this.chart) {
+                await chart.removeEntity(id);
+                return false;
+            }
+            this._markAutomaticShapeId(id);
+            if (this._pointReviewRequest !== request) {
+                await this._removeAutoEntityId(id);
+                return false;
+            }
+            this._pointReviewId = id;
+            return true;
+        } catch (_) {
+            // 图表仍在切换时，已调整的视窗可继续使用。
+            return false;
+        } finally {
+            this._automaticShapeCreateCount--;
+        }
+    }
+
     _autoEntityPresence(entityId) {
         if (!this.chart || typeof this.chart.getAllShapes !== 'function') return null;
         try {
@@ -6503,6 +6547,7 @@ class ChartManager {
 
     _automaticShapeIdsInUse() {
         const inUseIds = new Set();
+        if (this._pointReviewId != null) inUseIds.add(this._pointReviewId);
         Object.values(this.obj_charts || {}).forEach(symbolData => {
             Object.values(symbolData || {}).forEach(items => {
                 (items || []).forEach(item => {
@@ -7030,6 +7075,7 @@ class ChartManager {
     dispose() {
         this._releaseDrawingPickerFocus();
         if (this._disposed) return;
+        this.clearPointReviewMarker();
         this._disposed = true;
         this._macdStats?.dispose?.();
         this._macdStats = null;

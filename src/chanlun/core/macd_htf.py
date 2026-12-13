@@ -960,6 +960,8 @@ def compare_comparison_legs(
         ),
         price_extreme_confirmed=new_extreme,
         histogram_area_decayed=area_decayed,
+        compare_histogram_area=earlier_strength.histogram_area,
+        signal_histogram_area=later_strength.histogram_area,
         histogram_peak_decayed=peak_decayed,
         dif_extreme_decayed=dif_decayed,
         strength_source=later_strength.source,

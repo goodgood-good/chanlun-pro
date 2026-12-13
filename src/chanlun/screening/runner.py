@@ -617,9 +617,12 @@ def scan_symbol(stock, settings, contexts, run_dir, *, cache_root=None, revision
                 {k: v for k, v in item.items() if k != "center"}
                 for item in rejected if "OLD_CONFIRMATION" not in item["reasons"]]
             if frequency == "5m" and stock.get("market", "a") == "a":
-                from .bar_watch import next_bar_buy_checks
-                row["next_bar_buy_checks"] = next_bar_buy_checks(snapshot, row["recent_rejections"], frame=frame,
-                                                                include_weak_second=settings.get("include_weak_second", False))
+                from .bar_watch import next_bar_buy_hints
+                hints = next_bar_buy_hints(snapshot, row["recent_rejections"], frame=frame,
+                                           include_weak_second=settings.get("include_weak_second", False))
+                row["next_bar_buy_checks"] = sorted(hints)
+                if any(hints.values()):
+                    row["next_bar_buy_deadlines"] = {kind: limit for kind, limit in hints.items() if limit is not None}
             row["selected"] = selected
             row["observations"] = result["observations"]
             row["structure_counts"] = {key: row[key] for key in (

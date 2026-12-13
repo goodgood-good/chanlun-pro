@@ -111,6 +111,7 @@
           type="button"
           id="chart_menu_toggle"
           aria-controls="chart_menu"
+          aria-describedby="ca-review-mobile"
           aria-expanded="true"
           aria-label="收起结构解盘侧栏"
           title="收起结构解盘侧栏"
@@ -136,6 +137,7 @@
             box-shadow: -1px 0 4px rgba(0,0,0,0.15);
             transition: background 0.15s;
           ">
+          <span id="ca-review-mobile"></span>
           <i class="layui-icon layui-icon-left" aria-hidden="true"></i>
           <span class="cp-chart-expand-label">展开结构解盘</span>
         </button>
@@ -279,8 +281,18 @@
               <thead><tr><th>编号</th><th>中枢区间</th><th>状态</th></tr></thead>
               <tbody id="ca-native-centers"></tbody>
             </table></div></details>
-            <details id="ca-point-details" class="ca-center-details"><summary id="ca-points-detail-label">买卖点止盈止损参考</summary>
-              <div id="ca-point-exits" class="ca-native-table-scroll"></div>
+            <details id="ca-point-details" class="ca-center-details ca-review">
+              <summary id="ca-points-detail-label">买卖点复核</summary>
+              <label id="ca-review-picker" class="ca-chart-target" hidden>按首次可知时间选择
+                <select id="ca-review-point" aria-label="选择复核点位"></select>
+              </label>
+              <div id="ca-point-exits"></div>
+              <div class="ca-review-actions" id="ca-review-actions" hidden>
+                <button type="button" id="ca-review-locate">定位拐点到确认</button>
+                <button type="button" id="ca-review-break" hidden>定位越界</button>
+                <button type="button" id="ca-review-restore" disabled>还原视窗</button>
+              </div>
+              <small id="ca-review-feedback" role="status" aria-live="polite"></small>
             </details>
             <p class="ca-disclaimer">中枢核心为三段重叠区间；进入段与离开段独立显示。中枢结束按严格离开、回试条件确认，触边不算结束。</p>
           </section>

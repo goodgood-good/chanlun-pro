@@ -410,8 +410,7 @@ def review_history(snapshot, frame, rejected, reviewed, review, code, frequency)
     points = snapshot['levels'][0].get('points', [])
     centers = {c['center_id']: c for c in snapshot['levels'][0].get('centers', [])}
     following = confirmation_catalog(snapshot)
-    check = PointSourceValidator(snapshot, centers, snapshot['screening_segments']).valid
-    valid = {p['point_id']: check(p) for p in points}
+    valid = PointSourceValidator(snapshot, centers, snapshot['screening_segments']).validate_all(points)
     candidates, pending, details = [], [], {}
     for item in rejected:
         point = item.get('point') or {}

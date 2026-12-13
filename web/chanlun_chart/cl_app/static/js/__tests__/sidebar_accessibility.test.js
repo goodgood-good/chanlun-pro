@@ -120,6 +120,8 @@ test('sidebar controls use native buttons and preserve the expand handle dimensi
   assert.match(expand.source, /height:\s*48px/i);
   const analysisCss = fs.readFileSync(analysisCssPath, 'utf8');
   assert.match(analysisCss, /#chart_menu_toggle\s*\{[^}]*background:\s*#1677ff\s*!important/i);
+  const responsive = fs.readFileSync(analysisCssPath.replace('chart_analysis.css', 'responsive_workspace.css'), 'utf8');
+  assert.match(responsive, /html:not\(\.cp-mobile\).*chart-menu-collapsed #chart_container\s*\{[^}]*padding-right:\s*18px/);
 });
 test('keyboard focus remains visibly styled for sidebar controls and lists', () => {
   const template = readTemplate();

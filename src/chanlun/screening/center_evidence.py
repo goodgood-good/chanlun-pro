@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import math
-from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
-from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 from chanlun.core import STRUCTURE_ENGINE
 from chanlun.core.centers import (
@@ -119,61 +117,51 @@ def preview_source_valid(snapshot, point, centers, units):
 ARCHIVED_THREE_CORE_ENGINE = 'chanlun-local-lessons-v1'
 
 
-def source_center_source_valid(snapshot, center, units, known_at):
+def verified_segment_context(snapshot, units):
+    """一次回放冻结笔，逐段核对源坐标、价格网格、方向和确认时钟。结果只供本次批量核验。"""
+    from chanlun.core.point_evidence import _snapshot_context, _unit_coordinates_match
+
+    causal = snapshot["source_causal_evidence"]
+    cuts = snapshot["native_result"]["overlays"]["segments"]
+    if causal.get("schema") != "source-causal-clocks-v1" or len(cuts) != len(units) + 1:
+        raise ValueError("线段来源或数量不一致")
+    context = _snapshot_context(snapshot)
+    if context.canonical_units is None or tuple(units.values()) != context.units:
+        raise ValueError("冻结线段与原始材料不一致")
+    for index, unit in enumerate(context.units):
+        locked = unit["locked"]
+        if (type(locked) is not bool or type(unit["forming"]) is not bool or unit["forming"] == locked
+                or type(unit["start_time"]) is not int or type(unit["end_time"]) is not int
+                or locked and causal["segments"].get(unit["unit_id"]) != unit["confirmed_at"]
+                or not locked and unit["unit_id"] in causal["segments"]
+                or cuts[index + 1].get("provisional") is not False
+                or not _unit_coordinates_match(context, index, cuts)):
+            raise ValueError("线段时钟或价格与冻结材料不一致")
+    return context
+
+
+def source_center_source_valid(snapshot, center, units, known_at, *, context=None):
     from chanlun.cl_utils.strict_chart import strict_center_to_chart_dict, _with_prices
-    from chanlun.core.structure_analysis import MarketClock
-    from chanlun.core.centers import SHARED_CERTIFICATE_POLICY, source_pivot_certificate
+    from chanlun.core.centers import FORMAL_SEGMENT_POLICY, SHARED_CERTIFICATE_POLICY, source_pivot_certificate
     from chanlun.core.structure_analysis import native_pivot_body_key
-    from chanlun.core.centers import FORMAL_SEGMENT_POLICY
 
     if (snapshot.get('source_engine') != STRUCTURE_ENGINE or snapshot.get('signal_certificate_policy') != SHARED_CERTIFICATE_POLICY
             or type(known_at) is not int or center.get('formation_rule') != 'five_role'):
         return False
     try:
-        def moment(value):
-            if type(value) is not int:
-                raise ValueError('source clock must be an integer')
-            return datetime.fromtimestamp(value, timezone.utc)
-
-        zone = ZoneInfo(snapshot['source_timezone'])
-        clock = MarketClock(zone)
-        quantum = Decimal(snapshot['structure_price_quantum'])
-        native_cuts = snapshot['native_result']['overlays']['segments']
-        if len(native_cuts) != len(units) + 1:
-            return False
-        causal = snapshot['source_causal_evidence']
-        minimum_policy = (center.get('native') or {}).get('formation_policy') == FORMAL_SEGMENT_POLICY
-        if causal.get('schema') != 'source-causal-clocks-v1':
-            return False
-        from chanlun.core.segment_evidence import validated_snapshot_units
-        canonical = validated_snapshot_units(snapshot, units.values())
-        source = []
-        for index, unit in enumerate(units.values()):
-            if (unit.get('source_kind') != 'segment' or unit.get('structural_level') != 0
-                    or unit.get('price_basis_revision') != snapshot['price_basis_revision']
-                    or type(unit.get('locked')) is not bool or type(unit.get('forming')) is not bool
-                    or unit['forming'] == unit['locked']):
-                return False
-            if (unit['locked'] is True and causal['segments'].get(unit['unit_id']) != unit['confirmed_at']
-                    or unit['locked'] is not True and unit['unit_id'] in causal['segments']):
-                return False
-            start, end = moment(unit['start_time']), moment(unit['end_time'])
-            for date in (start, end):
-                clock.observed[clock.encode(date)] = date
-            left, right = native_cuts[index:index + 2]
-            a, b = (Decimal(str(cut['value'])) / quantum for cut in (left, right))
-            if (a != a.to_integral_value() or b != b.to_integral_value()
-                    or clock.encode(start) != left['time'] or clock.encode(end) != right['time']):
-                return False
-            a, b = int(a), int(b)
-            if (unit['start_tick'], unit['end_tick']) != (a, b) or right.get('provisional') is not False:
-                return False
-            from dataclasses import replace
-            rebuilt_unit = canonical[index]
-            if not minimum_policy and rebuilt_unit.available_at > moment(known_at):
-                rebuilt_unit = replace(rebuilt_unit, locked=False, forming=True,
-                                       confirmed_at=None, formed_at=None)
-            source.append(rebuilt_unit)
+        if context is None:
+            context = verified_segment_context(snapshot, units)
+        canonical = context.canonical_units
+        clock, quantum = context.clock, context.quantum
+        native_cuts = context.raw["overlays"]["segments"]
+        causal = snapshot["source_causal_evidence"]
+        minimum_policy = (center.get("native") or {}).get("formation_policy") == FORMAL_SEGMENT_POLICY
+        known = datetime.fromtimestamp(known_at, timezone.utc)
+        source = canonical if minimum_policy else tuple(
+            unit if unit.available_at <= known else replace(unit, locked=False, forming=True,
+                                                           confirmed_at=None, formed_at=None)
+            for unit in canonical
+        )
         view_at = center.get('view_available_at')
         if type(view_at) is not int or view_at > known_at:
             return False
@@ -196,8 +184,8 @@ def source_center_source_valid(snapshot, center, units, known_at):
             return False
         if minimum_policy:
             # 检查当前完整证书与当前标准材料的一致性，但仅在当时实际可获得的核心/主体事实基础上承认更早的点。后续生命周期事实由每个点自身的证明单独按时间门控。
-            formation = (() if canonical is None else canonical[pivot['entry_index']:pivot['establishment_end']])
-            if canonical is None or len(formation) != 5 or any(u.available_at > moment(known_at)
+            formation = canonical[pivot['entry_index']:pivot['establishment_end']]
+            if len(formation) != 5 or any(u.available_at > known
                     for u in (*formation, *canonical[pivot['start']:pivot['end']])):
                 return False
             if (witness['known_at'] < max(int(u.available_at.timestamp()) for u in formation)
@@ -205,8 +193,8 @@ def source_center_source_valid(snapshot, center, units, known_at):
                     for u in canonical[pivot['start']:pivot['end']])):
                 return False
         rebuilt = source_pivot_certificate(
-            pivot, tuple(source), quantum, clock.decode, known_at=moment(view_at),
-            material_cuts=native_cuts,
+            pivot, source, quantum, clock.decode, known_at=datetime.fromtimestamp(view_at, timezone.utc),
+            material_cuts=native_cuts, center_scan=context.center_scan if minimum_policy else None,
         )
         expected = strict_center_to_chart_dict(rebuilt)
         recorded = center.get('signal_certificate')
@@ -215,9 +203,9 @@ def source_center_source_valid(snapshot, center, units, known_at):
             return False
         # 图层单独保存几何极值，其余展开字段必须与重新核验的证书一致。
         presentation = {'schema', 'render_kind', 'render_id', 'state', 'tradable', 'points', 'available_at'}
-        projected = _with_prices(deepcopy(expected), quantum)
+        projected = _with_prices(expected, quantum)
         return all(center.get(key) == value for key, value in projected.items() if key not in presentation)
-    except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, StopIteration):
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, StopIteration, OSError):
         return False
 
 
@@ -468,10 +456,10 @@ def _native_center_view_source_valid(snapshot, center, units, positions, known_a
         return False
 
 
-def _native_center_body_source_valid(snapshot, center, unit_by_id, unit_position, known_at):
+def _native_center_body_source_valid(snapshot, center, unit_by_id, unit_position, known_at, *, context=None):
     """检查整个冻结中枢，包括其不可变三段核心。"""
     if snapshot.get('source_engine') == STRUCTURE_ENGINE and snapshot.get('signal_certificate_policy'):
-        return source_center_source_valid(snapshot, center, unit_by_id, known_at)
+        return source_center_source_valid(snapshot, center, unit_by_id, known_at, context=context)
     if snapshot.get('source_engine') == ARCHIVED_THREE_CORE_ENGINE:
         return archived_three_core_source_valid(snapshot, center, unit_by_id, known_at)
     try:

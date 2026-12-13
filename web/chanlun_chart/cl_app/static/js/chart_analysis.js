@@ -8,10 +8,12 @@
   let managerId = null;
   let initialized = false;
   let pointRenderKey = null;
+  let reviewContext = {};
   let targetOptionsKey = null;
   function formatPrice(value) {
+    if (root.PointExitInfo?.price) return root.PointExitInfo.price(value);
     const n = Number(value);
-    return value == null || !Number.isFinite(n) ? '—' : n.toLocaleString('zh-CN', {maximumFractionDigits: 6});
+    return value == null || !Number.isFinite(n) ? '—' : String(n);
   }
   function formatResolution(value) {
     const key = String(value || '');
@@ -231,47 +233,217 @@
       setLayerVisibility(manager, layer, !layerIsVisible(manager, layer)); refresh();
     }));
     root.document.getElementById('ca-refresh-analysis')?.addEventListener('click', () => refresh());
-    root.document.getElementById('ca-point-details')?.addEventListener('toggle', () => refresh());
+    root.document.getElementById('ca-point-details')?.addEventListener('toggle', event => {
+      if (!event.target.open) clearReviewMarker();
+      refresh();
+    });
+    root.document.getElementById('ca-review-point')?.addEventListener('change', event => {
+      clearReviewMarker();
+      reviewContext.selection = event.target.value;
+      refresh();
+    });
+    for (const action of ['locate','break','restore']) {
+      root.document.getElementById('ca-review-' + action)?.addEventListener('click', () => focusReview(action));
+    }
     root.addEventListener('chanlun-bars-ready', event => refresh(event.detail || {}));
     root.addEventListener('chanlun-chart-context-changed', () => refresh());
     root.setInterval(() => {if (!root.document.hidden) refresh();}, 5000);
     refresh();
   }
+  function clearReviewMarker() {
+    reviewContext.manager?.clearPointReviewMarker?.();
+    reviewContext.guide = null;
+    text('ca-review-feedback', '');
+    text('ca-review-mobile', '');
+  }
+
+  function reviewRange(data, point, plan, action) {
+    // times 是数据源的毫秒坐标，chart_times 是图表实际使用的秒坐标。
+    const times = data?.times, chartTimes = data?.chart_times;
+    if (!times?.length || times.length !== chartTimes?.length || !point) return null;
+    const start = action === 'break' ? plan?.review?.first_break_bar_at : point.anchor_at;
+    const end = action === 'break' ? start : plan?.review?.known_bar_at;
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+    const left = times.indexOf(start * 1000), right = times.indexOf(end * 1000);
+    if (left < 0 || right < left) return null;
+    const margin = Math.max(14, Math.ceil((right - left) / 6));
+    const from = chartTimes[Math.max(0, left - margin)];
+    const to = chartTimes[Math.min(times.length - 1, right + margin)];
+    const time = chartTimes[right];
+    return Number.isFinite(from) && Number.isFinite(to) && from < to && Number.isInteger(time)
+      ? {range:{from,to}, time} : null;
+  }
+
+  async function focusReview(action) {
+    const ctx = reviewContext, manager = currentManager();
+    if (ctx.busy || !ctx.point || !manager?.chart?.setVisibleRange || manager !== ctx.manager) return;
+    try {
+      const current = manager.getChartData();
+      if (current?.barsResult?.strict_structure !== ctx.snapshot) {
+        refresh();
+        text('ca-review-feedback', '图表已更新，请确认当前点位后重试。');
+        return;
+      }
+      const restoring = action === 'restore';
+      const target = restoring ? null : reviewRange(current.barsResult, ctx.point, ctx.plan, action);
+      const range = restoring ? ctx.previous : target?.range;
+      if (!range) {
+        text('ca-review-feedback', '当前行情未覆盖所选时刻，请向左加载历史后重试。');
+        return;
+      }
+      ctx.busy = true;
+      const previous = ctx.previous || current.visibleRange;
+      clearReviewMarker();
+      const guide = {action, time:target?.time, pointId:ctx.point.point_id};
+      ctx.guide = guide;
+      await manager.chart.setVisibleRange(range);
+      if (ctx !== reviewContext) return;
+      ctx.previous = restoring ? null : previous;
+      root.document.getElementById('ca-review-restore').disabled = !ctx.previous;
+      if (ctx.guide !== guide) return;
+      const broken = action === 'break';
+      const known = broken ? ctx.plan?.review?.first_break_at : ctx.point.available_at;
+      const clock = Number.isInteger(known) ? new Date(known * 1000).toLocaleTimeString('zh-CN', {
+        timeZone:'Asia/Shanghai', hour12:false, hour:'2-digit', minute:'2-digit',
+      }) : '';
+      const compact = root.WorkspaceDevice?.isPhone === true;
+      const drawn = !restoring && await manager.showPointReviewMarker?.(target.time, broken, clock, compact);
+      if (ctx !== reviewContext || ctx.guide !== guide) return;
+      if (restoring) ctx.guide = null;
+      if (compact && drawn) {
+        const badge = root.document.getElementById('ca-review-mobile');
+        if (badge) {
+          badge.dataset.event = action;
+          badge.textContent = (broken ? '首次越界' : '首次可知') + (clock ? ' · ' + clock + ' 收盘' : '');
+        }
+      }
+      const message = restoring ? '已还原视窗' : drawn
+        ? (broken ? '橙色虚线标记首次越界的 K 线。' : '蓝色虚线标记首次可知的 K 线。')
+        : '已定位区间，标记暂未显示。';
+      text('ca-review-feedback', message);
+      if (root.document.body?.classList.contains('chart-menu-overlay')) root.ChartMenuResize?.collapse();
+      return message;
+    } catch (_) {
+      if (ctx === reviewContext) text('ca-review-feedback', '图表暂时无法定位，请稍后重试。');
+    } finally {
+      ctx.busy = false;
+    }
+  }
+
+  async function locateEvidencePoint(source, id, frequency) {
+    const evidence = root.__CHANLUN_SCREENING_EVIDENCE;
+    if (!source || !id || evidence?.source !== source || evidence.point !== id || evidence.frequency !== frequency) return;
+    const details = root.document.getElementById('ca-point-details');
+    if (!details || reviewContext.busy) return;
+    // 工作台切换行时旧 iframe 可能仍在加载。只定位本次冻结快照中的原点。
+    details.open = true;
+    refresh();
+    if (reviewContext.snapshot?.source_frequency !== frequency) return;
+    const focus = reviewContext.snapshot.screening_focus_point_id;
+    if (focus && focus !== id) return '图表已切换，请核对当前点位。';
+    if (reviewContext.point?.point_id !== id) {
+      reviewContext.selection = id;
+      refresh();
+    }
+    if (reviewContext.point?.point_id !== id) return '本图没有所选点位的完整证据。';
+    if (!Number.isInteger(reviewContext.plan?.review?.known_bar_at)) return '缺少首次可知的收盘记录，无法定位。';
+    return focusReview('locate');
+  }
+
   function refreshPointExits(data, manager) {
-    const snapshot = data?.strict_structure;
-    const points = data?.strict_structure_mode === 'replace'
-      ? (snapshot?.levels || []).flatMap(level => (level.points || []).map(point => ({...point, level_label: level.label}))) : [];
-    text('ca-points-detail-label', `买卖点止盈止损参考（${points.length}）`);
+    const snapshot = data?.strict_structure_mode === 'replace' ? data.strict_structure : null;
+    const scope = JSON.stringify([manager && managerKey(manager), snapshot?.source_market, snapshot?.symbol,
+      snapshot?.source_frequency, snapshot?.price_basis_revision, snapshot?.screening_focus_point_id]);
+    if (scope !== reviewContext.scope || manager !== reviewContext.manager) {
+      clearReviewMarker();
+      const evidence = root.__CHANLUN_SCREENING_EVIDENCE;
+      const requested = evidence?.source && evidence.frequency === snapshot?.source_frequency
+        ? snapshot?.screening_focus_point_id || evidence.point : null;
+      reviewContext = {scope,manager,requested,selection:requested};
+      pointRenderKey = null;
+      text('ca-review-feedback', '');
+    }
+    const points = (snapshot?.levels || []).flatMap(level => level.points || []);
+    const incomplete = snapshot?.signal_policy_complete === false;
+    text('ca-points-detail-label', snapshot
+      ? '买卖点复核（' + points.length + '）' + (incomplete ? ' · 证据待核' : '')
+      : '买卖点复核 · 等待结构');
     const container = root.document?.getElementById('ca-point-exits');
-    if (!container || !root.document?.getElementById('ca-point-details')?.open || !root.PointExitInfo) return;
-    const key = JSON.stringify([manager?.id, snapshot?.symbol, snapshot?.source_frequency,
-      snapshot?.snapshot_revision, snapshot?.point_exit_version, points.length]);
+    const info = root.PointExitInfo;
+    if (!container || !root.document?.getElementById('ca-point-details')?.open || !info) return;
+    const picker = root.document.getElementById('ca-review-picker');
+    const actions = root.document.getElementById('ca-review-actions');
+    const select = root.document.getElementById('ca-review-point');
+    points.sort((a,b) => b.available_at - a.available_at || b.anchor_at - a.anchor_at);
+    const ctx = reviewContext;
+    const requested = points.find(p => p.point_id === ctx.requested);
+    const point = points.find(p => p.point_id === ctx.selection) || requested || points[0];
+    if (!point || point.point_id !== ctx.selection) ctx.selection = requested?.point_id;
+    const plan = snapshot?.point_exit_plans?.[point?.point_id];
+    if (ctx.guide && (ctx.guide.pointId !== point?.point_id || (ctx.guide.action !== 'restore'
+        && reviewRange(data, point, plan, ctx.guide.action)?.time !== ctx.guide.time))) clearReviewMarker();
+    Object.assign(ctx, {snapshot, point, plan});
+    const key = JSON.stringify([snapshot?.snapshot_revision, snapshot?.point_exit_version,
+      point?.point_id, plan, points.length, incomplete, !!snapshot]);
     if (key === pointRenderKey) return;
     pointRenderKey = key;
-    container.replaceChildren();
-    points.sort((a,b) => b.anchor_at - a.anchor_at || a.structural_level - b.structural_level);
-    for (const point of points) {
-      const info = root.PointExitInfo.describe(snapshot.point_exit_plans?.[point.point_id]);
-      const article = root.document.createElement('article');
-      article.className = 'ca-point-exit';
-      const label = root.document.createElement('strong');
-      label.textContent = `${point.level_label || snapshot.source_frequency} · ${root.PointExitInfo.names[point.point_type] || point.point_type} · ${root.PointExitInfo.time(point.anchor_at)}`;
-      article.appendChild(label);
-      for (const value of [`止损参考 ${info.stop}`, `止盈 / 退出参考 ${info.profit}`]) {
-        const p = root.document.createElement('p'); p.textContent = value; article.appendChild(p);
-      }
-      const detail = root.document.createElement('details'), heading = root.document.createElement('summary');
-      heading.textContent = '触发条件与依据'; detail.appendChild(heading);
-      for (const value of info.lines) {
-        const p = root.document.createElement('p'); p.textContent = value; detail.appendChild(p);
-      }
-      article.appendChild(detail); container.appendChild(article);
+    picker.hidden = points.length < 2;
+    actions.hidden = !plan?.review || !point;
+    if (!point) {
+      container.textContent = !snapshot ? '等待图表结构就绪。' : incomplete
+        ? '当前证据不完整，暂时不能判断是否存在买卖点。' : '已加载区间内没有可复核的买卖点。';
+      return;
     }
-
+    const label = p => info.names[p.point_type] || p.point_type;
+    if (!picker.hidden) {
+      const optionsKey = JSON.stringify(points.map(p => [p.point_id, p.available_at, p.variant]));
+      if (ctx.optionsKey !== optionsKey) {
+        select.replaceChildren(...points.map(p => {
+          const option = root.document.createElement('option');
+          option.value = p.point_id;
+          option.textContent = label(p) + (p.variant === 'weak_divergence' ? '（弱）' : '') + ' · ' + info.time(p.available_at)
+            + (p === requested ? ' · 本次点位' : '');
+          return option;
+        }));
+        ctx.optionsKey = optionsKey;
+      }
+      select.value = point.point_id;
+    }
+    root.document.getElementById('ca-review-restore').disabled = !ctx.previous;
+    root.document.getElementById('ca-review-break').hidden = !Number.isInteger(plan?.review?.first_break_bar_at);
+    const review = info.review(point, plan), exits = info.describe(plan);
+    const article = root.document.createElement('article');
+    article.className = 'ca-point-exit';
+    const add = (parent, tag, value, className) => {
+      const element = root.document.createElement(tag);
+      if (value != null) element.textContent = value;
+      if (className) element.className = className;
+      parent.appendChild(element);
+      return element;
+    };
+    const head = add(article, 'header');
+    add(head,'strong', formatResolution(snapshot.source_frequency) + ' · ' + label(point)
+      + (point.variant === 'weak_divergence' ? '（弱背驰）' : ''));
+    add(head, 'span', review.status, 'ca-review-badge ca-review-' + review.tone);
+    if (ctx.requested && !requested) add(article, 'p', '当前周期未包含所选点位，以下仅为本图内的其他点位。');
+    for (const line of info.evidence(point, points)) add(article, 'p', line, 'ca-review-proof');
+    if (point.variant === 'weak_divergence') add(article, 'p', '弱二类只有在选股设置中开启对应选项后才参与筛选。');
+    const facts = add(article, 'dl');
+    for (const [key,value] of review.facts) {
+      add(facts,'dt',key); add(facts,'dd',value);
+    }
+    add(facts,'dt','失效边界'); add(facts,'dd',exits.stop);
+    add(facts,'dt','退出参考'); add(facts,'dd',exits.profit);
+    const detail = add(article, 'details');
+    if (container.querySelector('details')?.open) detail.open = true;
+    add(detail,'summary','触发条件与依据');
+    for (const value of exits.lines) add(detail,'p',value);
+    add(detail, 'p', '时间按北京时间显示。首次可知收盘价是该根行情的收盘记录。后续越界和反向点仅用于复盘，当前入选资格以选股核验为准。');
+    container.replaceChildren(article);
   }
   if (root.document) {
     if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', init, {once: true});
     else init();
   }
-  return {formatPrice, formatResolution, summarizeChartData, segmentStatusText, layerIsVisible, setLayerVisibility, selectedIdentity, refresh, init};
+  return {formatPrice, formatResolution, summarizeChartData, segmentStatusText, layerIsVisible, setLayerVisibility, selectedIdentity, reviewRange, locateEvidencePoint, refresh, init};
 });

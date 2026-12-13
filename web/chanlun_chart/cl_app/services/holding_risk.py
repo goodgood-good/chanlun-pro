@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from chanlun.core.point_lifecycle import first_holding_break, price_ticks, reverse_order
 from chanlun.core.segment_evidence import _tick
 from chanlun.screening.evidence import (
     load_evidence,
@@ -39,8 +40,11 @@ def source(directory, record):
         not health["verified"]
         or snapshot.get("analysis_scope") != "native_centers"
         or snapshot["source_closed_at"] != record["source_closed_at"]
+        or snapshot.get("source_market") != record["market"]
+        or record["evidence"].get("market", "a") != record["market"]
+        or not frame.date.is_monotonic_increasing or frame.date.hasnans or frame.date.duplicated().any()
     ):
-        raise ValueError("持仓行情与结构截止不一致")
+        raise ValueError("持仓行情的市场、时间或结构证据不一致")
     points, centers, valid = evidence_native_signal_catalog(
         run_dir,
         record["code"],
@@ -55,12 +59,16 @@ def source(directory, record):
 
 
 def choices(directory, record):
+    return _choices(record, source(directory, record))
+
+
+def _choices(record, verified):
     from .notification_text import price
 
-    frame, snapshot, points, _, valid, plans = source(directory, record)
+    frame, snapshot, points, _, valid, plans = verified
     quantum = Decimal(str(snapshot["structure_price_quantum"]))
-    times = np.array([int(t.timestamp()) for t in frame.date])
-    lows = np.array([_tick(value, quantum) for value in frame.low], dtype=np.int64)
+    times = frame.date.array.as_unit("s").asi8
+    lows = price_ticks(frame.low.to_numpy(), quantum)
     suffix = np.minimum.accumulate(lows[::-1])[::-1]
     output = []
     for point in points.values():
@@ -71,11 +79,20 @@ def choices(directory, record):
             or point.get("status") != "confirmed"
             or stop.get("status") != "reference"
             or stop.get("trigger") != "lt"
-            or not isinstance(stop.get("price_tick"), int)
+            or type(stop.get("price_tick")) is not int
         ):
             continue
-        index = int(np.searchsorted(times, point["anchor_at"], side="right"))
-        if index < len(lows) and suffix[index] < stop["price_tick"]:
+        index = int(np.searchsorted(times, point["anchor_at"]))
+        if (index == len(times) or times[index] != point["anchor_at"]
+                or not lows[index] <= point["anchor_tick"] <= _tick(frame.high.iat[index], quantum)):
+            continue
+        if index + 1 < len(lows) and suffix[index + 1] < stop["price_tick"]:
+            continue
+        known = int(times.searchsorted(point["available_at"]))
+        if known == len(times) or times[known] != point["available_at"]:
+            continue
+        known_close = float(frame.close.iat[known])
+        if plans[point["point_id"]].get("known_close", known_close) != known_close:
             continue
         output.append(
             {
@@ -89,6 +106,7 @@ def choices(directory, record):
                 "point_type": point["point_type"],
                 "anchor_at": point["anchor_at"],
                 "available_at": point["available_at"],
+                "known_close": known_close,
                 "anchor_price": point["anchor_price"],
                 "stop_price": stop["price"],
                 "anchor_label": price(point["anchor_price"], str(quantum)),
@@ -100,17 +118,19 @@ def choices(directory, record):
                 "source_closed_at": record["source_closed_at"],
             }
         )
-    return sorted(output, key=lambda p: p["available_at"], reverse=True)[:20]
+    return sorted(output, key=lambda p: (-p["available_at"], -p["anchor_at"], p["point_id"]))[:20]
 
 
 def bind(directory, record, identity, now):
+    # 选项、绑定和独立回放使用同一次读取的行情与结构，避免二次读盘时混入新版本。
+    verified = source(directory, record)
     choice = next(
-        (row for row in choices(directory, record) if row["signal_id"] == identity),
+        (row for row in _choices(record, verified) if row["signal_id"] == identity),
         None,
     )
     if choice is None:
         raise ValueError("该参考买点已不可用，请刷新后重新选择")
-    frame, snapshot, points, centers, _, plans = source(directory, record)
+    frame, snapshot, points, centers, _, plans = verified
     point = points[choice["point_id"]]
     # 绑定是罕见且明确的：即使所选历史点已离开当前筛选窗口，仍独立重放该点。
     from chanlun.screening.runner import _review_native_center_signals
@@ -208,32 +228,19 @@ def advance(plan, frame, snapshot, points, valid, active_ids, now):
             **detail,
         }
 
-    # 相同的蜡烛可以重复使用价格检查功能，但“回放”证据在部署后可能会发生变化，无需使用新的蜡烛。务必随时关注价格的反转情况。
+    # 修订同一根收盘后也要复核。只看绑定后、截止时刻以内的已收盘 K 线。
     if not price_checked and plan.get("stop_triggered_at") is None:
-        for candle in frame.itertuples(index=False):
-            at = int(candle.date.timestamp())
-            if (
-                at > plan["bound_cutoff"]
-                and Decimal(_tick(candle.low, quantum)) * quantum < stop_price
-            ):
-                updated["stop_triggered_at"] = at
-                events.append(event("risk_stop", at, trigger_price=float(candle.low)))
-                break
+        crossing = first_holding_break(frame, bound_cutoff=plan["bound_cutoff"], cutoff=cutoff,
+                                       quantum=quantum, stop_price=stop_price)
+        if crossing is not None:
+            at, price = crossing
+            updated.update(stop_triggered_at=at, stop_trigger_price=price)
+            events.append(event("risk_stop", at, trigger_price=price))
     if plan.get("reverse_point_id") is None:
-        opposite = sorted(
-            (
-                p
-                for p in points.values()
-                if valid.get(p["point_id"])
-                and p.get("side") == "sell"
-                and p.get("status") == "confirmed"
-                and p["anchor_at"] > plan["available_at"]
-                and plan["bound_cutoff"] < p["available_at"] <= cutoff
-            ),
-            key=lambda p: (p["available_at"], p["point_id"]),
-        )
-        if opposite:
-            point = opposite[0]
+        point = min(_opposites(plan, points, valid, cutoff), key=reverse_order, default=None)
+        if point is not None:
+            updated.update(reverse_point_type=point["point_type"], reverse_price=point["anchor_price"],
+                           reverse_anchor_at=point["anchor_at"])
             updated["reverse_point_id"] = point["point_id"]
             updated["reverse_at"] = point["available_at"]
             events.append(
@@ -263,8 +270,10 @@ def advance(plan, frame, snapshot, points, valid, active_ids, now):
 
 
 def check(plan, directory, record, active_ids, now):
-    """在监控锁之外计算；可选的反转不会阻塞止损。"""
+    """在监控锁外检查同一市场、标的和周期。反向点复核失败时仍检查价格。"""
     try:
+        if any(plan[key] != record[key] for key in ("market", "code", "frequency")):
+            raise ValueError("持仓参考与复核行情不匹配")
         frame, snapshot, points, centers, valid, _ = source(directory, record)
         try:
             verified, pending = verify_opposites(
@@ -292,17 +301,20 @@ def check(plan, directory, record, active_ids, now):
         )
 
 
+def _opposites(plan, points, valid, cutoff):
+    for point in points.values():
+        if (valid.get(point["point_id"]) is True and point.get("side") == "sell"
+                and point.get("status") == "confirmed" and point["anchor_at"] > plan["available_at"]
+                and plan["bound_cutoff"] < point["available_at"] <= cutoff):
+            yield point
+
+
 def verify_opposites(plan, frame, snapshot, points, centers, valid):
     if plan.get("reverse_point_id"):
         return valid, False
     candidates = [
         {"point": point, "center": centers[point["center_id"]], "reasons": []}
-        for point in points.values()
-        if valid.get(point["point_id"])
-        and point.get("side") == "sell"
-        and point.get("status") == "confirmed"
-        and point["anchor_at"] > plan["available_at"]
-        and point["available_at"] > plan["bound_cutoff"]
+        for point in _opposites(plan, points, valid, snapshot["source_closed_at"])
     ]
     if not candidates:
         return valid, False
@@ -311,7 +323,5 @@ def verify_opposites(plan, frame, snapshot, points, centers, valid):
     selected, rejected = _review_native_center_signals(
         snapshot, frame, candidates, plan["code"], plan["frequency"]
     )
-    checked = dict(valid)
-    for item in rejected:
-        checked[item["point"]["point_id"]] = False
-    return checked, bool(rejected)
+    checked = {item["point"]["point_id"]: True for item in selected}
+    return checked, bool(rejected) or len(checked) != len(candidates)

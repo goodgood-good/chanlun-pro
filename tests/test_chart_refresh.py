@@ -102,6 +102,34 @@ def test_epoch_conversion_preserves_dst_folds_and_fractional_seconds():
     assert bar_epoch_seconds(fractional) == [0, 1]
 
 
+@pytest.mark.parametrize("market,first", [
+    ("us", "2024-11-03 06:00"), ("us", "2024-03-10 05:30"),
+    ("a", "1969-12-31 23:30"), ("hk", "2026-05-20 00:00"), ("currency", "2026-05-20 00:00"),
+])
+def test_market_clock_batch_preserves_the_scalar_instant_and_local_coordinate(market, first):
+    times = pd.date_range(first, periods=180, freq="min", tz="UTC").tz_convert("Asia/Shanghai")
+    clocks = [MarketClock.for_market(market, [times[0]]) for _ in range(2)]
+    expected = [clocks[0].observe(t) for t in times]
+    bars = [SimpleNamespace(date=t) for t in times]
+    assert [key for _, key in clocks[1].observe_bars(bars)] == expected
+    for key in expected:
+        assert clocks[1].decode(key).isoformat() == clocks[0].decode(key).isoformat()
+        assert clocks[1].epoch(key) == clocks[0].epoch(key)
+
+
+def test_market_clock_batch_rejects_dst_collision_and_keeps_fractional_semantics():
+    repeated = pd.date_range("2024-11-03 04:30", periods=180, freq="min", tz="UTC")
+    with pytest.raises(ValueError, match="distinct instants"):
+        list(MarketClock.for_market("us").observe_bars([SimpleNamespace(date=t) for t in repeated]))
+    dates = pd.date_range("1969-12-31 23:58:00.500", periods=160, freq="s", tz="UTC")
+    scalar = MarketClock.for_market("a")
+    rows = [SimpleNamespace(date=t) for t in dates]
+    assert [key for _, key in MarketClock.for_market("a").observe_bars(rows)] == [scalar.observe(t) for t in dates]
+    rows[-1].date = dates[-1].tz_localize(None)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        list(MarketClock.for_market("a").observe_bars(rows))
+
+
 def test_volume_revision_refreshes_input_digest_and_preserves_published_snapshot(monkeypatch):
     frame = sample_frame().iloc[:240].copy()
     args = ("currency", "FIXTURE", "5m", {})

@@ -255,7 +255,7 @@
   const admissionStage = row => row.historical_only?'historical':row.trade_confirmation_pending?'approaching':
     pointStage(row)==='confirmed'?(row.stage||'confirmed'):pointStage(row);
   const mainOnlyBuy = row => row.confirmation_mode==='nonholding_5m_buy';
-  const stageLabel = row => row.historical_only?'历史已确认 · 已退出':row.trade_confirmation_pending?'旧规则 · 待区间复核':row.operating_role==='independent'?row.frequency+' '+(STAGES[admissionStage(row)]||admissionStage(row)):row.operating_role==='trade'
+  const stageLabel = row => row.historical_only?'历史已确认 · 已退出':row.trade_confirmation_pending?'旧规则 · 待区间复核':row.operating_role==='independent'?(STAGES[admissionStage(row)]||admissionStage(row)):row.operating_role==='trade'
     ? (row.stage==='confirmed'?(mainOnlyBuy(row)?'非持仓 · 5m 买点已确认':'联合条件齐备'):row.stage==='approaching'
       ? (pointStage(row)==='confirmed'?'5m 已确认 · 待 1m 确认':'5m 结构待确认'):STAGES[row.stage]||row.stage)
     : row.operating_role==='short_term'?`短差 · ${STAGES[row.stage]||row.stage}`
@@ -276,7 +276,8 @@
     }
     return Object.entries(status.cutoffs||{}).map(([frequency,closed]) => `${frequency} 截止 ${date(closed)}`);
   }
-  const price = value => value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value).toFixed(2) : '—';
+  const price = globalThis.PointExitInfo?.price || (value => value == null ? '—' : String(value));
+  const rateText = value => `${Number(value)>0?'+':''}${Number(value).toFixed(2)}%`;
   const knownRate = rate => rate !== null && rate !== undefined && rate !== '' && Number.isFinite(Number(rate));
   function quoteStale(quote) {
     const age=Date.now()-quote?.received_at;
@@ -284,7 +285,7 @@
   }
   function quoteText(quote) {
     if (!quote) return '行情待更新';
-    const rate = knownRate(quote.rate) ? `${Number(quote.rate)>0?'+':''}${price(quote.rate)}%` : '涨跌幅暂缺';
+    const rate = knownRate(quote.rate) ? rateText(quote.rate) : '涨跌幅暂缺';
     const value = `${price(quote.price)} · ${rate}`;
     return quoteStale(quote)?`上次报价 ${value}（待更新）`:value;
   }
@@ -657,7 +658,7 @@
     function renderQuote(element,quote) {
       if(!quote){element.textContent='行情待更新';return;}
       const rate=quote.rate,known=knownRate(rate),stale=quoteStale(quote);
-      const change=node('span',known?`${Number(rate)>0?'+':''}${price(rate)}%`:'涨跌幅暂缺',
+      const change=node('span',known?rateText(rate):'涨跌幅暂缺',
         stale?'quote-neutral':known&&Number(rate)>0?'quote-up':known&&Number(rate)<0?'quote-down':'quote-neutral');
       element.replaceChildren(node('span',`${stale?'上次报价 ':''}${price(quote.price)} · `),change);
       if(stale)element.append(node('small','（待更新）','quote-neutral'));
@@ -1093,6 +1094,18 @@
       if(state.detailPending.has(key)||retry&&(retry.terminal||Date.now()<retry.nextAt))return;
       selectRow(current);
     }
+    function showDecisionPrices(row) {
+      const p = row.point || {};
+      const known = row.known_close ?? row.confirmation_timing?.known_close;
+      const hasKnown = Number.isFinite(known) && p.status === 'confirmed';
+      $('anchor-price').textContent = price(p.anchor_price);
+      $('known-close-field').hidden = !hasKnown;
+      $('known-close-price').textContent = hasKnown ? price(known) : '—';
+      $('invalidation-field').hidden = hasKnown && Number.isFinite(p.invalidation_price)
+        && p.invalidation_price === row.exit_plan?.stop_loss?.price;
+      $('invalidation-price').textContent = price(p.invalidation_price);
+      $('close-price').textContent = price(row.latest_price);
+    }
     function selectPreviousRow(row) {
       const changed=state.selected?.id!==row.id;
       state.selected=row;
@@ -1104,8 +1117,7 @@
       $('decision-detail').textContent=`上次结果行情截止 ${date(row.source_closed_at)}。本轮检查完成后自动替换，当前图表可继续查看。`;
       $('candidate-detail-state').textContent='';
       for(const id of ['evidence-established','evidence-missing','evidence-risk','exit-price-detail','confirmation-exit-detail'])list(id,[]);
-      $('anchor-price').textContent=price(row.point?.anchor_price);
-      $('invalidation-price').textContent=price(row.point?.invalidation_price);$('close-price').textContent=price(row.latest_price);
+      showDecisionPrices(row);
       const exits=row.exit_plan&&globalThis.PointExitInfo?.describe(row.exit_plan);
       $('stop-loss-price').textContent=exits?.stop||'—';$('take-profit-price').textContent=exits?.profit||'—';
       $('live-quote').textContent=quoteText(state.quotes.get(`${row.market}:${row.code}`));
@@ -1131,9 +1143,7 @@
           list('evidence-established',[]);list('evidence-missing',[]);list('evidence-risk',[]);
           list('exit-price-detail',[]);list('confirmation-exit-detail',[]);
           $('decision-title').textContent='正在读取候选依据';$('decision-detail').textContent='';
-          $('anchor-price').textContent=price(row.point?.anchor_price);
-          $('invalidation-price').textContent=price(row.point?.invalidation_price);
-          $('close-price').textContent=price(row.latest_price);
+          showDecisionPrices(row);
           const preview=row.exit_plan&&globalThis.PointExitInfo?.describe(row.exit_plan);
           $('stop-loss-price').textContent=preview?.stop||'—';$('take-profit-price').textContent=preview?.profit||'—';
           $('live-quote').textContent=quoteText(state.quotes.get(`${row.market}:${row.code}`));
@@ -1214,7 +1224,7 @@
       if(row.operating_role)$('decision-detail').textContent+=` ${operatingText(row)}。`;
       if(p.evidence_scope==='native_center_signal')$('decision-detail').textContent+=
         ' 信号由本周期的确认线段和中枢生成。';
-      $('anchor-price').textContent=price(p.anchor_price);$('invalidation-price').textContent=price(p.invalidation_price);$('close-price').textContent=price(row.latest_price);
+      showDecisionPrices(row);
       const exits=globalThis.PointExitInfo?.describe(row.exit_plan)
         || {stop:'依据不足',profit:'待结构证据',lines:[]};
       $('stop-loss-price').textContent=exits.stop;$('take-profit-price').textContent=exits.profit;
@@ -1228,6 +1238,7 @@
           :['等待对应区间的 1m 证据；5m 退出观察按主结构判断。']):[]);
       $('live-quote').textContent=quoteText(state.quotes.get(`${row.market}:${row.code}`));
       const established=(p.evidence_codes||[]).filter(c=>c!=='unified_strict_signal_engine').map(c=>EVIDENCE[c]||c);
+      established.push(...(globalThis.PointExitInfo?.evidence?.(p) || []));
       if(p.center_zd_price!==undefined&&p.center_zd_price!==null)established.unshift(`中枢区间 [${price(p.center_zd_price)}, ${price(p.center_zg_price)}]${centerSequenceText(row)?' · '+centerSequenceText(row):''}`);
       if(row.center_sequence?.origin_center_started_at)established.push(`${row.center_sequence.origin_witness?'已核验序列的首中枢起始':'已观测到的较早中枢起始'}：${date(row.center_sequence.origin_center_started_at)}；之前中枢 ${row.center_sequence.preceding_center_ids.length} 个。`);
       if(row.audit?.cold_rebuild)established.push('独立重算通过');
@@ -1264,9 +1275,12 @@
       if(row.filter_facts?.late_scan){
         const late=row.filter_facts.late_scan;
         established.push(`本轮选股核验完成于 ${date(late.finished_at)}，该点实时提醒窗口已于 ${date(late.deadline)} 结束。`);
+      } else if (Number.isFinite(row.filter_facts?.reminder_deadline)) {
+        established.push(`按原确认时钟，实时提醒最晚截止于 ${date(row.filter_facts.reminder_deadline)}。实际发送以通知回执为准。`);
       }
       if(row.confirmation_timing){
         const timing=row.confirmation_timing;
+        if(Number.isFinite(timing.known_close))established.push(`点位在 ${date(timing.structure_available_at)} 首次可知，当根收盘 ${price(timing.known_close)}。拐点价用于标记历史极值。`);
         const reasons={characteristic_fractal:'无缺口特征分型结束证据',segment_commit:'线段锁定证据',selected_center_body:'当前中枢成员归属',center_turn:'相邻中枢转折与回试证据',structural_dependencies:'结构依赖条件'};
         if(timing.segment_available_at)established.push(`线段结束证据可知：${date(timing.segment_available_at)}；主结构限制环节：${reasons[timing.limiting_evidence]||'待核对'}。`);
         if(timing.window_ended_at_confirmation)established.push('本条证据到齐时，后继走势已经完成，当前交易窗口已结束；历史确认事实仍保留。');
@@ -1364,6 +1378,8 @@
       $('chart-stage').dataset.chartLayout=frozen?'single':$('chart-layout').value;
       const evidencePeriods=row.nested_confirmation?['5m','1m']:[row.frequency];
       if(frozen&&!evidencePeriods.includes(state.frequency))state.frequency=row.frequency;
+      $('chart-locate-point').hidden = !(frozen && row.frequency === state.frequency
+        && row.point?.status === 'confirmed' && row.point.point_id);
       document.querySelectorAll('[data-frequency]').forEach(b=>{b.disabled=frozen&&!evidencePeriods.includes(b.dataset.frequency);});
       $('chart-context').textContent=frozen?'与缠论结构解盘共用图表；当前显示选股截止时保存的行情与结构，不接入后续行情。':'与缠论结构解盘共用图表及显示设置，按独立周期更新。当前结构可能与选股截止时刻不同。'+(!evidenceAvailable&&row.origin!=='watchlist'?' 本条旧记录未保存完整图表证据，原始候选依据见下方。':'');
       if(frozen){
@@ -1975,6 +1991,24 @@
     }
     $('chart-reset-size').addEventListener('click',fitChartHeight);
     $('chart-source').addEventListener('change',()=>{activateChart();renderChart();});
+    $('chart-locate-point').addEventListener('click', async () => {
+      const row = state.selected;
+      if (!row || $('chart-locate-point').hidden || $('chart-source').value !== 'evidence') return;
+      if (!state.chartVisible) {activateChart();renderChart();}
+      const key = state.chartKey;
+      const status = $('chart-status');
+      status.textContent = '正在定位所选点位…';
+      let message;
+      try {
+        const api = $('chart-frame').contentWindow?.ChartAnalysis;
+        message = await api?.locateEvidencePoint?.(state.data.source, row.point.point_id, state.frequency);
+      } catch (_) {
+        message = '未能读取本次证据图，请重新加载图表。';
+      }
+      if (key === state.chartKey && row.id === state.selected?.id && $('chart-source').value === 'evidence') {
+        status.textContent = message || '请等本次证据图加载完成后再定位。';
+      }
+    });
     $('chart-frame').addEventListener('load',()=>{
       if($('chart-frame').src==='about:blank')return;
       if(state.selected)$('chart-status').textContent='图表页面已载入，数据状态见图内提示';

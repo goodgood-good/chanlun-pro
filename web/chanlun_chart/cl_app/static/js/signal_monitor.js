@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
+  const money=globalThis.PointExitInfo?.price || (value=>Number.isFinite(value)?String(value):'—');
   const notificationWorkspace=$('notification-workspace');
   const notificationWorkspaceEnabled=notificationWorkspace?.dataset?.view==='notifications';
   const points = {'1buy':'一买','2buy':'二买','3buy':'三买','1sell':'一卖','2sell':'二卖','3sell':'三卖',
@@ -392,6 +393,11 @@
     const signal=item.signal||item.signals?.[0]||{};
     const confirmedAt=item.confirmed_at||signal.point_confirmed_at;
     const facts=node('dl',undefined,'notification-facts');
+    const timingFacts = row => [
+      ...(Number.isFinite(row.known_close) && row.point_available_at
+        ? [['首次可知收盘',date(row.point_available_at)+' · '+money(row.known_close)]] : []),
+      ...(row.notification_expires_at>0 ? [['提醒截止',date(row.notification_expires_at)]] : []),
+    ];
     const factRows=multipleSignals?[
       ['事件发生',date(item.event_at)],['通知生成',date(item.created_at)],
       ['实际发送',item.sent_at?date(item.sent_at):'尚未发送'],
@@ -400,7 +406,8 @@
       ['信号确认',confirmedAt?date(confirmedAt):['warning','approaching','formed'].includes(item.signal_stage||signal.stage)?'尚未确认':'未保存'],
       ['通知生成',date(item.created_at)],['实际发送',item.sent_at?date(item.sent_at):'尚未发送'],
       ['行情截止',date(item.source_closed_at||signal.source_closed_at)],
-      ['信号拐点',signal.anchor_price??'未保存'],['拐点时间',date(signal.anchor_at)],
+      ['信号拐点',signal.anchor_price == null ? '未保存' : money(signal.anchor_price)],['拐点时间',date(signal.anchor_at)],
+      ...timingFacts(signal),
       ['发送尝试',Number.isInteger(item.attempts)?`${item.attempts} 次`:'未保存']];
     for(const [name,value] of factRows){
       const part=node('div');part.append(node('dt',name),node('dd',value));facts.append(part);
@@ -419,7 +426,8 @@
         entry.append(node('strong',[row.name||row.code,row.code,row.frequency,notificationLabel(row),stages[row.stage]||row.stage].filter(Boolean).join(' · ')));
         for(const [name,value] of [
           ['信号确认',confirmed?date(confirmed):['warning','approaching','formed'].includes(row.stage)?'尚未确认':'未保存'],
-          ['信号拐点',row.anchor_price??'未保存'],['拐点时间',date(row.anchor_at)],['行情截止',date(row.source_closed_at)],
+          ['信号拐点',row.anchor_price == null ? '未保存' : money(row.anchor_price)],['拐点时间',date(row.anchor_at)],['行情截止',date(row.source_closed_at)],
+          ...timingFacts(row),
         ])entry.append(node('div',`${name}：${value}`));
         list.append(entry);
       }
@@ -504,7 +512,7 @@
       (row.background_30m.alignment==='countertrend'?' · 逆势风险':''));
     if(row.data_freshness&&row.data_freshness!=='ready')details.push(
       row.data_freshness==='limited'?'数据受限，当前状态待复核':row.data_freshness==='updating'?'最新收盘K线尚待复核':'等待有效数据核验');
-    if(row.signal_type==='holding_risk')details.push(`持仓参考 ${points[row.reference_point_type]||'买点'} · 结构止损 ${row.stop_price??'—'}`);
+    if(row.signal_type==='holding_risk')details.push(`持仓参考 ${points[row.reference_point_type]||'买点'} · 结构止损 ${money(row.stop_price)}`);
     if(row.stage==='left'&&row.exit_reasons?.length){
       const reasons={STRUCTURAL_STOP_TRIGGERED:'触发结构止损参考',ANCHOR_DISTANCE_EXCEEDED:'距拐点超过筛选上限',
         CONFIRMING_SEGMENT_COMPLETED:'后继线段已完成',FIRST_ADVANCED_TO_SECOND:'已进入二类点阶段',LATER_SELL:'出现更晚的卖点',LATER_BUY:'出现更晚的买点',SELECTION_WINDOW_ENDED:'退出当前筛选窗口',PRICE_BASIS_CHANGED:'价格基准变化，结束旧记录追踪'};
@@ -573,7 +581,7 @@
       const status=node('td');status.append(node('div',pointStatus(row)));
       for(const detail of statusDetails(row))status.append(node('div',detail,'muted'));
       tr.append(status);
-      for(const value of [row.anchor_price??'—',date(row.available_at),date(row.source_closed_at)])tr.append(node('td',String(value)));
+      for(const value of [money(row.anchor_price),date(row.available_at),date(row.source_closed_at)])tr.append(node('td',String(value)));
       const labels=['标的','信号','状态','拐点价格','信号可用时间','行情截止'];
       Array.from(tr.children).forEach((cell,index)=>cell.setAttribute('data-label',labels[index]));
       return tr;
@@ -616,7 +624,14 @@
         const coverage=Number.isInteger(discovery.outside)?`截至 ${date(discovery.as_of)}，池外 ${discovery.outside} 只，今日已核验 ${discovery.checked_today} 只，最近 30 分钟内已核验 ${discovery.checked_recent} 只。`:'';
         const batch=discovery.phase==='scanning'?`当前批次已处理 ${discovery.batch_completed||0}/${discovery.batch_total||0}。`:'';
         const priority=discovery.phase==='scanning' && discovery.next_bar_batch>0 ? `其中 ${discovery.next_bar_batch} 只优先复核本根 5 分钟 K 线。` : '';
-        discoveryLine.textContent=`池外 A 股买点发现 · ${phases[discovery.phase]||'等待调度'}。${coverage}${batch}${priority}`;
+        const bar = Number.isInteger(discovery.checked_bar) && discovery.bar_cutoff && discovery.outside > 0
+          ? `5 分钟收盘 ${date(discovery.bar_cutoff)} 已核验 ${discovery.checked_bar}/${discovery.outside} 只。` : '';
+        const waiting = discovery.phase === 'capacity' ? discovery.next_bar_waiting
+          : discovery.phase === 'scanning' ? discovery.next_bar_unassigned : 0;
+        const pending = waiting > 0 ? `另有 ${waiting} 只待优先复核。` : '';
+        const limit = pending && Number.isInteger(discovery.next_bar_price_deadline)
+          ? `其中有价格距离待复核的点位，最早提醒截止 ${date(discovery.next_bar_price_deadline)}。` : '';
+        discoveryLine.textContent=`池外 A 股买点发现 · ${phases[discovery.phase]||'等待调度'}。${coverage}${bar}${batch}${priority}${pending}${limit}`;
       }
     }
     if(!initialized){$('morning-after-close').value=result.settings.morning_after_close||'11:35';$('after-close').value=result.settings.after_close;$('daily-workers').value=String(result.settings.screening?.workers||16);if($('monitor-workers'))$('monitor-workers').value=String(result.settings.monitor_workers||16);$('interval').value=String(result.settings.interval_seconds);$('daily-scope').value=result.settings.daily_scope;initialized=true;}
@@ -808,7 +823,6 @@
       void riskView();
     }
   }
-  const money=value=>Number.isFinite(value)?Number(value.toFixed(8)).toLocaleString('en-US',{maximumFractionDigits:8}):'—';
   async function riskView(body){
     const actionKey=body?JSON.stringify(body):null;
     if(riskBusy){
@@ -829,12 +843,16 @@
       const cards=(result.holdings||[]).map(row=>{
         const selectionKey=`${row.market}:${row.code}`;
         const card=node('article',undefined,'monitor-risk-card');card.append(node('strong',`${row.name||row.code} · ${row.code}`));
-        if(!row.plans?.length)card.append(node('p','风险参考未设置；买卖点与盘整背驰仍按监听规则提醒。','monitor-risk-unbound'));
+        if(!row.plans?.length)card.append(node('p','尚未绑定结构风险参考。','monitor-risk-unbound'));
         for(const period of row.periods||[])card.append(node('small',`${period.frequency} · ${{ready:'已更新到最新收盘',updating:'等待最新收盘复核',limited:'部分检查受限',pending:'等待核验'}[period.status]||period.status} · 行情截止 ${date(period.cutoff)}`,'muted'));
         for(const plan of row.plans||[]){
-          const labels={active:'跟踪中',waiting:'等待复核',requires_review:'需要重新核验',stop_triggered:'结构止损已触发',reverse_confirmed:'反向信号已确认'};
+          const labels={active:!result.holding_source_current?'持仓待核':result.monitor_enabled?'跟踪中':'已保存 · 跟踪暂停',waiting:'等待复核',requires_review:'需要重新核验',stop_triggered:'结构止损已触发',reverse_confirmed:'反向信号已确认'};
           card.append(node('p',`${plan.frequency} ${points[plan.point_type]} · 止损参考 ${plan.stop_label||money(plan.stop_price)} · ${labels[plan.status]||plan.status}`));
-          if(plan.window_exited_at)card.append(node('small','已退出选股窗口，风险参考继续跟踪。','muted'));
+          if(plan.available_at)card.append(node('small',`首次可知 ${date(plan.available_at)}${Number.isFinite(plan.known_close)?' · 收盘 '+money(plan.known_close):''}`,'muted'));
+          if(plan.bound_cutoff)card.append(node('small',`从 ${date(plan.bound_cutoff)} 之后的收盘开始跟踪`,'muted'));
+          if(plan.window_exited_at)card.append(node('small',`${date(plan.window_exited_at)} 已退出选股窗口，保留风险参考。`,'muted'));
+          if(plan.stop_triggered_at)card.append(node('small',`首次跌破 ${date(plan.stop_triggered_at)}${Number.isFinite(plan.stop_trigger_price)?' · 最低 '+money(plan.stop_trigger_price):''}`,'monitor-risk-event'));
+          if(plan.reverse_at)card.append(node('small',`${points[plan.reverse_point_type]||'反向点'}确认 ${date(plan.reverse_at)}${Number.isFinite(plan.reverse_price)?' · 拐点 '+money(plan.reverse_price):''}`,'monitor-risk-event'));
           if(plan.detail)card.append(node('small',plan.detail,'muted'));
           card.append(node('small','检查截止 '+date(plan.checked_cutoff),'muted'));
           const remove=node('button','解除参考');remove.type='button';remove.addEventListener('click',()=>void riskView({action:'unbind',binding_id:plan.binding_id}));card.append(remove);
@@ -855,7 +873,7 @@
           });
           label.append(select);card.append(label);
           const preview=node('div',undefined,'monitor-risk-preview');preview.setAttribute('aria-live','polite');card.append(preview);
-          const bind=node('button','绑定并跟踪');bind.type='button';bind.addEventListener('click',()=>{
+          const bind=node('button',result.monitor_enabled?'绑定并跟踪':'保存参考');bind.type='button';bind.addEventListener('click',()=>{
             if(!result.holding_source_current){message('持仓名单暂不可核验，请稍后刷新参考点。');return;}
             if(select.value===''){message('请先选择参考买点。');return;}
             const choice=options[Number(select.value)];
@@ -872,8 +890,9 @@
             preview.replaceChildren(
               node('p',`参考买点：${choice.frequency} ${points[choice.point_type]||choice.point_type} · ${choice.anchor_label||money(choice.anchor_price)}`),
               node('p',`结构止损参考：${choice.stop_label||money(choice.stop_price)}`),
-              node('small',`确认时间 ${date(choice.available_at)} · 数据截止 ${date(choice.source_closed_at)}`,'muted'),
-              node('p',previous?`将更新本标的 ${choice.frequency} 周期的风险参考；其他周期参考保留。`:'点击绑定后，按此参考持续跟踪后续收盘K线。','muted'),link);
+              node('small',`首次可知 ${date(choice.available_at)}${Number.isFinite(choice.known_close)?' · 收盘 '+money(choice.known_close):''} · 数据截止 ${date(choice.source_closed_at)}`,'muted'),
+              node('p',previous?`将更新本标的 ${choice.frequency} 周期的风险参考，其他周期保留。`:
+                result.monitor_enabled?'绑定后检查后续已收盘 K 线。':'保存参考不会启动自动任务。','muted'),link);
           }
           renderPreview();
         }else{if(!result.retry_needed)riskSelections.delete(selectionKey);card.append(node('p','当前暂无可核验且止损尚未触发的参考买点。','muted'));}
@@ -881,7 +900,13 @@
         return card;
       });
       $('holding-risk-list').replaceChildren(...cards);
-      $('holding-risk-message').textContent=!result.holding_source_current?'持仓分组暂不可核验，等待恢复。':!result.monitor_enabled?'参考已保留，启动自动任务后继续跟踪。':cards.length?'参考价由所选信号确定；使用绑定后新收盘K线持续跟踪。':'我的持仓分组为空。';
+      const hasPlans = result.holdings?.some(row => row.plans?.length);
+      $('holding-risk-message').textContent = !result.holding_source_current ? '持仓分组暂不可核验，等待恢复。'
+        : !cards.length ? '我的持仓分组为空。'
+        : !result.monitor_enabled ? (hasPlans ? '参考已保存，自动任务暂停。' : '自动任务暂停，可先选择并保存参考买点。')
+        : !hasPlans ? '选择参考买点并绑定后开始跟踪。'
+        : result.dingtalk_enabled === false ? '已启用自动任务，钉钉推送未开启。'
+        : '按绑定后的已收盘 K 线跟踪，推送以通知设置和回执为准。';
       riskRevision=result.retry_needed?null:requestedRevision;
       riskRetryAt=result.retry_needed?Date.now()+5000:0;
       if(body)void refresh(true);

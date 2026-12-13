@@ -4,7 +4,8 @@ import math
 
 FIELDS = ('id', 'market', 'code', 'frequency', 'stage', 'point_type', 'signal_type',
           'point_status', 'selection_status', 'lower_confirmation_state', 'timeframe_policy',
-          'recorded_at', 'source_closed_at', 'point_confirmed_at', 'selection_available_at',
+          'recorded_at', 'source_closed_at', 'point_confirmed_at', 'point_available_at',
+          'selection_available_at', 'available_at',
           'notification_expires_at')
 
 

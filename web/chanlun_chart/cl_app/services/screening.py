@@ -37,7 +37,7 @@ from chanlun.screening.evidence import (
     evidence_consolidation_catalog,
 )
 from chanlun.core.point_evidence import point_evidence_supported
-from chanlun.cl_utils.point_exits import with_point_exit_plans
+from chanlun.cl_utils.point_exits import attach_point_reviews, with_point_exit_plans
 from chanlun.screening.confirmation import confirmation_reasons, is_confirmed
 from chanlun.screening.confirmation import native_selection_lifetime_reasons
 from chanlun.screening import SCREENING_PERIODS
@@ -583,7 +583,8 @@ class ScreeningManager:
                             and type(row.get("source_closed_at")) is int):
                         from chanlun.screening.evaluation import signal_activity
                         verified_periods.append({**header,
-                             **{key: row[key] for key in ("consolidation_checks", "point_preview_checked", "next_bar_buy_checks") if key in row},
+                             **{key: row[key] for key in ("consolidation_checks", "point_preview_checked",
+                                "next_bar_buy_checks", "next_bar_buy_deadlines") if key in row},
                              'signal_activity': signal_activity(row),
                              'evaluation_partial': bool(row.get('evaluation_errors')),
                              'timings_ms':row.get('timings_ms',{}),'replays_reused':row.get('replays_reused',0),
@@ -680,7 +681,7 @@ class ScreeningManager:
                                 pass  # 没有任何旧的规则或无法验证的“目标”被重新发布出来。
                         if frozen_native_review and (not native_signals or not all(
                             candidate.get("point", {}).get("evidence_scope") == "native_center_signal"
-                            and point_evidence_supported(candidate.get("point"))
+                            and point_evidence_supported(candidate.get("point"), frozen=True)
                             for candidate in native_signals
                         )):
                             if native_signals:
@@ -759,6 +760,13 @@ class ScreeningManager:
                                                 or candidate.get("nested_confirmation") is not None
                                                 or any(candidate.get(k) != v for k, v in expected.items())):
                                             raise ValueError("保存点位的周期或确认时刻不符")
+                                        timing = candidate.get("confirmation_timing") or {}
+                                        saved_close = exit_plans.get(point["point_id"], {}).get("known_close")
+                                        if (not isinstance(timing, dict) or timing.get("known_close") != saved_close
+                                                or saved_close is not None and (
+                                                    type(timing["known_close"]) not in (float, int)
+                                                    or timing.get("structure_available_at") != point["available_at"])):
+                                            raise ValueError("首次可知收盘价与冻结证据不符")
                                     combined = role_policy and row['frequency'] == '5m' and not historical
                                     candidate_header = header
                                     if candidate.get('confirmation_mode') == archive.NONHOLDING_BUY:
@@ -794,7 +802,7 @@ class ScreeningManager:
                                             continue
                                     if (not preview and (point.get("status") != "confirmed"
                                             or point.get("formal_point_issued") is not True
-                                            or not point_evidence_supported(point))
+                                            or not point_evidence_supported(point, frozen=frozen_native_review))
                                             or candidate.get("reasons") != expected_reasons
                                             or not all(candidate.get("audit", {}).get(key) is True
                                                        for key in (PREVIEW_AUDIT if preview else REPLAY_CHECKS))
@@ -1062,6 +1070,9 @@ class ScreeningManager:
         """
         payload = self.evidence(source, code, frequency, point_id, market=market)
         snapshot, bars = with_point_exit_plans(payload["snapshot"]), payload["bars"]
+        if snapshot["point_exit_plans"]:
+            attach_point_reviews(snapshot, [b[0] for b in bars], [b[3] for b in bars],
+                                 [b[2] for b in bars], [b[4] for b in bars])
         geometry = snapshot.get("chart")
         if not geometry:
             raise ValueError("本轮旧结果未保存完整画线数据，请切换当前行情图表")
@@ -1081,6 +1092,10 @@ class ScreeningManager:
                 chart[key] = values
         authoritative = first or indices[-1] == len(bars) - 1
         frozen_structure = {k: v for k, v in snapshot.items() if k != "chart"}
+        # 旧联合确认批次的下级图使用本图实际核验过的见证点，避免误选主图点或最新点。
+        focus = payload.get("focus_point")
+        if focus:
+            frozen_structure["screening_focus_point_id"] = focus["point_id"]
         if payload["candidate"].get("operational_macd_risk") is not None:
             frozen_structure["screening_operational_macd_risk"] = payload["candidate"]["operational_macd_risk"]
         return {"s": "ok", **chart, "update": not first, "full_snapshot": authoritative,

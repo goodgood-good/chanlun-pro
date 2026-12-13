@@ -107,8 +107,7 @@ def build_native_consolidation_alerts(units, centers, strength, *, as_of,
         for form, earlier, later in pairs:
             try:
                 evidence = compare_comparison_legs(earlier, later, strength, kind="consolidation")
-                area_a = strength.snapshot(earlier.measurement_unit).histogram_area
-                area_c = strength.snapshot(later.measurement_unit).histogram_area
+                area_a, area_c = evidence.compare_histogram_area, evidence.signal_histogram_area
             except (FormalDivergenceUnavailable, MacdStrengthUnavailable, TypeError, ValueError):
                 continue
             if not evidence.histogram_area_decayed or area_a is None or area_c is None:

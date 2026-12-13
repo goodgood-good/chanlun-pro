@@ -1306,6 +1306,8 @@ class DivergenceEvidence:
     comparison_center_id: str | None = None
     comparison_center_established_at: datetime | None = None
     comparison_center_known_at: datetime | None = None
+    compare_histogram_area: float | None = None
+    signal_histogram_area: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "source_kind", SourceKind(self.source_kind))

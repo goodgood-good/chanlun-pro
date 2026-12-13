@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from threading import RLock
 from types import SimpleNamespace
 
-from chanlun.screening.bar_watch import next_bar_buy_checks
+from chanlun.screening.bar_watch import next_bar_buy_checks, next_bar_buy_hints
 from cl_app.services import intraday_discovery as discovery
 from cl_app.services.screening import validate_settings
 
@@ -16,6 +16,8 @@ def test_formed_return_and_price_reentry_only_schedule_a_check():
             'segment_construction': {'awaiting_confirmation_segments': 1},
             'levels': [{'centers': [center], 'points': []}]}
     assert next_bar_buy_checks(snap) == ['3buy']
+    same_kind = {'point': {'point_type': '3buy', 'available_at': 2100}, 'reasons': ['ANCHOR_DISTANCE_EXCEEDED']}
+    assert next_bar_buy_hints(snap, [same_kind]) == {'3buy': None}
     pullback['end_value'] = 10.
     assert next_bar_buy_checks(snap) == []
     rising = {'start_time': 1800, 'end_time': 2000, 'start_value': 9., 'end_value': 12.}
@@ -27,11 +29,35 @@ def test_formed_return_and_price_reentry_only_schedule_a_check():
     snap['segment_construction']['awaiting_confirmation_segments'] = 0
     rejected = {'point': {'point_type': '2buy', 'available_at': 1500}, 'reasons': ['ANCHOR_DISTANCE_EXCEEDED']}
     assert next_bar_buy_checks(snap, [rejected]) == ['2buy']
+    assert next_bar_buy_hints(snap, [rejected]) == {'2buy': 3300}
     rejected['reasons'].append('STRUCTURAL_STOP_TRIGGERED')
     assert next_bar_buy_checks(snap, [rejected]) == []
     rejected['reasons'].pop()
     snap['source_closed_at'] = 3000
     assert next_bar_buy_checks(snap, [rejected]) == []
+
+
+def test_expired_distance_hint_releases_its_place_during_lunch_but_pending_structure_remains(tmp_path):
+    clock = datetime(2026, 12, 3, 11, 25, tzinfo=discovery.CN)
+    cutoff = int(clock.timestamp())
+    snapshot = dict(source_frequency="5m", source_closed_at=cutoff, signal_policy_complete=True)
+    candidate = dict(point=dict(point_type="3buy", confirmed_at=cutoff-900, available_at=cutoff-600),
+                     reasons=["ANCHOR_DISTANCE_EXCEEDED"])
+    hints = next_bar_buy_hints(snapshot, [candidate])
+    assert hints == {"3buy": cutoff+900}
+    rotation = discovery.Rotation(tmp_path / "coverage.sqlite3")
+    rotation.observe_screening([dict(market="a", code="SH.600001", frequency="5m", source_closed_at=cutoff,
+                                     next_bar_buy_checks=["2buy", "3buy"], next_bar_buy_deadlines=hints)],
+                               revision="current")
+
+    def priorities(stamp, kinds):
+        current = cutoff+300 if stamp < cutoff+6000 else cutoff+6000
+        return rotation.bar_progress(cutoff, current, kinds, "current", now=stamp)[1]
+
+    assert priorities(cutoff+899, {"3buy"}) == {"SH.600001": cutoff+900}
+    assert not priorities(cutoff+900, {"3buy"})
+    assert not priorities(cutoff+6000, {"3buy"})
+    assert priorities(cutoff+6000, {"2buy", "3buy"}) == {"SH.600001": None}
 
 
 def test_near_confirmation_precedes_rotation_with_bounded_share(tmp_path, monkeypatch):
@@ -57,6 +83,10 @@ def test_near_confirmation_precedes_rotation_with_bounded_share(tmp_path, monkey
     fresh = [{'code': code, 'market': 'a', 'frequency': f, 'source_closed_at': cutoff_30m,
               **({'next_bar_buy_checks': ['3buy']} if f == '5m' else {})}
              for code in hot for f in ('5m', '30m')]
+    urgent = rows[-1]['code']
+    for period in fresh:
+        if period["frequency"] == "5m":
+            period["next_bar_buy_deadlines"] = {"3buy": cutoff + (300 if period["code"] == urgent else 600)}
     result = {'run_id':'old','results_through':6,'settings':settings,'verified_periods':fresh,
               'processed_symbols':[r for r in rows if r['code'] in hot]}
     service.rotation.resume('old')
@@ -65,10 +95,17 @@ def test_near_confirmation_precedes_rotation_with_bounded_share(tmp_path, monkey
     body,opts = launched.pop()
     codes = [r['code'] for r in body['symbols']]
     assert len(codes) == len(set(codes)) == 8
+    assert codes[0] == urgent
     assert set(codes[:4]) <= hot and not hot.intersection(codes[4:])
+    assert service.status["next_bar_unassigned"] == 2
+    assert service.status["next_bar_price_deadline"] == cutoff + 600
     assert all(opts['due_periods']['a:'+k] == (['5m'] if k in hot else settings['frequencies']) for k in codes)
     assert opts['external_notifications'] is False and opts['deadline_at'] == cutoff + 300
     assert 'seed' not in state and 'pending_notifications' not in state
+    monkeypatch.setattr(discovery, 'shared_discovery_capacity', lambda run: 0)
+    assert service.step() == 3
+    assert service.status["next_bar_waiting"] == 6 and service.status["next_bar_price_deadline"] == cutoff + 300
+    monkeypatch.setattr(discovery, 'shared_discovery_capacity', lambda run: 1)
     state['point_notifications']['other_frequencies'] = []
     assert service.step() == 1
     assert all(r['code'] not in hot for r in launched[-1][0]['symbols'])
@@ -102,6 +139,22 @@ def test_joint_lock_recognises_new_center_and_checks_the_real_retest_low():
     assert next_bar_buy_checks(snap,frame=frame) == []
     frame.loc[2,'low'] = 12.5
     assert next_bar_buy_checks(snap,frame=frame.iloc[:2]) == []
+
+
+def test_next_bar_priority_uses_the_whole_retest_not_just_the_last_price():
+    import pandas as pd
+
+    frame = pd.DataFrame({"date": pd.to_datetime([10, 20, 30], unit="s", utc=True), "low": [12., 10., 11.]})
+    snap = dict(source_frequency="5m", signal_policy_complete=True, source_closed_at=30, structure_price_quantum="0.01",
+                screening_segments=[dict(unit_id="leg", direction="up", end_time=10)],
+                unconfirmed_segment_tail=[dict(start_time=10, end_time=30, start_value=12., end_value=11.)],
+                segment_construction={"awaiting_confirmation_segments": 1},
+                levels=[{"centers": [dict(pending_leave_unit_id="leg", expected_completion_point_type="3buy",
+                                          core=dict(zg_tick=1000, zg_price=10.))], "points": []}])
+    for low, expected in [(9.99, []), (10., []), (10.004, []), (10.005, ["3buy"])]:
+        frame.loc[1, "low"] = low
+        assert next_bar_buy_checks(snap, frame=frame) == expected
+    assert not next_bar_buy_checks(snap, frame=frame.iloc[1:])
 
 
 def test_joint_lock_checks_existing_parent_and_concurrently_confirmable_parent():

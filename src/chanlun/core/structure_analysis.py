@@ -12,6 +12,9 @@ from itertools import pairwise
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+import numpy as np
+import pandas as pd
+
 from chanlun.core.centers import CORE_CONTRACT, validate_segment_core_pivots, validate_unit_sequence
 from chanlun.core.center_scan import MinimumCenterScanner, pivot_payload
 from chanlun.core.segment_evidence import confirmed_segment_material, epoch
@@ -58,12 +61,35 @@ class MarketClock:
         if date.tzinfo is None or date.utcoffset() is None:
             raise ValueError("source bar timestamps must be timezone-aware")
         wall = date.astimezone(self.zone)
-        stamp = self._wall_seconds(wall)
+        return self._record(self._wall_seconds(wall), wall)
+
+    def _record(self, stamp, date):
         previous = self.observed.get(stamp)
         if previous is not None and previous.timestamp() != date.timestamp():
             raise ValueError("distinct instants collide in the original wall-clock encoding")
-        self.observed[stamp] = wall
+        self.observed[stamp] = date
         return stamp
+
+    def observe_bars(self, bars):
+        """整秒行情按市场时区批量换算。保留原始瞬间，解码时再转换实际用到的端点。"""
+        if isinstance(self.zone, ZoneInfo) and isinstance(bars, (list, tuple)) and len(bars) >= 128:
+            try:
+                stamps = np.fromiter((bar.date.value for bar in bars
+                                      if type(bar.date) is pd.Timestamp and bar.date.tzinfo is not None),
+                                     dtype=np.int64)
+                if len(stamps) == len(bars) and not np.any(stamps % 1_000_000_000):
+                    local = pd.DatetimeIndex(stamps, tz="UTC").tz_convert(self.zone).tz_localize(None)
+                    seconds = local.as_unit("s").asi8.tolist()
+                else:
+                    seconds = None
+            except (OverflowError, ValueError):
+                seconds = None
+            if seconds is not None:
+                for stamp, bar in zip(seconds, bars):
+                    yield bar, self._record(stamp, bar.date)
+                return
+        for bar in bars:
+            yield bar, self.observe(bar.date)
 
     @staticmethod
     def _wall_seconds(wall):
@@ -77,7 +103,10 @@ class MarketClock:
 
     def decode(self, seconds: int):
         if seconds in self.observed:
-            return self.observed[seconds]
+            date = self.observed[seconds]
+            if date.tzinfo is not self.zone:
+                date = self.observed[seconds] = date.astimezone(self.zone)
+            return date
         wall = datetime.fromtimestamp(seconds, timezone.utc).replace(tzinfo=None)
         first = wall.replace(tzinfo=self.zone, fold=0)
         second = wall.replace(tzinfo=self.zone, fold=1)
@@ -97,13 +126,12 @@ class MarketClock:
 def input_digest(cd, bars, clock):
     records = []
     previous = None
-    for bar in bars:
-        stamp = clock.observe(bar.date)
+    for bar, stamp in clock.observe_bars(bars):
         if previous is not None and stamp <= previous:
             raise ValueError("bar times must increase in the market clock")
-        if not all(math.isfinite(v) for v in (bar.o, bar.h, bar.l, bar.c)):
+        if not (math.isfinite(bar.o) and math.isfinite(bar.h) and math.isfinite(bar.l) and math.isfinite(bar.c)):
             raise ValueError("OHLC must be finite")
-        if not bar.l <= min(bar.o, bar.c) <= max(bar.o, bar.c) <= bar.h:
+        if not (bar.l <= bar.o <= bar.h and bar.l <= bar.c <= bar.h):
             raise ValueError("invalid OHLC")
         records.append((stamp, bar.o, bar.h, bar.l, bar.c, bar.a))
         previous = stamp

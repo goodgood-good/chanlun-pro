@@ -205,6 +205,7 @@ def cl_data_to_tv_chart(
         cpu_started = thread_time()
         strict_structure = build_native_center_snapshot(
             strict_runtime.cd, interval=frequency, display_bar_closed_at=tuple(kline_ts),
+            review_frame=frame,
         )
         if strict_structure["symbol"] != code or strict_structure["source_frequency"] != frequency:
             error_code = "strict_context_mismatch"

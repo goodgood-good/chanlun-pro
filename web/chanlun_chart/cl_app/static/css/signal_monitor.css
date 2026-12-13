@@ -2,6 +2,7 @@
 .monitor-list-controls{display:flex;flex-wrap:wrap;align-items:end;gap:16px;margin:16px 0}.monitor-list-controls label{display:flex;align-items:center;gap:8px}.monitor-search{flex:1;min-width:220px}.monitor-search input{width:100%;max-width:440px}.monitor-pagination{display:flex;align-items:center;justify-content:center;gap:16px;margin-top:16px}.monitor-pagination button{white-space:nowrap}.monitor-pagination [role=status]{text-align:center;font-variant-numeric:tabular-nums}@media(max-width:480px){.monitor-search{min-width:0;width:100%;flex-basis:100%}.monitor-pagination{gap:8px}.monitor-pagination [role=status]{font-size:12px}}
 .monitor-risk-card { padding: 14px 0; border-bottom: 1px solid var(--cp-border, #dfe5ed); }
 .monitor-risk-card small { display: block; margin-bottom: 8px; }
+.monitor-risk-event { border-left: 3px solid var(--cp-warning); padding: 5px 8px; background: var(--cp-warning-soft); color: var(--cp-text); }
 .monitor-risk-card label { display: block; margin: 12px 0; }
 .monitor-risk-card select { max-width: 100%; }
 .monitor-holding-badge {display:inline-block;margin-left:6px;padding:1px 6px;font-size:11px;font-weight:600;white-space:nowrap;border-radius:4px;color:var(--cp-accent-strong);background:var(--cp-accent-soft)}

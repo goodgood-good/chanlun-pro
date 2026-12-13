@@ -152,6 +152,7 @@ def _holding_risk_view_inputs(raw):
     checks = raw.get('selection_checks', {})
     return deepcopy({'records': records, 'plans': plans, 'held': held,
                      'current': raw.get('holding_source_current'), 'enabled': raw['enabled'],
+                     'dingtalk_enabled': raw.get('dingtalk_enabled') is True,
                      'periods': periods, 'checks': {key: checks[key] for key in sorted(keys) if key in checks}})
 
 
@@ -310,6 +311,7 @@ def _signal(row):
         'strength_source': point.get('strength_source'),
         'strength_frequency': (point.get('divergence') or witness).get('strength_frequency'),
         'confirmation_delay_bars': row.get('confirmation_delay_bars'),
+        'known_close': (row.get('confirmation_timing') or {}).get('known_close'),
         "evidence_scope": point.get("evidence_scope"),
         "center_ordinal": ((row.get('center_sequence') or {}).get('ordinal')
                            if point.get('evidence_scope') == 'native_center_signal' else point.get('center_ordinal')),
@@ -1121,7 +1123,8 @@ class SignalMonitor:
                                  'status':period_check_state(check,revision,target)})
             output.append({'market':market,'code':code,'name':next((r.get('name') for r in records.values() if _symbol_key(r)==symbol),code),
                            'choices':candidates,'plans':owned,'periods':progress,'message':'；'.join(sorted(set(errors)))})
-        result={'holdings':output,'holding_source_current':bool(current),'monitor_enabled':enabled}
+        result={'holdings':output,'holding_source_current':bool(current),'monitor_enabled':enabled,
+                'dingtalk_enabled':inputs['dingtalk_enabled']}
         if retry_needed:
             result['retry_needed'] = True
             if self._risk_view_cache and self._risk_view_cache[0] == key:
@@ -1844,7 +1847,8 @@ class SignalMonitor:
                         and (not all_failed or previous_pool or recheck_periods)):
                     if self._discovery is not None and result.get('source_current') is True and not historical:
                         try:
-                            self._discovery.rotation.observe_screening(result.get('verified_periods', ()))
+                            rotation = self._discovery.rotation
+                            rotation.observe_screening(rotation.verified_periods(result), revision=result.get('source_revision'))
                         except (OSError, sqlite3.Error):
                             LOG.warning('未能保存下一根轮巡提示，本轮继续处理已核验的选股结果')
                     rows = [*result.get("selected", []), *result.get("observations", [])]
@@ -2356,7 +2360,8 @@ class SignalMonitor:
                     if (self._discovery is not None and '5m' in settings['frequencies']
                             and cutoff <= now.timestamp() < cutoff + NOTIFICATION_LIFETIME):
                         try:
-                            options['verified_close_codes'] = self._discovery.rotation.verified_close_codes(cutoff)
+                            options['verified_close_codes'] = self._discovery.rotation.verified_close_codes(
+                                cutoff, revision=manual.get('current_source_revision'))
                         except (OSError, sqlite3.Error):
                             LOG.warning('未能读取同一收盘的轮巡记录，定时选股继续使用原排序')
                 if phase_state.get('refresh_reason') in {'rules_updated', 'timeframe_policy_updated'}:

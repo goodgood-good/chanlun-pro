@@ -73,7 +73,82 @@ def transport_benchmarks(root, chart, frame):
         }
 
 
-def benchmark(directory, *, core_only=False):
+def _trend_frame(size, seed, slope):
+    """用固定趋势、台阶和波动生成包含多个中枢及买卖点的长行情。"""
+    from random import Random
+
+    import numpy as np
+    import pandas as pd
+
+    rng = Random(seed)
+    bars = np.arange(size)
+    level = np.cumsum([rng.randrange(-17, 18) for _ in bars])
+    trend = (bars % 2800 > 1350) * 400 + slope * bars
+    center = 11000 + level + 13 * abs(bars % 14 - 7) + 16 * abs(bars % 52 - 26) + np.rint(trend)
+    high = center + [rng.randrange(3, 15) for _ in bars]
+    low = center - [rng.randrange(3, 15) for _ in bars]
+    frame = pd.DataFrame(dict(date=pd.date_range("2024-01-01", periods=size, tz="UTC", freq="5min"),
+                              open=center / 100, high=high / 100, low=low / 100, close=center / 100, volume=500))
+    frame.attrs.update(structure_price_quantum="0.01", price_basis_revision="gold-v1", screening_market="currency")
+    return frame
+
+
+def signal_benchmarks(root):
+    """单独计时结构生成、候选资格、绑定选项、持仓检查和消息时效。"""
+    from chanlun.screening import POLICY, markets, rules, runner
+    from chanlun.screening.evidence import save_evidence
+    from cl_app.services import holding_risk
+    from cl_app.services.notification_freshness import notification_is_live, notification_rejection
+    from tests.test_structure_pipeline import sample_frame
+
+    timings = {}
+    sample = sample_frame(45)
+    for frame in (sample, _trend_frame(9600, 49, .60), _trend_frame(16000, 17, .48)):
+        def build():
+            return runner.snapshot_for(frame, "FIXTURE", "5m", include_consolidation=True)
+
+        snapshot = build()
+        context = markets.market_context("currency", "FIXTURE", frame.date.iat[-1].to_pydatetime(), "5m", 40, 70)
+        quality = markets.frame_quality(frame, context)
+        if quality["errors"] or not snapshot["levels"][0]["points"]:
+            raise ValueError("基准行情未通过校验或未生成买卖点")
+
+        def audit():
+            return rules._audit_validated_points(snapshot, frame, context, quality, rules.POINT_TYPES, 10,
+                                                 include_weak_second=True)
+
+        timings[f"audit_{len(frame)}"] = measure(audit, 21)
+        timings[f"build_{len(frame)}"] = measure(build, 5)
+        if frame is sample:
+            prefix = sample.iloc[:3055].copy()
+            ref = runner.snapshot_for(prefix, "FIXTURE", "5m")
+            run_id = "a" * 32
+            record = dict(evidence_run_id=run_id, code="FIXTURE", market="currency", frequency="5m",
+                          source_closed_at=ref["source_closed_at"],
+                          evidence=save_evidence(root / run_id, "FIXTURE", "5m", prefix, ref))
+            choice, = holding_risk.choices(root, record)
+            timings["choices_3055"] = measure(lambda: holding_risk.choices(root, record), 9)
+            plan = holding_risk.bind(root, record, choice["signal_id"], record["source_closed_at"] + 1)
+
+            def advance():
+                return holding_risk.advance(plan, sample, snapshot, {}, {}, set(), 1800000000)
+
+            updated, events = advance()
+            assert len(events) == 1 and updated["stop_triggered_at"] == int(sample.date.iat[-2].timestamp())
+            timings["holding_3200"] = measure(advance, 13)
+
+    event = dict(recorded_at=1900, source_closed_at=1800, point_type="3buy", point_status="confirmed",
+                 selection_status="confirmed", stage="confirmed", timeframe_policy=POLICY, frequency="5m",
+                 operating_role="independent", point_available_at=1800, point_confirmed_at=1800,
+                 available_at=1800, selection_available_at=1800)
+    assert notification_is_live(event, 1900) and not notification_is_live(event, 3600)
+    events = [event] * 1000
+    timings["clock_1000"] = measure(lambda: [notification_rejection(row, 1900) for row in events], 12)
+    timings["live_1000"] = measure(lambda: [notification_is_live(row, 1900) for row in events], 12)
+    return timings
+
+
+def benchmark(directory, *, core_only=False, signals_only=False):
     # 在载入配置和构造服务实例前指定独立数据及日志目录。
     os.environ.update(CHANLUN_TESTING="1", CHANLUN_TEST_DATA_PATH=directory, CHANLUN_LOG_DIR=directory)
     import pandas as pd
@@ -82,6 +157,8 @@ def benchmark(directory, *, core_only=False):
     config.DATA_PATH = directory
     config.DB_TYPE = "sqlite"
     config.DB_DATABASE = "benchmark"
+    if signals_only:
+        return signal_benchmarks(Path(directory))
 
     from chanlun.cl_utils.strict_chart_runtime import StrictChartRuntimeResult, build_strict_chart_cd
     from chanlun.cl_utils.tv_chart import cl_data_to_tv_chart
@@ -151,13 +228,15 @@ def benchmark(directory, *, core_only=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--core-only", action="store_true", help="只测最初的八个场景，便于与旧版本对照")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--core-only", action="store_true", help="只测最初的八个场景，便于与旧版本对照")
+    modes.add_argument("--signals-only", action="store_true", help="只测买卖点、持仓检查和提醒时效的十个场景")
     options = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root), str(root / "src"), str(root / "web/chanlun_chart")]
     with TemporaryDirectory(prefix="chanlun-bench-") as folder:
         try:
-            result = benchmark(folder, core_only=options.core_only)
+            result = benchmark(folder, core_only=options.core_only, signals_only=options.signals_only)
         finally:
             # Windows 需要先释放日志句柄才能清理临时目录。
             logging.shutdown()

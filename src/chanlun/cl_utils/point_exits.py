@@ -1,13 +1,14 @@
 """根据已确认的结构推导止损、反向退出和持仓观察参考价。"""
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from decimal import Decimal, InvalidOperation
 
 from chanlun.core.point_evidence import first_class_comparison_basis_valid
+from chanlun.core.point_lifecycle import first_break, price_ticks, reverse_order
 
 
-EXIT_PRICE_VERSION = "structural-exit-references-v3"
+EXIT_PRICE_VERSION = "structural-exit-references-v4"
 
 
 def _group(point):
@@ -20,18 +21,11 @@ def _price_reference(tick, quantum, **fields):
             "price": float(tick * quantum) if valid else None, **fields}
 
 
-def _reverse_index(points, centers):
-    """按锚定时刻建立索引，在后续反向点中找出最早可知的点。"""
+def _reverse_index(points):
+    """按拐点时间建索引，在其后出现的反向点中选最早可知的一笔。"""
     groups = {}
     for point in points:
-        if (point.get("point_type") in {"1buy", "1sell"}
-                and not first_class_comparison_basis_valid(
-                    point, centers.get(point.get("center_id"))
-                )):
-            continue
-        if (point.get("status") == "confirmed" and type(point.get("confirmed_at")) is int
-                and point["confirmed_at"] <= point["available_at"]):
-            groups.setdefault((*_group(point), point["side"]), []).append(point)
+        groups.setdefault((*_group(point), point["side"]), []).append(point)
     index = {}
     for key, values in groups.items():
         values.sort(key=lambda p: (p["anchor_at"], p["available_at"], p["point_id"]))
@@ -39,12 +33,19 @@ def _reverse_index(points, centers):
         best = None
         for i in range(len(values) - 1, -1, -1):
             item = values[i]
-            if best is None or (item["available_at"], item["anchor_at"], item["point_id"]) < (
-                    best["available_at"], best["anchor_at"], best["point_id"]):
+            if best is None or reverse_order(item) < reverse_order(best):
                 best = item
             earliest[i] = best
         index[key] = ([p["anchor_at"] for p in values], earliest)
     return index
+
+
+def _next_reverse(point, index):
+    opposite = "sell" if point["side"] == "buy" else "buy"
+    times, earliest = index.get((*_group(point), opposite), ((), ()))
+    # 反向点的拐点也必须晚于原点首次可知时刻，避免用确认前发生的价格作退出参考。
+    position = bisect_right(times, point["available_at"])
+    return earliest[position] if position < len(times) else None
 
 
 def _first_observation(point, center):
@@ -86,23 +87,7 @@ def native_point_exit_plans(points, source_valid, base_plans, *, source_closed_a
         and point["anchor_at"] <= point["confirmed_at"] <= point["available_at"] <= source_closed_at
         and point.get("side") in {"buy", "sell"}
     }
-    grouped = {}
-    for point in usable.values():
-        grouped.setdefault((*_group(point), point["side"]), []).append(point)
-    index = {}
-    for key, values in grouped.items():
-        values.sort(key=lambda p: (p["anchor_at"], p["available_at"], p["point_id"]))
-        earliest = [None] * len(values)
-        best = None
-        for position in range(len(values) - 1, -1, -1):
-            point = values[position]
-            if best is None or (point["available_at"], point["anchor_at"], point["point_id"]) < (
-                best["available_at"], best["anchor_at"], best["point_id"]
-            ):
-                best = point
-            earliest[position] = best
-        index[key] = [p["anchor_at"] for p in values], earliest
-
+    index = _reverse_index(usable.values())
     plans = {key: value for key,value in base_plans.items()
              if points.get(key,{}).get('status') != 'confirmed' and source_valid.get(key) is True}
     for identity, point in usable.items():
@@ -110,10 +95,8 @@ def native_point_exit_plans(points, source_valid, base_plans, *, source_closed_a
         if base is None:
             continue
         target = _price_reference(None, quantum, status="waiting", basis="opposite_point")
-        times, earliest = index.get((*_group(point), "sell" if point["side"] == "buy" else "buy"), ([], []))
-        position = bisect_right(times, point["available_at"])
-        if position < len(times):
-            other = earliest[position]
+        other = _next_reverse(point, index)
+        if other is not None:
             target = _price_reference(
                 other.get("anchor_tick"), quantum, status="exit_confirmed", basis="opposite_point",
                 point_id=other["point_id"], point_type=other["point_type"],
@@ -143,7 +126,12 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
               and p.get("price_basis_revision") == snapshot.get("price_basis_revision")]
     centers = {c["center_id"]: c for level in snapshot.get("levels", ()) for c in level.get("centers", ())}
     native = snapshot.get("analysis_scope") == "native_centers"
-    reverse_index = {} if native else _reverse_index(points, centers)
+    reverse_index = {} if native else _reverse_index(
+        p for p in points if p.get("status") == "confirmed" and type(p.get("confirmed_at")) is int
+        and p["anchor_at"] <= p["confirmed_at"] <= p["available_at"]
+        and (p["point_type"] not in {"1buy", "1sell"}
+             or first_class_comparison_basis_valid(p, centers.get(p.get("center_id"))))
+    )
     plans = {}
     for point in points:
         buy = point["side"] == "buy"
@@ -153,7 +141,7 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
         stop = point.get("invalidation_tick")
         valid_stop = type(stop) is int and type(anchor) is int and (stop <= anchor if buy else stop >= anchor)
         stop_kind = "center_edge" if kind == "3" else (
-            "parent_extreme" if kind == "2" and point.get("variant") == "strict" else "turn_extreme")
+            "parent_extreme" if not native and kind == "2" and point.get("variant") == "strict" else "turn_extreme")
         # 买点跌破失效价、卖点突破失效价时触发。触及等价边界时继续观察。
         comparator = "lt" if buy else "gt"
         stop_loss = _price_reference(stop if valid_stop else None, quantum,
@@ -172,13 +160,9 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
                     comparison_center_id=point["center_id"],
                     comparison_center_known_at=point["divergence"]["comparison_center_known_at"])
                 take_profit = dict(observation)
-        exit_point = None
         if confirmed and not native:
-            times, earliest = reverse_index.get((*_group(point), "sell" if buy else "buy"), ([], []))
-            # 反向点的锚定时刻须晚于入场点首次可知的时刻。
-            i = bisect_right(times, point["available_at"])
-            if i < len(times):
-                other = earliest[i]
+            other = _next_reverse(point, reverse_index)
+            if other is not None:
                 exit_point = {"point_id": other["point_id"], "point_type": other["point_type"],
                               "anchor_at": other["anchor_at"], "available_at": other["available_at"],
                               "comparison_center_id": (
@@ -201,13 +185,57 @@ def build_point_exit_plans(snapshot, *, native_source_valid=None):
             if not isinstance(units, list):
                 return {}
             from chanlun.screening.rules import PointSourceValidator
-            check = PointSourceValidator(snapshot, centers, units).valid
-            native_source_valid = {point["point_id"]: check(point) for point in points}
+            native_source_valid = PointSourceValidator(snapshot, centers, units).validate_all(points)
         return native_point_exit_plans(
             {point["point_id"]: point for point in points}, native_source_valid, plans,
             source_closed_at=cutoff, quantum=quantum,
         )
     return plans
+
+
+def attach_point_reviews(snapshot, times, lows, highs, closes, *, close_at=None, successors=None):
+    """为刚生成的退出参考附上已收盘行情复核，不改写点位本身或原始确认时钟。"""
+    plans = snapshot.get("point_exit_plans")
+    if not plans or snapshot.get("analysis_scope") != "native_centers" or not len(times):
+        return
+    close_at = close_at or times.__getitem__
+    through = close_at(len(times) - 1)
+    if through > snapshot["source_closed_at"] or not len(times) == len(lows) == len(highs) == len(closes):
+        return
+    if successors is None:
+        units = snapshot.get("screening_segments") or ()
+        successors = {a["unit_id"]: b.get("available_at") for a, b in zip(units, units[1:])
+                      if b.get("locked") is True}
+    ticks = {}
+    quantum = Decimal(str(snapshot["structure_price_quantum"]))
+    for level in snapshot["levels"]:
+        for point in level.get("points", ()):
+            plan = plans.get(point.get("point_id"))
+            stop = plan and plan.get("stop_loss")
+            if not stop or stop.get("status") != "reference" or point["available_at"] > through:
+                continue
+            anchor = bisect_left(times, point["anchor_at"])
+            if anchor == len(times) or times[anchor] != point["anchor_at"]:
+                continue
+            trigger = stop["trigger"]
+            prices = lows if trigger == "lt" else highs
+            if trigger not in ticks:
+                ticks[trigger] = price_ticks(prices, quantum)
+            crossed = first_break(ticks[trigger], anchor + 1, stop["price_tick"], trigger)
+            known = point["available_at"]
+            index = bisect_left(range(len(times)), known, key=close_at)
+            matched = anchor <= index < len(times) and close_at(index) == known
+            successor = successors.get(point.get("anchor_unit_id"))
+            plan["review"] = {
+                "checked_through": through,
+                "confirmation_delay_bars": index - anchor if matched else None,
+                "known_bar_at": times[index] if matched else None,
+                "known_close": float(closes[index]) if matched else None,
+                "successor_completed_at": successor if type(successor) is int and successor <= through else None,
+                "first_break_at": close_at(crossed) if crossed is not None else None,
+                "first_break_bar_at": times[crossed] if crossed is not None else None,
+                "first_break_price": float(prices[crossed]) if crossed is not None else None,
+            }
 
 
 def display_exit_plan(plan):

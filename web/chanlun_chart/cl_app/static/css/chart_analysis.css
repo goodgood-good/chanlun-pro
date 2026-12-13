@@ -1149,7 +1149,7 @@ html.cl-theme-dark #chart_menu {
 
 #chart_menu_toggle {
   background: #1677ff !important;
-  box-shadow: -4px 0 14px rgba(22, 119, 255, 0.25) !important;
+  box-shadow: 0 2px 5px rgba(22, 119, 255, 0.15) !important;
 }
 
 #ca-overview[data-ready='false'] #ca-current-price,
@@ -1255,5 +1255,24 @@ html.cl-theme-dark #chart_menu {
 .ca-native-centers thead {position:sticky;top:0;background:var(--cp-surface,#fff);}
 #ca-overview {padding:12px;}
 #ca-overview .ca-native-centers th,#ca-overview .ca-native-centers td {border:0;border-bottom:1px solid var(--cp-border,#e5e7eb);}
-.ca-point-exit {padding:8px 3px;border-bottom:1px solid var(--cp-border,#e5e7eb);font-size:12px;overflow-wrap:anywhere;}
+.ca-review [hidden] {display:none!important;}
+.ca-review[open] {padding-top:4px;border-top:1px solid var(--ca-border);}
+.ca-review>summary {font-weight:600;font-size:13px;}
+.ca-point-exit {font-size:12px;overflow-wrap:anywhere;}
+.ca-point-exit header {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;margin:10px 0;}
+.ca-point-exit strong {color:var(--ca-text);font-size:14px;}
+.ca-review-badge {padding:3px 7px;border-radius:5px;font-weight:600;background:var(--ca-surface-soft);color:var(--ca-text-secondary);}
+.ca-review-alert {color:var(--ca-warning);background:var(--cp-warning-soft);}
+.ca-review-checked {color:var(--ca-blue);background:var(--ca-blue-soft);}
+.ca-point-exit dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 12px;font-variant-numeric:tabular-nums;line-height:1.5;margin:8px 0;}
+.ca-point-exit dt {color:var(--ca-text-muted);}
+.ca-point-exit dd {margin:0;text-align:right;color:var(--ca-text);}
 .ca-point-exit p {margin:4px 0;line-height:1.6;}
+.ca-point-exit .ca-review-proof {padding:7px 9px;border-left:3px solid var(--ca-blue);background:var(--ca-blue-soft);border-radius:0 5px 5px 0;}
+.ca-review-actions {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
+.ca-review-actions button {flex:auto;padding:6px 8px;min-height:32px;border-radius:6px;border:1px solid var(--ca-border-strong);background:var(--ca-surface);color:var(--ca-text);font-size:12px;cursor:pointer;}
+.ca-review-actions button:first-child {background:var(--ca-blue-fill);border-color:var(--ca-blue-fill);color:white;}
+.ca-review-actions button:disabled {cursor:default;opacity:.6;}
+.ca-review-actions button:focus-visible {outline:2px solid var(--ca-blue);outline-offset:2px;}
+#ca-review-feedback {display:block;margin:5px 0;color:var(--ca-text-muted);font-size:12px;}
+#ca-review-feedback:empty {display:none;}

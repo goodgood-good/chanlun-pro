@@ -11,7 +11,7 @@ from chanlun.core.centers import center_sources_known
 from chanlun.core.macd_htf import _comparison_leg, compare_comparison_legs
 from chanlun.core.point_evidence import (
     POINT_EVIDENCE_VERSION, _center_turn, _source_context, _turn_prefixes, comparison_ranges,
-    evaluate_source_turn, source_point_ownership, terminal_center_pair,
+    evaluate_source_turn, native_point_id, source_point_ownership, terminal_center_pair,
 )
 from chanlun.core.types.structure import (
     CenterRelation, ConstituentUnit, TrendCenter, classify_center_relation, preview_key,
@@ -27,8 +27,7 @@ def weak_retest_evidence(source, rebound, retest, strength, *, comparison_form='
     if (comparison.strength_source != 'macd_htf' or not isinstance(getattr(strength, 'frequency', None), str)
             or not comparison.price_extreme_confirmed or not comparison.histogram_area_decayed):
         return None
-    area_a = strength.snapshot(source).histogram_area
-    area_c = strength.snapshot(retest).histogram_area
+    area_a, area_c = comparison.compare_histogram_area, comparison.signal_histogram_area
     if (area_a is None or area_c is None or not math.isfinite(area_a)
             or not math.isfinite(area_c) or not 0 < area_c < area_a):
         return None
@@ -40,6 +39,13 @@ def weak_retest_evidence(source, rebound, retest, strength, *, comparison_form='
             'macd_area_a': area_a, 'macd_area_c': area_c, 'macd_area_ratio': area_c / area_a,
             'strength_source': comparison.strength_source,
             'strength_frequency': getattr(strength, 'frequency', None)}
+
+
+def area_decay_valid(evidence):
+    """两段同向柱面积必须为正、严格衰减，展示比值须与原值一致。"""
+    earlier, later, ratio = (evidence.get(k) for k in ("macd_area_a", "macd_area_c", "macd_area_ratio"))
+    return (all(type(value) in (int, float) and math.isfinite(value) for value in (earlier, later, ratio))
+            and 0 < later < earlier and math.isclose(ratio, later / earlier, rel_tol=1e-12))
 
 
 def second_variant_valid(point, parent, source, rebound, retest):
@@ -69,7 +75,6 @@ def retest_variant_valid(point, first, strength_frequency, source, rebound, rete
     members = [unit.get('unit_id') for unit in (source, rebound, retest)]
     if any(not isinstance(key, str) or not key for key in members) or len(set(members)) != 3:
         return False
-    a, c, ratio = (evidence.get(key) for key in ('macd_area_a', 'macd_area_c', 'macd_area_ratio'))
     return bool(
         evidence.get('kind') == 'native_second_retest_divergence'
         and evidence.get('comparison_form') == comparison_form
@@ -81,8 +86,7 @@ def retest_variant_valid(point, first, strength_frequency, source, rebound, rete
         and evidence.get('strength_source') == 'macd_htf'
         and isinstance(evidence.get('strength_frequency'), str)
         and evidence['strength_frequency'] == strength_frequency
-        and all(type(value) in (int, float) and math.isfinite(value) for value in (a, c, ratio))
-        and 0 < c < a and math.isclose(ratio, c / a, rel_tol=1e-12)
+        and area_decay_valid(evidence)
     )
 
 
@@ -111,11 +115,7 @@ def confirmed_point(
         anchor_tick = unit.low_tick if side == "buy" else unit.high_tick
     if anchor_at is None:
         anchor_at = unit.price_anchor_time(side)
-    # 由中枢和成员确定点位身份，证据格式升级时仍能定位同一个点。
-    point_id = stable_structure_id(
-        "native-center-signal-v3", center.price_basis_revision, kind,
-        center.center_id, related_unit_ids,
-    )
+    point_id = native_point_id(center.price_basis_revision, kind, center.center_id, related_unit_ids)
     center_known_at = (
         center.completion_available_at if kind.startswith("3")
         else center.established_at
@@ -172,27 +172,16 @@ def confirmed_point(
     }
 
 
-def build_third_class_points(units, centers, *, as_of: datetime) -> list[dict[str, object]]:
-    """从已确认中枢的独立离开段与首次回试生成三类点。"""
-    values = tuple(units)
-    visible = tuple(center for center in centers if center.available_at <= as_of)
-    unit_index = {unit.unit_id: index for index, unit in enumerate(values)}
-    if len(unit_index) != len(values):
-        raise ValueError("native signal source unit identities must be unique")
-    unit_by_id = {unit.unit_id: unit for unit in values}
-    valid_centers = {
-        center.center_id for center in visible
-        if center_sources_known(center, unit_by_id, as_of)
-    }
-    signals: list[dict[str, object]] = []
+def third_class_ordinals(centers, valid_centers):
+    """按连续同向、区间分离的中枢计数。缺少证书时重新起算。"""
     ordinal_by_center: dict[str, tuple[int, int]] = {}
     up_run = down_run = 1
-    for index, center in enumerate(visible):
+    for index, center in enumerate(centers):
         if index:
             try:
                 relation = (
-                    classify_center_relation(visible[index - 1], center)
-                    if {visible[index - 1].center_id, center.center_id} <= valid_centers
+                    classify_center_relation(centers[index - 1], center)
+                    if {centers[index - 1].center_id, center.center_id} <= valid_centers
                     else CenterRelation.RECOMPOSITION_PENDING
                 )
             except ValueError:
@@ -206,6 +195,23 @@ def build_third_class_points(units, centers, *, as_of: datetime) -> list[dict[st
             else:
                 up_run = down_run = 1
         ordinal_by_center[center.center_id] = (up_run, down_run)
+    return ordinal_by_center
+
+
+def build_third_class_points(units, centers, *, as_of: datetime) -> list[dict[str, object]]:
+    """从已确认中枢的独立离开段与首次回试生成三类点。"""
+    values = tuple(units)
+    visible = tuple(center for center in centers if center.available_at <= as_of)
+    unit_index = {unit.unit_id: index for index, unit in enumerate(values)}
+    if len(unit_index) != len(values):
+        raise ValueError("native signal source unit identities must be unique")
+    unit_by_id = {unit.unit_id: unit for unit in values}
+    valid_centers = {
+        center.center_id for center in visible
+        if center_sources_known(center, unit_by_id, as_of)
+    }
+    signals: list[dict[str, object]] = []
+    ordinal_by_center = third_class_ordinals(visible, valid_centers)
 
     for center in visible:
         if center.center_id not in valid_centers:
@@ -264,8 +270,9 @@ def _first(source, prefix, pair, certificates, strength):
         evidence = compare_comparison_legs(_comparison_leg(entry), _comparison_leg(departure), strength, kind='trend')
     except (ValueError, TypeError):
         return None
-    if not evidence.is_divergent or not evidence.histogram_area_decayed:
+    if not evidence.is_divergent or not evidence.histogram_area_decayed or evidence.strength_source != 'macd_htf':
         return None
+    area_a, area_c = evidence.compare_histogram_area, evidence.signal_histogram_area
     prior = source.units[pair[0]['entry_index']:c.start]
     side = 'buy' if direction == 'down' else 'sell'
     if (evidence.anchor_tick >= min(unit.low_tick for unit in prior) if side == 'buy'
@@ -279,6 +286,7 @@ def _first(source, prefix, pair, certificates, strength):
             last_center_id=center.center_id, compare_unit_id=evidence.compare_unit_id,
             signal_unit_id=evidence.signal_unit_id, compare_leg_unit_ids=list(evidence.compare_leg_unit_ids),
             signal_leg_unit_ids=list(evidence.signal_leg_unit_ids), histogram_area_decayed=True,
+            macd_area_a=area_a, macd_area_c=area_c, macd_area_ratio=area_c / area_a,
             histogram_peak_decayed=evidence.histogram_peak_decayed, dif_extreme_decayed=evidence.dif_extreme_decayed,
             strength_source=evidence.strength_source, strength_frequency=strength.frequency),
         anchor_at=evidence.anchor_at, anchor_tick=evidence.anchor_tick,

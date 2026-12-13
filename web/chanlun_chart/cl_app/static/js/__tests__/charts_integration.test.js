@@ -1260,6 +1260,50 @@ test('history and SSE object-key order cannot schedule a duplicate render, while
   }
 });
 
+test('复核标记只保留当前一次定位，迟到结果和还原视窗不污染手动画线', async () => {
+  const {ChartManager} = loadChartManager();
+  const cm = Object.create(ChartManager.prototype);
+  const pending = [], live = new Set(['manual']);
+  cm._userDrawingIds = new Set(['manual']);
+  cm.chart = {
+    createShape(point, options) {
+      return new Promise(resolve => pending.push({point, options, finish(id) {
+        live.add(id);
+        cm._userDrawingIds.add(id);
+        resolve(id);
+      }}));
+    },
+    removeEntity(id) {live.delete(id);},
+    getAllShapes() {return [...live].map(id => ({id}));},
+  };
+  const first = cm.showPointReviewMarker(100, false, '10:35');
+  const second = cm.showPointReviewMarker(200, true, '11:10');
+  assert.equal(pending[0].options.text, '首次可知 · 10:35 收盘');
+  assert.equal(pending[1].options.text, '首次越界 · 11:10 收盘');
+  for (const {options} of pending) {
+    assert.equal(options.disableSave, true);
+    assert.equal(options.disableSelection, true);
+    assert.equal(options.disableUndo, true);
+    assert.equal(options.showInObjectsTree, false);
+    assert.equal(options.overrides.showTime, false);
+  }
+  pending[1].finish('review2');
+  assert.equal(await second, true);
+  pending[0].finish('review1');
+  assert.equal(await first, false);
+  assert.deepEqual([...live], ['manual','review2']);
+  assert.ok(cm._automaticShapeIdsInUse().has('review2'));
+  assert.deepEqual([...cm._userDrawingIds], ['manual']);
+  cm.clearPointReviewMarker();
+  assert.deepEqual([...live], ['manual']);
+  assert.equal(cm._automaticShapeCreateCount, 0);
+  const late = cm.showPointReviewMarker(300, false);
+  cm.clearPointReviewMarker();
+  pending[2].finish('late');
+  assert.equal(await late, false);
+  assert.deepEqual([...live], ['manual']);
+});
+
 test('orphan cleanup waits only while creation or an unreferenced automatic shape can remain', () => {
   const { ChartManager, sb } = loadChartManager();
   const cm = Object.create(ChartManager.prototype);

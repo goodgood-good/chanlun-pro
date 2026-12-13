@@ -106,6 +106,7 @@ def _current_rows(result, source, *, candidate_id=None, include_history=False):
             "confirmation_delay_sessions": item.get("confirmation_delay_sessions"),
             "confirmation_delay_bars": item.get("confirmation_delay_bars"),
             "confirmation_timing": item.get("confirmation_timing"),
+            "known_close": (item.get("confirmation_timing") or {}).get("known_close"),
             "audit": item.get("audit", {}),
             "stage": "approaching" if prior_trade else item.get("selection_status", point["status"] if waiting else "confirmed"),
             "origin": 'history' if historical else "screening", 'historical_only': historical,
@@ -153,7 +154,7 @@ def _compact_rows(rows, compact):
                   "evidence_available", "evidence_chart_available", "operational_macd_risk", "nested_confirmation", "exit_plan",
                   "latest_recheck_at", "latest_recheck_closed_at", "selection_check_version", "refresh_state", "result_source",
                   'timeframe_policy', 'operating_role', 'confirmation_mode', 'background_30m', 'trade_confirmation_pending', 'center_sequence',
-                  'historical_only', 'history', 'confirmation_delay_bars', 'filter_facts'}
+                  'historical_only', 'history', 'confirmation_delay_bars', 'known_close', 'filter_facts'}
         point_fields = _POINT_INDEX_FIELDS
         fields.update(('input_fingerprint', 'higher_context'))
         rows = [{**{key: value for key, value in row.items() if key in fields and value is not None},

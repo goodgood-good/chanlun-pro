@@ -272,18 +272,26 @@ def _load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
         raise ValueError("chart requires verified native evidence")
     if snapshot["source_closed_at"] != event["source_closed_at"]:
         raise ValueError("chart and delivered text have different cutoffs")
+    if snapshot.get("source_market", "a") != event.get("market", "a"):
+        raise ValueError("chart and delivered text have different markets")
     if event.get('signal_type') == 'holding_risk':
         if snapshot['price_basis_revision'] != event.get('price_basis_revision'):
             raise ValueError('risk chart price basis changed')
         if not event['bound_cutoff'] < event['available_at'] <= event['source_closed_at']:
             raise ValueError('risk chart trigger is outside its bound window')
         if event['point_type'] == 'risk_stop':
-            candle = frame.loc[frame.date.map(lambda t:int(t.timestamp())) == event['available_at']]
+            from chanlun.core.point_lifecycle import first_holding_break
+
             stop = Decimal(event['stop_loss']['price_tick']) * Decimal(event['structure_price_quantum'])
-            if (len(candle) != 1 or float(candle.low.iloc[0]) != event['trigger_price']
-                    or Decimal(str(event['trigger_price'])) >= stop or float(stop) != event['stop_price']):
+            quantum = Decimal(str(snapshot['structure_price_quantum']))
+            crossing = first_holding_break(frame, bound_cutoff=event["bound_cutoff"], cutoff=event["source_closed_at"],
+                                           quantum=quantum, stop_price=stop)
+            if (crossing != (event['available_at'], event['trigger_price']) or float(stop) != event['stop_price']
+                    or Decimal(str(event.get('current_price_quantum', quantum))) != quantum):
                 raise ValueError('risk chart stop does not match frozen evidence')
             return frame,snapshot,{'anchor_at':event['available_at'],'anchor_price':event['trigger_price']}
+        if event['point_type'] != 'risk_reverse':
+            raise ValueError('unknown risk chart trigger')
         points = [point for level in snapshot['levels'] for point in level.get('points',[])
                   if point['point_id'] == event.get('reverse_point_id') and point.get('side') == 'sell'
                   and point.get('status') == 'confirmed' and point['available_at'] == event['available_at']
@@ -359,8 +367,16 @@ def _load_chart_evidence(event, runs_root, *, allow_summary_reference=False):
     anchor_price = float(signal["anchor_tick"]) * float(snapshot["structure_price_quantum"])
     if (event["point_type"] != expected_type
             or event.get("anchor_at") not in (None, signal["anchor_at"])
+            or not math.isfinite(float(event["anchor_price"]))
             or abs(float(event["anchor_price"]) - anchor_price) > float(snapshot["structure_price_quantum"]) * 1e-6):
         raise ValueError("chart marker disagrees with notification")
+    if not consolidation and event.get("known_close") is not None:
+        known = signal["available_at"]
+        times = frame.date.array.as_unit("s").asi8
+        index = int(times.searchsorted(known))
+        if (event.get("point_available_at") != known or index >= len(times) or times[index] != known
+                or float(frame.close.iat[index]) != event["known_close"]):
+            raise ValueError("chart confirmation price disagrees with notification")
     return frame, snapshot, signal
 
 

@@ -30,6 +30,8 @@ def test_archived_membership_and_current_signal_use_different_version_bounds():
     previous = {"evidence_version": POINT_EVIDENCE_VERSION - 1}
     assert point_evidence_supported(previous, allow_older=True)
     assert not point_evidence_supported(previous)
+    assert point_evidence_supported({"evidence_version": 7}, frozen=True)
+    assert not point_evidence_supported({"evidence_version": 6}, frozen=True)
     for version in (True, 0, POINT_EVIDENCE_VERSION + 1, "7"):
         assert not point_evidence_supported({"evidence_version": version}, allow_older=True)
     assert not point_evidence_supported({"evidence_version": POINT_EVIDENCE_VERSION, "rule_basis": "other"})
@@ -40,10 +42,22 @@ def test_archived_membership_and_current_signal_use_different_version_bounds():
 @pytest.mark.parametrize(("side", "boundary"), [("buy", 99), ("sell", 101)])
 def test_weak_retest_uses_three_members_and_decreasing_positive_area(monkeypatch, side, boundary):
     units = [SimpleNamespace(unit_id=k, area=area) for k, area in (("first", 16), ("bounce", 2), ("test", 6))]
-    macd = SimpleNamespace(frequency="5m", snapshot=lambda unit: SimpleNamespace(histogram_area=unit.area))
-    comparison = SimpleNamespace(strength_source="macd_htf", price_extreme_confirmed=True, histogram_area_decayed=True)
-    monkeypatch.setattr(strength, "compare_divergence", lambda *a, **kw: comparison)
+    measured = []
+
+    def snapshot(unit):
+        measured.append(unit.unit_id)
+        return SimpleNamespace(histogram_area=unit.area)
+
+    def compare(earlier, later, provider, *, kind):
+        assert kind == "consolidation"
+        return SimpleNamespace(strength_source="macd_htf", price_extreme_confirmed=True, histogram_area_decayed=True,
+                               compare_histogram_area=provider.snapshot(earlier).histogram_area,
+                               signal_histogram_area=provider.snapshot(later).histogram_area)
+
+    macd = SimpleNamespace(frequency="5m", snapshot=snapshot)
+    monkeypatch.setattr(strength, "compare_divergence", compare)
     witness = weak_retest_evidence(*units, macd)
+    assert measured == ["first", "test"]
     assert "rule_basis" not in witness and witness["macd_area_ratio"] == 6 / 16
     first, bounce, retest = ({"unit_id": unit.unit_id} for unit in units)
     retest["low_tick" if side == "buy" else "high_tick"] = boundary

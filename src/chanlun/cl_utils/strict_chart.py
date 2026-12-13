@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Iterable
 from chanlun.core.types.structure import stable_structure_id
 from chanlun.core.centers import SHARED_CERTIFICATE_POLICY
-from chanlun.cl_utils.point_exits import with_point_exit_plans
+from chanlun.cl_utils.point_exits import attach_point_reviews, with_point_exit_plans
 from chanlun.core.types.structure import (
     CenterState, ConstituentUnit, SourceKind, TrendCenter, center_overlap_interpretation,
 )
@@ -417,40 +417,56 @@ def _tick_price(tick: int, quantum: Decimal) -> float:
     return float(value)
 
 
+_TICK_PRICE_NAMES = {
+    "price_tick": "price",
+    "anchor_tick": "anchor_price",
+    "invalidation_tick": "invalidation_price",
+    "center_zd_tick": "center_zd_price",
+    "center_zg_tick": "center_zg_price",
+    "zd_tick": "zd_price",
+    "zg_tick": "zg_price",
+    "dd_tick": "dd_price",
+    "gg_tick": "gg_price",
+    "low_tick": "low_price",
+    "high_tick": "high_price",
+    "start_tick": "start_price",
+    "end_tick": "end_price",
+}
+
+
 def _with_prices(value: object, quantum: Decimal) -> object:
     if isinstance(value, list):
         return [_with_prices(item, quantum) for item in value]
     if not isinstance(value, dict):
         return value
     result = {key: _with_prices(item, quantum) for (key, item) in value.items()}
-    tick_price_names = {
-        "price_tick": "price",
-        "anchor_tick": "anchor_price",
-        "invalidation_tick": "invalidation_price",
-        "center_zd_tick": "center_zd_price",
-        "center_zg_tick": "center_zg_price",
-        "zd_tick": "zd_price",
-        "zg_tick": "zg_price",
-        "dd_tick": "dd_price",
-        "gg_tick": "gg_price",
-        "low_tick": "low_price",
-        "high_tick": "high_price",
-        "start_tick": "start_price",
-        "end_tick": "end_price",
-    }
-    for tick_name, price_name in tick_price_names.items():
+    for tick_name, price_name in _TICK_PRICE_NAMES.items():
         tick = value.get(tick_name)
         if tick is not None:
             result[price_name] = _tick_price(tick, quantum)
     return result
 
 
-def build_native_center_snapshot(cd, *, interval, display_bar_closed_at, include_signals=True):
+def build_native_center_snapshot(cd, *, interval, display_bar_closed_at, include_signals=True, review_frame=None):
     """在同一次行情修订内生成中枢、点位及其证据。"""
     with cd._strict_evidence_lock:
-        return _build_native_center_snapshot(cd, interval=interval,
-                                          display_bar_closed_at=display_bar_closed_at,
-                                          include_signals=include_signals)
+        snapshot = _build_native_center_snapshot(cd, interval=interval,
+                                                 display_bar_closed_at=display_bar_closed_at,
+                                                 include_signals=include_signals)
+        if review_frame is not None and snapshot["point_exit_plans"]:
+            bars = cd.kline_processor.klines
+            closed = cd._stroke_close_times
+            count = len(bars) - int(bars[-1].date not in closed)
+            if len(bars) == len(display_bar_closed_at) and count:
+                units = cd.get_segment_units()
+                successors = {a.unit_id: aware_datetime_to_epoch_seconds(b.available_at)
+                              for a, b in zip(units, units[1:]) if b.locked}
+                attach_point_reviews(
+                    snapshot, display_bar_closed_at[:count], review_frame.low.to_numpy()[:count],
+                    review_frame.high.to_numpy()[:count], review_frame.close.to_numpy()[:count],
+                    close_at=lambda i: aware_datetime_to_epoch_seconds(closed[bars[i].date]), successors=successors,
+                )
+        return snapshot
 
 
 def _build_native_center_snapshot(cd, *, interval, display_bar_closed_at, include_signals=True):
@@ -481,7 +497,7 @@ def _build_native_center_snapshot(cd, *, interval, display_bar_closed_at, includ
         certificate_payload = None
         if certificate is not None:
             certificate_payload = strict_center_to_chart_dict(certificate)
-            certificate_fields = _with_prices(deepcopy(certificate_payload), quantum)
+            certificate_fields = _with_prices(certificate_payload, quantum)
             key = certificate.center_id
         item = dict(
             schema='chanlun-segment-center', render_kind='segment_center',

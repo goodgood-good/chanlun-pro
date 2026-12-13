@@ -926,6 +926,64 @@ function withCandidate() {
   return data;
 }
 
+test('工作台将所选批次、点位、周期交给冻结图，切回行情后忽略旧结果', async () => {
+  const data=withCandidate();
+  data.candidates[0].point.status='confirmed';
+  data.candidates[0].operating_role='independent';
+  const ui=page(async url=>dispatch(data,url));
+  await settle();
+  assert.match(elementText(ui.get('signal-list')),/SH\.600000 · 5m · 已确认/);
+  const button=ui.get('chart-locate-point'), frame=ui.get('chart-frame');
+  assert.equal(button.hidden,true);
+  choose(ui,'chart-source','evidence');
+  assert.equal(button.hidden,false);
+  let finish, call;
+  frame.contentWindow={ChartAnalysis:{locateEvidencePoint(...args){
+    call=args;return new Promise(resolve=>{finish=resolve;});
+  }}};
+  button.click();
+  assert.deepEqual(call,[data.source,'P','5m']);
+  finish('已定位');await settle();
+  assert.equal(ui.get('chart-status').textContent,'已定位');
+  button.click();
+  choose(ui,'chart-source','live');
+  assert.equal(button.hidden,true);
+  finish('过期回复');await settle();
+  assert.doesNotMatch(ui.get('chart-status').textContent,/过期回复/);
+});
+
+test('选股区分相邻的千分位价格及失效边界', async () => {
+  const data=withCandidate(),row=data.candidates[0];
+  Object.assign(row.point,{status:'confirmed',anchor_price:1.002,invalidation_price:1.001});
+  Object.assign(row,{latest_price:1.004,known_close:1.003});
+  const ui=page(async url=>dispatch(data,url));
+  await settle();
+  assert.deepEqual(['invalidation-price','anchor-price','known-close-price','close-price'].map(id=>ui.get(id).textContent),
+    ['1.001','1.002','1.003','1.004']);
+});
+
+test('选股详情区分拐点、首次可知收盘、截止收盘和提醒期限', async () => {
+  const data=withCandidate(),row=data.candidates[0];
+  row.point.status='confirmed';
+  row.latest_price=12.8;
+  row.known_close=12.35;
+  row.filter_facts={reminder_deadline:2000};
+  row.confirmation_timing={known_close:12.35,structure_available_at:200};
+  row.exit_plan={side:'buy',point_status:'confirmed',stop_loss:{trigger:'lt',price:11},take_profit:{}};
+  const ui=page(async url=>dispatch(data,url));
+  await settle();
+  assert.equal(ui.get('known-close-field').hidden,false);
+  assert.equal(ui.get('known-close-price').textContent,'12.35');
+  assert.equal(ui.get('anchor-price').textContent,'12.00');
+  assert.equal(ui.get('close-price').textContent,'12.80');
+  assert.equal(ui.get('invalidation-field').hidden,true);
+  assert.match(elementText(ui.get('evidence-established')),/实际发送以通知回执为准/);
+  const legacy=page(async url=>dispatch(withCandidate(),url));
+  await settle();
+  assert.equal(legacy.get('known-close-field').hidden,true);
+  assert.equal(legacy.get('invalidation-field').hidden,false);
+});
+
 test('history has independent point and price filters and retains successor timing',async()=>{
   const latest=withCandidate(),base=latest.candidates[0];
   latest.historical_candidates=[{...base,id:'retired-first',origin:'history',historical_only:true,stage:'historical',

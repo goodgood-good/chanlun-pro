@@ -118,11 +118,11 @@ def catalog(snapshot):
     from chanlun.screening.rules import PointSourceValidator
     from chanlun.screening.consolidation import native_consolidation_source_valid
     centers = {c['center_id']: c for c in snapshot['levels'][0].get('centers', [])}
-    check = PointSourceValidator(snapshot, centers, snapshot['screening_segments']).valid
+    confirmed = [p for p in snapshot['levels'][0].get('points', [])
+                 if p.get('status') == 'confirmed' and p.get('evidence_scope') == 'native_center_signal']
+    checks = PointSourceValidator(snapshot, centers, snapshot['screening_segments']).validate_all(confirmed)
     points = [{'point': p, 'center': centers.get(p['center_id']), 'reasons': []}
-              for p in snapshot['levels'][0].get('points', [])
-              if p.get('status') == 'confirmed' and p.get('evidence_scope') == 'native_center_signal'
-              and check(p)]
+              for p in confirmed if checks[p['point_id']]]
     comparisons = [{'alert': a, 'reasons': []} for a in snapshot.get('native_consolidation_alerts', [])
                    if a.get('status') == 'confirmed' and native_consolidation_source_valid(snapshot, a)]
     internal = [{'alert': a, 'reasons': []} for a in snapshot.get('interval_stroke_alerts', ())

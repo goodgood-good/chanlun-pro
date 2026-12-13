@@ -235,6 +235,11 @@ def signal_body(row):
     anchor_label = "候选拐点" if phase in {"warning", "approaching"} else "原预警参考价" if phase == "invalidated" else "结构拐点"
     lines = [MARKETS.get(row.get("market", "a"), row.get("market", "")) + (" · 我的持仓" if row.get("holding") else ""),
              *signal_status_lines(row), f"{anchor_label}：{price(row.get('anchor_price'), quantum)}"]
+    known = row.get("point_available_at")
+    show_close = phase == "confirmed" and number(row.get("known_close")) is not None and known
+    if show_close:
+        label = "确认并首次可知" if known == row.get("point_confirmed_at") else "首次可知"
+        lines.append(f"{label} {date(known)} · 当根收盘 {price(row['known_close'], quantum)}")
     last, anchor = number(row.get("latest_close")), number(row.get("anchor_price"))
     if last is not None:
         distance = ""
@@ -262,7 +267,7 @@ def signal_body(row):
         prefix = "首次预警" if phase in {"warning", "approaching"} else "对应预警"
         suffix = f"（历时{elapsed(first, changed)}）" if phase != "warning" and changed and changed >= first else ""
         lines.append(f"{prefix}：{date(first)}{suffix}")
-    if phase == "confirmed" and row.get("point_confirmed_at"):
+    if phase == "confirmed" and row.get("point_confirmed_at") and not (show_close and known == row["point_confirmed_at"]):
         lines.append("确认时间：" + date(row["point_confirmed_at"]))
     if phase == "invalidated":
         lines.append("失效复核：" + date(row.get("invalidation_checked_at", row.get("source_closed_at"))))

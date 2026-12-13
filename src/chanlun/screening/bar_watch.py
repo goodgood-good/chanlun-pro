@@ -20,7 +20,18 @@ def _pending_leg_extreme(frame, line, side):
             or int(dates.iat[last].timestamp()) != line['end_time']):
         return None
     prices = frame[side].iloc[first:last + 1]
-    return float(prices.min() if side == 'low' else prices.max())
+    return prices.min() if side == 'low' else prices.max()
+
+
+def _return_above_core(snapshot, frame, line, center):
+    """三买回试必须整段在上沿之上，旧的无行情提示仍按端点判断。"""
+    core = center.get("core") or {}
+    low = line["end_value"] if frame is None else _pending_leg_extreme(frame, line, "low")
+    if low is None:
+        return False
+    if snapshot.get("structure_price_quantum") and type(core.get("zg_tick")) is int:
+        return _tick(low, Decimal(str(snapshot["structure_price_quantum"]))) > core["zg_tick"]
+    return low > core.get("zg_price", float("inf"))
 
 
 def _joint_lock_checks(snapshot, frame, units, level, rebound, retest, include_weak_second):
@@ -58,16 +69,26 @@ def _joint_lock_checks(snapshot, frame, units, level, rebound, retest, include_w
 
 
 def next_bar_buy_checks(snapshot, rejected=(), *, frame=None, include_weak_second=False):
+    return sorted(next_bar_buy_hints(snapshot, rejected, frame=frame, include_weak_second=include_weak_second))
+
+
+def next_bar_buy_hints(snapshot, rejected=(), *, frame=None, include_weak_second=False):
+    """已确认点只在原提醒期限内优先。尚未确认的结构没有可提前计算的期限。"""
     if snapshot.get("source_frequency") != "5m" or not snapshot.get("signal_policy_complete"):
-        return []
+        return {}
     cutoff = snapshot["source_closed_at"]
-    kinds = {
-        candidate["point"]["point_type"] for candidate in rejected
-        if candidate.get("reasons") == ["ANCHOR_DISTANCE_EXCEEDED"]
-        and candidate.get("point", {}).get("point_type") in BUY_TYPES
-        and type(candidate["point"].get("available_at")) is int
-        and candidate["point"]["available_at"] <= cutoff < candidate["point"]["available_at"] + NOTIFICATION_LIFETIME - 300
-    }
+    deadlines = {}
+    for candidate in rejected:
+        point = candidate.get("point") or {}
+        kind = point.get("point_type")
+        known = point.get("available_at")
+        confirmed = point.get("confirmed_at", known)
+        if (candidate.get("reasons") == ["ANCHOR_DISTANCE_EXCEEDED"] and kind in BUY_TYPES
+                and (include_weak_second or point.get("variant") != "weak_divergence")
+                and type(confirmed) is int and type(known) is int and confirmed <= known <= cutoff
+                and cutoff + 300 < confirmed + NOTIFICATION_LIFETIME):
+            deadlines[kind] = max(deadlines.get(kind, 0), confirmed + NOTIFICATION_LIFETIME)
+    kinds = set()
     units = snapshot.get("screening_segments") or []
     tail = snapshot.get("unconfirmed_segment_tail") or []
     state = snapshot.get("segment_construction") or {}
@@ -82,19 +103,25 @@ def next_bar_buy_checks(snapshot, rejected=(), *, frame=None, include_weak_secon
         for leave, pullback in zip(tail[:awaiting], tail[1:awaiting]):
             if (leave["end_time"] == pullback["start_time"] and leave["start_value"] < leave["end_value"]
                     and pullback["start_value"] > pullback["end_value"]
-                    and any(pullback["end_value"] > c.get("core", {}).get("zg_price", float("inf"))
-                            for c in centers[-1:])):
+                    and centers and _return_above_core(snapshot, frame, pullback, centers[-1])):
                 kinds.add("3buy")
         if (last["direction"] == "up" and retest["start_time"] == last["end_time"]
                 and retest["end_value"] < retest["start_value"]):
             if any(c.get("pending_leave_unit_id") == last["unit_id"]
                    and c.get("expected_completion_point_type") == "3buy"
-                   and retest["end_value"] > c.get("core", {}).get("zg_price", float("inf"))
+                   and _return_above_core(snapshot, frame, retest, c)
                    for c in centers[-2:]):
                 kinds.add("3buy")
             origins = {unit["unit_id"] for unit in units[-2:]}
-            if any(p["point_type"] == "1buy" and p.get("price_anchor_unit_id") in origins for p in levels["points"]):
-                kinds.add("2buy")
+            parents = [p for p in levels["points"]
+                       if p["point_type"] == "1buy" and p.get("price_anchor_unit_id") in origins]
+            if parents:
+                low = retest["end_value"] if frame is None else _pending_leg_extreme(frame, retest, "low")
+                if low is not None and (include_weak_second or frame is None or any(
+                    _tick(low, Decimal(str(snapshot["structure_price_quantum"]))) >= p["anchor_tick"]
+                    for p in parents
+                )):
+                    kinds.add("2buy")
             if len(centers) >= 2:
                 previous, current = centers[-2:]
                 if (current.get("completion_direction") == "down"
@@ -102,4 +129,5 @@ def next_bar_buy_checks(snapshot, rejected=(), *, frame=None, include_weak_secon
                         < previous.get("envelope", {}).get("dd_tick", float("-inf"))):
                     # 同一根收盘可能同时锁定末段及父点的首次回试，正式归类仍由点位引擎决定。
                     kinds.update(("1buy", "2buy"))
-    return sorted(kinds)
+    # 同一类别还有待锁定的走势时，旧点到期不应移除这条独立线索。
+    return {**deadlines, **dict.fromkeys(kinds)}

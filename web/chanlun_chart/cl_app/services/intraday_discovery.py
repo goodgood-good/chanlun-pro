@@ -2,6 +2,7 @@
 from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
+import json
 import logging
 import os
 import re
@@ -100,7 +101,16 @@ class Rotation:
                    'verified INTEGER NOT NULL DEFAULT 0, revision TEXT)')
         db.execute('CREATE TABLE IF NOT EXISTS progress(slot INTEGER PRIMARY KEY, run TEXT NOT NULL, '
                    'consumed INTEGER NOT NULL)')
-        db.execute("CREATE TABLE IF NOT EXISTS next_bar_checks(code TEXT PRIMARY KEY, cutoff INTEGER NOT NULL, kinds TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS next_bar_checks(code TEXT PRIMARY KEY, cutoff INTEGER NOT NULL, "
+                   "kinds TEXT NOT NULL, revision TEXT)")
+        if "revision" not in {r[1] for r in db.execute("PRAGMA table_info(next_bar_checks)")}:
+            # 旧提示保留原记录，但不能作为新版本的核验证据。
+            try:
+                db.execute("ALTER TABLE next_bar_checks ADD COLUMN revision TEXT")
+            except sqlite3.OperationalError:
+                if "revision" not in {r[1] for r in db.execute("PRAGMA table_info(next_bar_checks)")}:
+                    db.close()
+                    raise
         return db
 
     def resume(self, run):
@@ -116,15 +126,23 @@ class Rotation:
         db.executemany('INSERT INTO coverage(code,attempted) VALUES(?,?) ON CONFLICT(code) DO UPDATE '
                        'SET attempted=max(attempted,excluded.attempted)', ((s['code'],cutoff) for s in symbols))
 
+    @staticmethod
+    def verified_periods(result):
+        """结果读取会在行情校验之后继续核对点位证据。失败项不能计入同收盘覆盖或优先队列。"""
+        failed = {(e.get("code"), e.get("frequency")) for field in ("errors", "evaluation_warnings")
+                  for e in result.get(field, ()) if e.get("market", "a") == "a"}
+        return [row for row in result.get("verified_periods", ())
+                if row.get("market", "a") == "a" and not row.get("evaluation_partial")
+                and type(row.get("source_closed_at")) is int and row["source_closed_at"] > 0
+                and (row["code"], row.get("frequency")) not in failed and (row["code"], None) not in failed]
+
     def commit(self, result, previous, revision, cutoff):
-        failed = {(e.get('code'), e.get('frequency')) for e in
-                  (*result.get('errors', ()), *result.get('evaluation_warnings', ()))}
+        periods = self.verified_periods(result)
         required = set(result.get('settings', {}).get('frequencies', ()))
         coverage = {}
-        for row in result.get('verified_periods', ()):
+        for row in periods:
             code, period, stamp = row['code'], row.get('frequency'), row.get('source_closed_at')
-            if (row.get('market', 'a') == 'a' and period in required and type(stamp) is int
-                    and (code, period) not in failed and (code, None) not in failed):
+            if period in required:
                 coverage.setdefault(code, {})[period] = stamp
         verified = [(min(times.values()), revision, code) for code, times in coverage.items()
                     if required == times.keys()]
@@ -133,36 +151,65 @@ class Rotation:
                               (result['results_through'], result['run_id'], previous)).rowcount:
                 raise ValueError('池外发现批次或读取进度已变化')
             self.attempts(db, result['processed_symbols'], cutoff)
-            self.remember_next_bar_checks(db, result.get('verified_periods', ()))
+            self.remember_next_bar_checks(db, periods, revision)
             db.executemany('UPDATE coverage SET verified=CASE WHEN revision=? THEN max(verified,?) ELSE ? END, '
                            'revision=? WHERE code=?', ((rev,t,t,rev,code) for t,rev,code in verified))
 
     @staticmethod
-    def remember_next_bar_checks(db, periods):
-        rows = ((row['code'], row['source_closed_at'], ','.join(row['next_bar_buy_checks']))
-                for row in periods if row.get('market', 'a') == 'a' and row.get('frequency') == '5m'
-                and type(row.get('source_closed_at')) is int and not row.get('evaluation_partial')
-                and isinstance(row.get('next_bar_buy_checks'), list)
-                and all(kind in BUY_TYPES for kind in row['next_bar_buy_checks']))
-        db.executemany("INSERT INTO next_bar_checks(code,cutoff,kinds) VALUES(?,?,?) "
-                       "ON CONFLICT(code) DO UPDATE SET cutoff=excluded.cutoff,kinds=excluded.kinds "
+    def remember_next_bar_checks(db, periods, revision):
+        rows = []
+        for row in periods:
+            kinds = row.get('next_bar_buy_checks')
+            deadlines = row.get('next_bar_buy_deadlines', {})
+            if (row.get('market', 'a') != 'a' or row.get('frequency') != '5m'
+                    or type(row.get('source_closed_at')) is not int or row.get('evaluation_partial')
+                    or not isinstance(kinds, list) or not all(kind in BUY_TYPES for kind in kinds)
+                    or not isinstance(deadlines, dict)):
+                continue
+            # 空串仍代表已核验且无需优先检查。非空值按点型保存期限，空值表示待确认结构。
+            hints = {kind: deadlines.get(kind) for kind in kinds}
+            rows.append((row['code'], row['source_closed_at'], json.dumps(hints) if hints else '', revision))
+        db.executemany("INSERT INTO next_bar_checks(code,cutoff,kinds,revision) VALUES(?,?,?,?) "
+                       "ON CONFLICT(code) DO UPDATE SET cutoff=excluded.cutoff,kinds=excluded.kinds,revision=excluded.revision "
                        "WHERE excluded.cutoff>=next_bar_checks.cutoff", rows)
 
-    def observe_screening(self, periods):
+    def observe_screening(self, periods, *, revision=None):
         with closing(self.connect()) as db, db:
-            self.remember_next_bar_checks(db, periods)
+            self.remember_next_bar_checks(db, periods, revision)
 
-    def next_bar_codes(self, since, cutoff, kinds):
+    def bar_progress(self, since, cutoff, kinds, revision, *, now):
+        """同根已核验标的与待复核线索互斥。跨休市或调度延迟后仍按原期限排队。"""
+        checked, waiting = set(), {}
         with closing(self.connect()) as db:
-            return {code for code, saved in db.execute(
-                "SELECT code,kinds FROM next_bar_checks WHERE cutoff>=? AND cutoff<=? AND kinds!=''", (since, cutoff))
-                if kinds.intersection(saved.split(","))}
+            for code, stamp, saved in db.execute(
+                "SELECT code,cutoff,kinds FROM next_bar_checks WHERE cutoff BETWEEN ? AND ? AND revision=? "
+                "AND (cutoff=? OR kinds!='')", (since, cutoff, revision, cutoff)
+            ):
+                if stamp == cutoff:
+                    checked.add(code)
+                    continue
+                try:
+                    hints = json.loads(saved)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(hints, dict):
+                    continue
+                active = [value for kind, value in hints.items() if kind in kinds and (
+                    value is None or type(value) is int and now < value <= stamp + NOTIFICATION_LIFETIME)]
+                if active:
+                    waiting[code] = min((limit for limit in active if limit is not None), default=None)
+        return checked, waiting
 
-    def verified_close_codes(self, cutoff):
+    def verified_close_codes(self, cutoff, *, revision=None):
         """定时任务只从本监听器的实际核验记录读取同收盘标的。"""
         if not self.path.is_file():
             return []
         with closing(sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+            if revision:
+                if 'revision' not in {r[1] for r in db.execute('PRAGMA table_info(next_bar_checks)')}:
+                    return []
+                return [r[0] for r in db.execute(
+                    'SELECT code FROM next_bar_checks WHERE cutoff=? AND revision=? ORDER BY code', (cutoff, revision))]
             return [row[0] for row in db.execute(
                 'SELECT code FROM next_bar_checks WHERE cutoff=? ORDER BY code', (cutoff,))]
 
@@ -412,18 +459,20 @@ class IntradayDiscovery:
             except OSError:
                 capacity = None
             if capacity == 0:
-                waiting = set()
+                waiting = {}
                 if ordinary_points and '5m' in settings['frequencies']:
                     with owner._lock:
                         seed = owner._load().get('seed') or {}
                         omitted = set(seed.get('codes', ())) | set(holdings) | set(quote_only_symbols())
                     try:
                         since = closed_bar_cutoff('a', '', now.replace(hour=0, minute=0, second=0, microsecond=0), '5m')
-                        waiting = self.rotation.next_bar_codes(since, cutoff - 1, ordinary_points.intersection(settings['point_types']))
+                        _, waiting = self.rotation.bar_progress(
+                            since, cutoff, ordinary_points.intersection(settings['point_types']), revision, now=stamp)
                     except (OSError, ValueError):
                         pass
-                    waiting = {code for code in waiting if 'a:' + code not in omitted}
-                self.status = {**self.status, 'phase':'capacity', 'next_bar_batch':0, 'next_bar_waiting':len(waiting)}
+                    waiting = {code: limit for code, limit in waiting.items() if 'a:' + code not in omitted}
+                self.status = {**self.status, 'phase':'capacity', 'next_bar_batch':0, 'next_bar_waiting':len(waiting),
+                               'next_bar_price_deadline': min((t for t in waiting.values() if t is not None), default=None)}
                 return 3
         from .screening_retention import prune_runs
         if run and time.monotonic() - self._last_cleanup >= 3600:
@@ -447,28 +496,38 @@ class IntradayDiscovery:
         limit = min(128, settings['workers'] * 8)
         batch = eligible[:limit]
         watch = set()
+        deadlines = {}
+        checked_bar = None
         priority_codes = set()
         deadline = stamp + 300
-        if ordinary_points and '5m' in settings['frequencies'] and eligible:
-            try:
-                previous_close = closed_bar_cutoff('a', '', now.replace(hour=0, minute=0, second=0, microsecond=0), '5m')
-            except (OSError, ValueError):
-                previous_close = cutoff
-            watch = self.rotation.next_bar_codes(previous_close, cutoff, ordinary_points.intersection(settings['point_types']))
+        if '5m' in settings['frequencies']:
+            previous_close = cutoff
+            if ordinary_points and eligible:
+                try:
+                    previous_close = closed_bar_cutoff('a', '', now.replace(hour=0, minute=0, second=0, microsecond=0), '5m')
+                except (OSError, ValueError):
+                    pass
+            # 本根产生的提示只能提高下一根的优先级，不挤占本根尚未轮到的标的。
+            checked_bar, deadlines = self.rotation.bar_progress(
+                previous_close, cutoff, ordinary_points.intersection(settings['point_types']), revision, now=stamp)
+            watch = deadlines.keys() & {row['code'] for row in eligible}
             bar = datetime.fromtimestamp(cutoff, CN)
             if watch and (bar.hour, bar.minute) not in ((11, 30), (15, 0)):
                 deadline = cutoff + 300
                 if deadline - owner.now().timestamp() < 5:
                     return 1
-            # 每根给临近确认的结构提前复核，同时至少一半名额继续按全市场原先的顺序轮转。
-            priority = [row for row in eligible if row['code'] in watch][:limit // 2]
+            # 原提醒窗口即将结束的点先检查。同期限继续按轮巡顺序，普通队列仍保留至少一半名额。
+            priority = sorted((row for row in eligible if row['code'] in watch),
+                              key=lambda row: deadlines[row['code']] or float('inf'))[:limit // 2]
             priority_codes = {row['code'] for row in priority}
             batch = (priority + [row for row in eligible if row['code'] not in priority_codes])[:limit]
         day = int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
         summary = {'phase':'waiting_bar', 'outside':len(outside), 'as_of':stamp,
-                   'next_bar_candidates':len(watch.intersection(row['code'] for row in outside)),
+                   'next_bar_candidates':len(watch),
                    'next_bar_batch':len(priority_codes), 'next_bar_waiting':0, 'checked_today':sum(verified.get(r['code'],0)>=day for r in outside),
                    'checked_recent':sum(0<=stamp-verified.get(r['code'],0)<NOTIFICATION_LIFETIME for r in outside)}
+        if checked_bar is not None:
+            summary.update(bar_cutoff=cutoff, checked_bar=sum(row['code'] in checked_bar for row in outside))
         if not batch:
             self.status = summary
             return 3
@@ -497,8 +556,13 @@ class IntradayDiscovery:
                 if all(len(value) == len(settings['frequencies']) for value in periods.values()):
                     periods = {}
             selected_priority = {row['code'] for row in batch} & priority_codes
+            unassigned = watch.difference(row['code'] for row in batch)
+            summary['next_bar_unassigned'] = len(unassigned)
+            summary['next_bar_price_deadline'] = min(
+                (deadlines[code] for code in unassigned if deadlines[code] is not None), default=None)
             started = self.manager.start({**settings,'symbols':batch}, external_notifications=False,
-                                         **({'next_bar_priority_codes': selected_priority} if selected_priority else {}),
+                                         **({'next_bar_priority_codes': selected_priority}
+                                            if selected_priority and getattr(self.manager, '_reuse_workers', False) else {}),
                                          holding_snapshot=holdings, deadline_at=deadline,
                                          **({'due_periods': periods} if periods else {}),
                                          **({'concurrent_screening_run': concurrent} if concurrent else {}))

@@ -67,10 +67,13 @@ def filter_facts(item):
     facts = {'times': times, 'ages': ages, 'calendar_state': calendar_state,
              'absolute_distance_pct': distance, 'price_closed_at': cutoff}
     # 描述此批次仅此。实时监控可能已在此符号上提前送达同一笔，与该批次到达该符号的时间无关。
-    from .notification_freshness import notification_deadline, notification_rejection, point_clocks
+    from .notification_freshness import independent_deadline, notification_deadline, notification_rejection, point_clocks
     finished = item.get('scan_finished_at')
     if (trade_ready and frequency in SCREENING_PERIODS and item.get('timeframe_policy') == POLICY
-            and item.get('operating_role') == 'independent' and finished is not None):
+            and item.get('operating_role') == 'independent'):
+        facts['reminder_deadline'] = independent_deadline(item)
+        if finished is None:
+            return facts
         event = {**point_clocks(item), 'recorded_at': finished}
         if notification_rejection(event, finished) == 'MARKET_EVENT_EXPIRED':
             facts['late_scan'] = {'finished_at': finished, 'deadline': notification_deadline(event)}

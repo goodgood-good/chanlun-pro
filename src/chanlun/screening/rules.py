@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
 from zoneinfo import ZoneInfo
@@ -12,13 +13,14 @@ import pandas as pd
 
 from chanlun.core import STRUCTURE_ENGINE
 from chanlun.core.point_evidence import (
-    first_class_comparison_basis_valid, point_evidence_supported,
+    first_class_comparison_basis_valid, point_coordinates_match, point_evidence_supported,
 )
+from chanlun.core.point_lifecycle import first_break, price_ticks
 from chanlun.core.segment_evidence import _tick
 from chanlun.core.types.structure import return_outside_core
 from chanlun.screening.center_evidence import (
     ARCHIVED_THREE_CORE_ENGINE, _causally_locked_role, _native_center_body_source_valid,
-    _native_comparison_entry_id, _valid_center_roles,
+    _native_comparison_entry_id, _valid_center_roles, verified_segment_context,
 )
 from chanlun.screening.confirmation import confirmation_catalog, is_confirmed, native_selection_lifetime_reasons
 from chanlun.screening.markets import bar_session_date, frame_quality
@@ -183,26 +185,42 @@ def point_semantic_reasons(point, points, centers):
     return []
 
 
-def _price_ticks(prices, quantum):
-    """匹配图表的HALF_UP ticks，包括调整后的分数报价。"""
-    values = np.asarray(prices, dtype=float)
-    scaled = values / quantum
-    ticks = np.floor(scaled + 0.5).astype(np.int64)
-    # 浮点除法可能落在半根K线的任一侧。只有存在歧义的平局需要Decimal；普通报价保持在向量化的快速路径中。
-    ties = np.abs(scaled - np.floor(scaled) - 0.5) <= np.spacing(scaled) * 4
-    basis = Decimal(str(quantum))
-    for i in np.flatnonzero(ties):
-        ticks[i] = _tick(values[i], basis)
-    return ticks
 
-
+@dataclass
 class PointSourceValidator:
-    """只在核验同一份快照期间复用成员索引，每个点仍独立核对价格、归属和确认时刻。"""
+    """每次读取单独建索引，批量复核只在当次调用内复用来源证据。"""
 
-    def __init__(self, snapshot, centers, units):
-        self.snapshot = snapshot
-        self.centers = centers
-        self.units = units
+    snapshot: dict
+    centers: dict
+    units: list
+
+    def valid(self, point):
+        identity = point.get("point_id")
+        return bool(identity) and self.validate_all((point,))[identity]
+
+    def validate_all(self, points):
+        """本批共享已核验的线段材料，不把结果留给下一次读取。"""
+        if not points:
+            return {}
+        batch = _PointBatch(self.snapshot, self.centers, self.units)
+        context = None
+        if self.snapshot.get("source_engine") == STRUCTURE_ENGINE and self.snapshot.get("signal_certificate_policy"):
+            try:
+                context = verified_segment_context(self.snapshot, batch.units_by_id[0])
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, StopIteration, OSError):
+                return {point["point_id"]: False for point in points}
+        result = {}
+        for point in points:
+            identity = point["point_id"]
+            result[identity] = identity not in result and batch.valid(point, context=context)
+        return result
+
+
+@dataclass
+class _PointBatch:
+    snapshot: dict
+    centers: dict
+    units: list
 
     @cached_property
     def centers_in_order(self):
@@ -231,7 +249,7 @@ class PointSourceValidator:
         retained, _, _ = _canonical_points(catalog)
         return {point["point_id"] for point in retained}
 
-    def valid(self, point):
+    def valid(self, point, *, context):
         snapshot, centers, units = self.snapshot, self.centers, self.units
         if snapshot.get('source_engine') not in (None, STRUCTURE_ENGINE, ARCHIVED_THREE_CORE_ENGINE):
             return False
@@ -270,7 +288,7 @@ class PointSourceValidator:
         if (anchor_source is None or type(point.get("anchor_at")) is not int
                 or not anchor_source["start_time"] <= point["anchor_at"] <= anchor_source["end_time"]
                 or not _native_center_body_source_valid(
-                    snapshot, owner, unit_by_id, unit_position, point.get("confirmed_at"))):
+                    snapshot, owner, unit_by_id, unit_position, point.get("confirmed_at"), context=context)):
             return False
         # 用回试的实际极值及发生时刻核对点位，线段端点坐标另行保留。
         extreme_side = 'low' if point['side'] == 'buy' else 'high'
@@ -291,13 +309,20 @@ class PointSourceValidator:
         if snapshot.get('source_engine') == STRUCTURE_ENGINE:
             from chanlun.core.point_evidence import snapshot_point_ownership
             from chanlun.core.point_evidence import evaluate_snapshot_turn
+            if point_evidence_supported(point):
+                if context is None or not point_coordinates_match(point, owner, context.quantum):
+                    return False
+                if point["point_type"].startswith("3"):
+                    ordinal = context.center_ordinals.get(owner["center_id"])
+                    if not ordinal or point.get("center_ordinal") != ordinal[0 if point["side"] == "buy" else 1]:
+                        return False
             parent = next((item for item in snapshot['levels'][0].get('points', ())
                            if item.get('point_id') == point.get('parent_point_id')), None)
             ownership = snapshot_point_ownership(point, snapshot, parent_point=parent)
             if ownership is None or ownership != point.get('source_ownership'):
                 return False
             if point['point_type'].startswith(('1', '2')):
-                turn = evaluate_snapshot_turn(point, snapshot, parent_point=parent)
+                turn = evaluate_snapshot_turn(point, snapshot, parent_point=parent, context=context)
                 if turn['status'] != 'proven' or turn['witness'] != point.get('source_turn_witness'):
                     return False
 
@@ -330,7 +355,7 @@ class PointSourceValidator:
                 return False
             previous = center_list[owner_index - 1]
             if not _native_center_body_source_valid(
-                snapshot, previous, unit_by_id, unit_position, point.get("confirmed_at")
+                snapshot, previous, unit_by_id, unit_position, point.get("confirmed_at"), context=context
             ):
                 return False
             earlier_core, current_core = previous.get("core") or {}, owner.get("core") or {}
@@ -346,6 +371,16 @@ class PointSourceValidator:
             except (KeyError, TypeError):
                 return False
             divergence = point.get("divergence") or {}
+            if not isinstance(divergence, dict):
+                return False
+            if point_evidence_supported(point) or any(key in divergence for key in (
+                "macd_area_a", "macd_area_c", "macd_area_ratio"
+            )):
+                from chanlun.core.macd_htf import level_plus_one
+                from chanlun.core.points import area_decay_valid
+                if (not area_decay_valid(divergence) or divergence.get("strength_source") != "macd_htf"
+                        or divergence.get("strength_frequency") != level_plus_one(snapshot["source_frequency"])):
+                    return False
             comparison = divergence.get("compare_leg_unit_ids") or []
             departure = divergence.get("signal_leg_unit_ids") or []
             anchor_source = unit_by_id.get(point.get("price_anchor_unit_id"))
@@ -400,7 +435,7 @@ class PointSourceValidator:
                               and bool((point.get('source_turn_witness') or {}).get('rebound_from_extreme')))
             if (parent is None or parent.get("point_type") != "1" + point["side"]
                     or (len(related) != 3 and not rebound_anchor) or not locked_chain(related)
-                    or not self.valid(parent)):
+                    or not self.valid(parent, context=context)):
                 return False
             signal = unit_by_id[related[0]]
             rebound, retest = (unit_by_id[identity] for identity in related[-2:])
@@ -478,7 +513,11 @@ def _audit_validated_points(snapshot, frame, context, quality, point_types, max_
     if quality["errors"]:
         return result
     if (snapshot.get("source_frequency") != context.get("frequency")
-            or snapshot.get("source_closed_at") != context.get("cutoff")):
+            or snapshot.get("source_closed_at") != context.get("cutoff")
+            or "symbol" in context and snapshot.get("symbol") != context["symbol"]
+            or "market" in context and snapshot.get("source_market") != context["market"]
+            or "screening_market" in frame.attrs and snapshot.get("source_market") != frame.attrs["screening_market"]
+            or "price_basis_revision" in frame.attrs and snapshot.get("price_basis_revision") != frame.attrs["price_basis_revision"]):
         raise ValueError("native center signal context mismatch")
     if (snapshot.get('source_engine') == STRUCTURE_ENGINE
             and snapshot.get('signal_policy_complete') is not True):
@@ -503,35 +542,37 @@ def _audit_validated_points(snapshot, frame, context, quality, point_types, max_
     units = snapshot.get("screening_segments")
     if not isinstance(units, list):
         raise ValueError("native center signal source segments are missing")
-    quantum = float(snapshot["structure_price_quantum"])
-    quantum_decimal = Decimal(str(snapshot["structure_price_quantum"]))
-    dates = np.array([int(value.timestamp()) for value in frame.date], dtype=np.int64)
-    lows = _price_ticks(frame.low.to_numpy(dtype=float), quantum)
-    highs = _price_ticks(frame.high.to_numpy(dtype=float), quantum)
-    close = float(frame.close.iloc[-1])
-    close_tick = _tick(close, quantum_decimal)
+    quantum = Decimal(str(snapshot["structure_price_quantum"]))
+    if "structure_price_quantum" in frame.attrs and Decimal(str(frame.attrs["structure_price_quantum"])) != quantum:
+        raise ValueError("native center signal price quantum mismatch")
+    all_points = snapshot["levels"][0].get("points", ())
+    if not all_points and not archived_three_core:
+        return result
+    # frame_quality 已核对整分钟、升序和唯一性。复用源行坐标，不逐根构造时间对象。
+    dates = frame.date.array.as_unit("s").asi8
+    lows = price_ticks(frame.low.to_numpy(), quantum)
+    highs = price_ticks(frame.high.to_numpy(), quantum)
+    raw_close = frame.close.iat[-1]
+    close = float(raw_close)
+    close_tick = _tick(raw_close, quantum)
     session_tz = ZoneInfo(context.get("session_timezone", "Asia/Shanghai"))
     trading_days = context.get("trading_days", ())
-    all_points = snapshot["levels"][0].get("points", ())
-    source_checks = {}
-    validate_source = PointSourceValidator(snapshot, centers, units).valid
+    formal = [point for point in all_points if (
+        point.get("evidence_scope") == "native_center_signal" and point_evidence_supported(point)
+        and point.get("formal_point_issued") is True and point.get("status") == "confirmed"
+        and point.get("source_kind") == "segment"
+    )]
+    valid_by_point = PointSourceValidator(snapshot, centers, units).validate_all(formal)
     following = confirmation_catalog(snapshot)
     reverse_points = []
-    for point in all_points:
-        if (point.get("evidence_scope") != "native_center_signal"
-                or not point_evidence_supported(point)
-                or point.get("formal_point_issued") is not True
-                or point.get("status") != "confirmed" or point.get("source_kind") != "segment"):
-            continue
-        source_checks[id(point)] = validate_source(point)
+    for point in formal:
         anchor, confirmed, available = (point.get(key) for key in ("anchor_at", "confirmed_at", "available_at"))
-        if (source_checks[id(point)] and all(type(clock) is int for clock in (anchor, confirmed, available))
+        if (valid_by_point.get(point["point_id"]) and all(type(clock) is int for clock in (anchor, confirmed, available))
                 and anchor <= confirmed <= available <= snapshot["source_closed_at"]):
             position = int(np.searchsorted(dates, anchor))
             if (position < len(dates) and dates[position] == anchor
                     and lows[position] <= point["anchor_tick"] <= highs[position]):
                 reverse_points.append(point)
-    valid_by_point = None
     for point in all_points:
         if point.get("point_type") not in point_types:
             continue
@@ -539,7 +580,7 @@ def _audit_validated_points(snapshot, frame, context, quality, point_types, max_
                 or point.get("formal_point_issued") is not True or point.get("status") != "confirmed"
                 or point.get("source_kind") != "segment"):
             raise ValueError("native center signal proof mismatch")
-        if not source_checks.get(id(point), False):
+        if not valid_by_point.get(point.get("point_id"), False):
             raise ValueError("native center signal source proof mismatch")
         available = point["available_at"]
         anchor = point["anchor_at"]
@@ -557,15 +598,16 @@ def _audit_validated_points(snapshot, frame, context, quality, point_types, max_
                 or not lows[position] <= point["anchor_tick"] <= highs[position]):
             continue
         buy = point["side"] == "buy"
-        subsequent = (lows if buy else highs)[dates > anchor]
-        boundary = point["invalidation_tick"]
-        if bool((subsequent < boundary if buy else subsequent > boundary).any()):
-            result['rejected'].append({'point':point,'reasons':['STRUCTURAL_STOP_TRIGGERED']})
+        crossing = first_break(lows if buy else highs, position + 1, point["invalidation_tick"],
+                               "lt" if buy else "gt")
+        if crossing is not None:
+            result["rejected"].append({
+                "point": point, "reasons": ["STRUCTURAL_STOP_TRIGGERED"],
+                "invalidated_at": int(dates[crossing]),
+                "trigger_price": float((frame.low if buy else frame.high).iat[crossing]),
+            })
             continue
         distance_decimal = (Decimal(close_tick) / point["anchor_tick"] - 1) * (100 if buy else -100)
-        if distance_decimal > Decimal(str(max_anchor_gain_pct)):
-            result['rejected'].append({'point':point,'reasons':['ANCHOR_DISTANCE_EXCEEDED']})
-            continue
         distance = float(distance_decimal)
         item = {
             "point": point,
@@ -584,22 +626,24 @@ def _audit_validated_points(snapshot, frame, context, quality, point_types, max_
         }
         from chanlun.screening.confirmation import point_timing
         item['confirmation_timing'] = point_timing(snapshot, point)
+        known_index = int(dates.searchsorted(available))
+        if known_index < len(dates) and dates[known_index] == available:
+            item["confirmation_timing"]["known_close"] = float(frame.close.iat[known_index])
         if item["center"] is None:
             raise ValueError("native center signal center is missing")
-        if valid_by_point is None:
-            valid_by_point = {p["point_id"]: source_checks.get(id(p), False) for p in all_points}
         lifetime = native_selection_lifetime_reasons(point, all_points, following, valid_by_point)
         item["reasons"] = lifetime
         item["confirmation_segment"] = following.get(point["point_id"], {"state": "unavailable"})
         if any(other["side"] != point["side"] and other["anchor_at"] > anchor
                and other["available_at"] > available for other in reverse_points):
             item["reasons"].append("LATER_SELL" if buy else "LATER_BUY")
+        # 仅距离不符的买点才值得在下一根优先复核。已结束的窗口和被排除的类型必须一并记录。
+        if distance_decimal > Decimal(str(max_anchor_gain_pct)):
+            item["reasons"].append("ANCHOR_DISTANCE_EXCEEDED")
+        if point.get("variant") == "weak_divergence" and not include_weak_second:
+            item["reasons"].append("VARIANT_EXCLUDED")
         if item["reasons"]:
             result["rejected"].append(item)
-            continue
-        if point.get('variant') == 'weak_divergence' and not include_weak_second:
-            item['reasons'] = ['VARIANT_EXCLUDED']
-            result['rejected'].append(item)
             continue
         result["selected"].append(item)
         result["confirmed_buys" if buy else "confirmed_sells"] += 1

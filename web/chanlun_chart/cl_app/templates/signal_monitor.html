@@ -31,6 +31,7 @@
   <script nonce="{{ csp_nonce }}">window.__CHANLUN_ACCOUNT_PREFERENCES__ = {{ account_preferences_bootstrap|default(none)|tojson }};</script>
   <script src="{{ url_for('static', filename='js/account_preferences.js') }}?asset={{ static_asset_token }}"></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/signal_monitor.css') }}?asset={{ static_asset_token }}">
+  <script defer src="{{ url_for('static', filename='js/point_exit_info.js') }}?asset={{ static_asset_token }}"></script>
   <script defer src="{{ url_for('static', filename='js/signal_monitor.js') }}?asset={{ static_asset_token }}"></script>
   <script defer src="{{ url_for('static', filename='js/notification_layout.js') }}?asset={{ static_asset_token }}"></script>
   <script defer src="{{ url_for('static', filename='js/notification_channels.js') }}?asset={{ static_asset_token }}"></script>
@@ -111,8 +112,8 @@
     <p class="muted">持仓信号优先展示。点击标的查看当前行情图表，信号以显示的检查截止时刻为准。</p>
     {{ list_controls('signals', '代码、名称或信号类型') }}<div class="monitor-table"><table><thead><tr><th scope="col">标的</th><th scope="col">信号</th><th scope="col">状态</th><th scope="col">拐点价格</th><th scope="col">信号可用时间</th><th scope="col">行情截止</th></tr></thead><tbody id="signals"></tbody></table></div><p id="signals-empty" class="muted"></p>{{ list_pager('signals', '当前信号') }}</section>
   <details class="panel"><summary>完整跟踪名单 · 实时监听与后台巡检</summary>{{ list_controls('pool', '代码或名称') }}<p id="pool-empty" class="muted"></p><div id="pool" class="monitor-pool"></div>{{ list_pager('pool', '跟踪名单') }}</details>
-  <details class="panel" id="holding-risk-panel"><summary>持仓风险参考 · 绑定买点后持续跟踪</summary>
-    <p class="muted">先选择并核对参考买点与周期，再点击绑定。绑定后，已收盘K线跌破对应结构止损、或之后出现同周期已确认卖点时提醒；买点退出选股窗口后继续跟踪。替换或解除参考会结束旧参考的跟踪。这里不会自动下单。</p>
+  <details class="panel" id="holding-risk-panel"><summary>持仓风险参考</summary>
+    <p class="muted">按标的和周期选择参考买点。自动任务开启后，系统检查绑定后的已收盘 K 线，记录首次跌破结构边界和同周期反向卖点。买点退出选股窗口后仍保留跟踪，直到替换或解除参考。保存参考不会自动下单。</p>
     <button type="button" id="holding-risk-refresh">刷新参考点</button><p id="holding-risk-message" class="muted" role="status" aria-live="polite"></p><div id="holding-risk-list"></div>
   </details>
   <details class="panel monitor-history" id="monitor-history"><summary>信号事件记录</summary><p class="muted">记录信号发现、状态变化和退出候选。事件不等于已发送通知；算法重新分类的静默记录也保留在这里。</p>{{ list_controls('events', '代码、名称或信号类型') }}<div id="events"></div><p id="events-empty" class="muted"></p>{{ list_pager('events', '监听历史') }}</details>

@@ -257,3 +257,37 @@ def test_committed_error_counts_as_an_attempt_without_verification(tmp_path):
               'verified_periods':[]}
     rotation.commit(result, 0, 'current', 900)
     assert rotation.history()['SH.600100'] == (900, 0, None)
+
+
+def test_only_fully_verified_rows_reach_close_coverage_and_next_bar_queue(tmp_path):
+    rotation = discovery.Rotation(tmp_path / "coverage.sqlite3")
+    rotation.resume("run")
+    rows = [dict(market="a", code=f"SH.60000{i}", frequency="5m", source_closed_at=900,
+                 next_bar_buy_checks=["3buy"], evaluation_partial=i == 2) for i in range(4)]
+    result = dict(run_id="run", settings={"frequencies":["5m"]}, results_through=4,
+                  processed_symbols=rows, verified_periods=rows,
+                  errors=[{"code":rows[1]["code"], "frequency":"5m", "reasons":["EVIDENCE_MISSING"]},
+                          {"market":"us", "code":rows[0]["code"]}],
+                  evaluation_warnings=[{"code":rows[3]["code"]}])
+    rotation.commit(result, 0, "v1", 900)
+    assert rotation.verified_close_codes(900, revision="v1") == ["SH.600000"]
+    assert rotation.bar_progress(600, 900, {"3buy"}, "v1", now=960) == ({"SH.600000"}, {})
+    assert rotation.bar_progress(600, 1200, {"3buy"}, "v1", now=1260) == (set(), {"SH.600000": None})
+    assert rotation.bar_progress(600, 1200, {"3buy"}, "v2", now=1260) == (set(), {})
+    assert all(rotation.history()[row["code"]] == (900, 0, None) for row in rows[1:])
+
+
+def test_old_rotation_records_are_kept_but_need_new_proof_for_the_current_revision(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    rotation = discovery.Rotation(tmp_path / "legacy.sqlite3")
+    with closing(sqlite3.connect(rotation.path)) as db, db:
+        db.execute("CREATE TABLE next_bar_checks(code TEXT PRIMARY KEY,cutoff INTEGER,kinds TEXT)")
+        db.execute("INSERT INTO next_bar_checks VALUES ('SH.600000',900,'3buy')")
+    assert rotation.verified_close_codes(900, revision="current") == []
+    assert rotation.bar_progress(600, 1200, {"3buy"}, "current", now=1260) == (set(), {})
+    assert rotation.verified_close_codes(900) == ["SH.600000"]
+    rotation.observe_screening([dict(code="SH.600000", frequency="5m", source_closed_at=1200,
+                                     next_bar_buy_checks=[])], revision="current")
+    assert rotation.verified_close_codes(1200, revision="current") == ["SH.600000"]
